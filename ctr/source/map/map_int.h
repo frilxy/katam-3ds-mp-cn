@@ -37,6 +37,7 @@ typedef struct {
 void sprite_draw(Anim a, const uint16_t *pal, Box clip, int x, int y);
 
 // --- map_state.c: what the game knows.
+#define STEADY 13 // frames until a change is shown; rollback goes back 12 at most
 enum { ROOM_NORMAL, ROOM_BIG, ROOM_STAR };
 enum { UNSEEN, SEEN, DONE }; // DONE: every chest opened
 enum { AREA_HIDDEN, AREA_NO_MAP, AREA_MAPPED };
@@ -86,6 +87,7 @@ uint8_t area_shard(uint8_t area);
 // --- map_tex.c: everything that ends up in the textures.
 enum { CELL_NORMAL, CELL_BIG = 3, CELL_STAR = 6, CELL_CHEST = 9, CELL_SHARD, CELL_ROOMS = 13 };
 Box cell_room(int cell);
+Box cell_small(int cell); // of a normal room
 Box cell_path(int i);
 Box cell_label(int i); // 0 boss, 1 goal, 2-10 areas 1-9
 Box cell_badge(int area);
@@ -125,3 +127,9 @@ bool tex_heads(const KirbyView k[MAP_PLAYERS]); // draws one head that changed. 
 int tex_text(Box cell, const char *s, const uint8_t *rgb); // width. rgb NULL: black on white, like the map's own
 void tex_dirty(MapDrawList *out);
 void atlas_put(int x, int y, uint16_t bgr555);
+
+#ifdef MAP_TEST
+int room_tile_of(int c, int i);
+uint8_t path_tile_of(int i, int k);
+bool pulse_matches(const uint8_t *pal);
+#endif

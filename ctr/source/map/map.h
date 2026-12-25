@@ -51,7 +51,7 @@ typedef struct {
 
 #define MAP_QUADS 512
 typedef struct {
-    const MapQuad *quad;
+    const MapQuad *quads;
     int count;
     // Texel rows written since the last map_draw_list(); from == to means none.
     uint16_t from[MAP_TEX_COUNT], to[MAP_TEX_COUNT];

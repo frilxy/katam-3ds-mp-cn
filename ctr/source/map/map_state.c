@@ -6,8 +6,6 @@
 #include "map_int.h"
 #include <string.h>
 
-#define STEADY 13 // frames; rollback goes back 12 at most
-
 enum {
     KIRBYS = 0x02020EE0,
     KIRBY_SIZE = 0x1A8,
@@ -45,8 +43,9 @@ static struct {
     uint8_t kirby_age[MAP_PLAYERS];
     bool playing;
     uint8_t playing_age;
-    uint8_t seen[ROOMS];
+    uint8_t seen[ROOMS], seen_looks[ROOMS];
     uint16_t maps, shards, doors, lines;
+    uint8_t looks[4]; // of these four
     uint8_t turn; // which part is looked at next
     bool polled[AREAS + 1];
     uint32_t object; // next object of the room to search for exits, 0 = done
@@ -82,7 +81,7 @@ void state_reset(void) {
     memset(&next, 0, sizeof next);
     maps = 0;
     known.version = v + 1;
-    for (int s = 0; s < MAP_PLAYERS; s++) known.kirby[s] = next.kirby[s] = (KirbyView){.area = NO_AREA, .index = -1};
+    for (int s = 0; s < MAP_PLAYERS; s++) known.kirby[s] = next.kirby[s] = (KirbyView){.area = NO_AREA, .index = -1, .color = (uint8_t)s};
 }
 
 int room_find(uint16_t id) { return id < ROOM_IDS ? by_id[id] : -1; }
@@ -156,14 +155,21 @@ static bool exits_step(uint16_t room) {
     return found;
 }
 
-static bool settle16(uint16_t *shown, uint16_t *seen_last, uint16_t now, bool first) {
-    bool change = now != *shown && (now == *seen_last || first);
+// Counts how often in a row the same new value was found. Looks are 12 frames apart, so three of
+// them cannot all fall into one wrong guess, and hardly into two.
+static bool settled(bool changed, uint8_t *looks, bool first) {
+    *looks = changed ? 1 : (uint8_t)(*looks < 3 ? *looks + 1 : 3);
+    return first || *looks == 3;
+}
+
+static bool settle16(uint16_t *shown, uint16_t *last, uint8_t *looks, uint16_t now, bool first) {
+    bool sure = settled(now != *last, looks, first), change = sure && now != *shown;
     if (change) *shown = now;
-    *seen_last = now;
+    *last = now;
     return change;
 }
 
-// One area, or the things that belong to no area, per frame. A change counts when two looks agree.
+// One area, or the things that belong to no area, per frame.
 static bool look_around(void) {
     static const uint8_t line_slot[DOORS] = {0, 2, 1, 6, 5, 9, 10, 13, 15, 7, 8, 11, 12, 3, 4, 14};
     unsigned a = next.turn;
@@ -174,7 +180,7 @@ static bool look_around(void) {
         uint8_t reach = area_map_found((uint8_t)a) ? AREA_MAPPED : AREA_HIDDEN;
         for (int i = area_first[a]; i < area_first[a] + area_count[a]; i++) {
             uint8_t now = room_now(i);
-            if (now != known.seen[i] && (now == next.seen[i] || first)) known.seen[i] = now, change = true;
+            if (settled(now != next.seen[i], &next.seen_looks[i], first) && now != known.seen[i]) known.seen[i] = now, change = true;
             next.seen[i] = now;
             if (known.seen[i] && !reach) reach = AREA_NO_MAP;
         }
@@ -186,10 +192,10 @@ static bool look_around(void) {
         doors |= (uint16_t)(visited(rd16(WORLD_DOORS + 2 * d)) << d);
         lines |= (uint16_t)((rd32(WORLD_SLOTS + 4u * line_slot[d]) != 0) << d);
     }
-    change |= settle16(&maps, &next.maps, rd16(TREASURES + 0x1C), first);
-    change |= settle16(&known.shards, &next.shards, rd16(TREASURES + 0x10), first);
-    change |= settle16(&known.doors, &next.doors, doors, first);
-    change |= settle16(&known.lines, &next.lines, lines, first);
+    change |= settle16(&maps, &next.maps, &next.looks[0], rd16(TREASURES + 0x1C), first);
+    change |= settle16(&known.shards, &next.shards, &next.looks[1], rd16(TREASURES + 0x10), first);
+    change |= settle16(&known.doors, &next.doors, &next.looks[2], doors, first);
+    change |= settle16(&known.lines, &next.lines, &next.looks[3], lines, first);
     return change;
 }
 

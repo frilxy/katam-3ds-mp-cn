@@ -1,0 +1,708 @@
+// Host tests for source/map. Needs a ROM and the files written by map_states.js:
+//   map_test <rom> <directory with states> [directory for pictures]
+#include "../source/map/map.c" // the tests also look inside
+#include "map_view.h"
+
+static unsigned long checks;
+#define CHECK(c)                                                                                                       \
+    do {                                                                                                               \
+        checks++;                                                                                                      \
+        if (!(c)) {                                                                                                    \
+            printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #c);                                                      \
+            exit(1);                                                                                                   \
+        }                                                                                                              \
+    } while (0)
+
+#define STATES 40
+#define RAM (0x40000 + 0x8000)
+static uint8_t *rom, *state[STATES];
+static size_t rom_size;
+static int states;
+static const char *dir, *pictures;
+static uint8_t ram[RAM]; // what the map reads
+static MapMemory memory;
+static MapPlayers one = {.people = 1}, four = {.people = 15, .tag = {"Kirby", "Mr. Yellow_9", "WWWWWWWWWWWW", "gjpqy-Lime"}};
+
+static uint32_t seed = 20250101;
+static uint32_t rnd(uint32_t below) {
+    seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+    return seed % below;
+}
+
+static uint8_t *load(const char *file, size_t *size) {
+    FILE *f = fopen(file, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    *size = (size_t)ftell(f);
+    rewind(f);
+    uint8_t *p = malloc(*size);
+    CHECK(p && fread(p, 1, *size, f) == *size);
+    fclose(f);
+    return p;
+}
+
+static uint64_t hash(const uint8_t *p, size_t n) {
+    uint64_t h = 1469598103934665603u;
+    while (n--) h = (h ^ *p++) * 1099511628211u;
+    return h;
+}
+
+static void put16(uint32_t a, unsigned v) {
+    uint8_t *p = ram + (a >> 24 == 2 ? a - 0x02000000 : 0x40000 + a - 0x03000000);
+    p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8);
+}
+
+static void set_room(unsigned slot, unsigned room) { put16(0x02023530 + 0x668 * slot + 0x5F8, room); }
+static void see(int i) { put16(0x02028CA0 + 2u * rd16(0x089331AC + 0x28u * rooms[i].id + 0x24), 0x8000); }
+
+static MapDrawList list;
+static bool frame(const MapInput *in, const MapPlayers *pl) {
+    static const MapInput none;
+    bool change = map_update(in ? in : &none, pl);
+    list = map_draw_list();
+    CHECK(list.count <= MAP_QUADS && list.count < 450);
+    for (int k = 0; k < list.count; k++) {
+        const MapQuad *q = &list.quads[k];
+        int w = q->tex == MAP_TEX_BACK ? MAP_BACK_W : MAP_ATLAS_W;
+        if (q->tex != MAP_PLAIN && (q->tex >= MAP_TEX_COUNT || q->u + q->w > w || q->v + q->h > 256 || !q->w || !q->h)) {
+            printf("quad %d: %dx%d from %d,%d of texture %d\n", k, q->w, q->h, q->u, q->v, q->tex);
+            CHECK(!"quad leaves its texture");
+        }
+    }
+    return change;
+}
+static void frames(int n, const MapPlayers *pl) {
+    while (n--) frame(NULL, pl);
+}
+
+static void use(int s) {
+    memcpy(ram, state[s], RAM);
+    map_reset();
+    frames(90, &one);
+}
+
+static void tap(int x, int y, const MapPlayers *pl) {
+    MapInput in = {true, (int16_t)x, (int16_t)y};
+    for (int i = 0; i < 4; i++) frame(&in, pl);
+    frames(60, pl);
+}
+
+// --- Against the game's own pause map ------------------------------------------------
+
+enum { PALETTES = 0x4000, OBJECTS = 0x4400, PICTURE = 0x4800 };
+
+static bool as_original(const MapQuad *q) { // leaves out what the game does not have
+    if (q->tex == MAP_PLAIN) return false;
+    if (q->tex != MAP_TEX_ATLAS) return true;
+    return !(q->v >= 96 || (q->u >= 448 && q->v < 8));
+}
+
+// The game draws hats with the colours its last animation left behind; the map uses the first ones.
+// A hat pixel agrees if it is the same number in both sets of colours.
+static bool same_hat(const uint8_t *pal, const uint8_t *was, const uint8_t *now) {
+    for (int s = 0; s < 4; s++) {
+        uint16_t mine[16] = {0};
+        Anim hat = rd_anim(0x08350B30 + 4u * known.kirby[s].ability);
+        if (!hat.anim) continue;
+        sprite_palette(hat, mine);
+        for (int i = 1; i < 16; i++) {
+            const uint8_t *p = pal + 0x200 + 32 * (4 + s) + 2 * i;
+            unsigned a = p[0] | p[1] << 8, b = mine[i];
+            bool ok = true;
+            for (int k = 0; k < 3; k++) ok &= was[k] >> 3 == (a >> 5 * k & 31) && now[k] >> 3 == (b >> 5 * k & 31);
+            if (ok) return true;
+        }
+    }
+    return false;
+}
+
+static int differs(const uint8_t *file, bool world) {
+    const uint8_t *rgb = file + PICTURE;
+    static Picture p;
+    int bad = 0;
+    draw_all();
+    list = map_draw_list();
+    view_draw(&p, &list, as_original);
+    for (int y = 16; y < 144; y++) {
+        for (int x = 0; x < 240; x++) {
+            // The game's scroll arrows blink at the edges.
+            if (!world && ((y >= 71 && y < 90 && (x < 20 || x >= 220)) || (x >= 110 && x < 130 && (y < 30 || y >= 130)))) continue;
+            for (int k = 0; k < 3; k++)
+                if (rgb[(y * 240 + x) * 3 + k] >> 3 != p.px[y + 40][x + 40][k] >> 3) {
+                    if (same_hat(file + PALETTES, &rgb[(y * 240 + x) * 3], p.px[y + 40][x + 40])) break;
+                    bad++;
+                    break;
+                }
+        }
+    }
+    return bad;
+}
+
+static void test_original(void) {
+    int maps_seen = 0, exact = 0, no_map = 0, worlds = 0, tiles = 0;
+    for (int s = 0; s < states; s++) {
+        use(s);
+        for (int a = 1; a <= 10; a++) {
+            char file[512];
+            size_t size;
+            if (a < 10) snprintf(file, sizeof file, "%s/s%02d_%d.bin", dir, s, a);
+            else snprintf(file, sizeof file, "%s/s%02d_world.bin", dir, s);
+            uint8_t *o = load(file, &size);
+            if (!o) continue;
+            CHECK(size == PICTURE + 240 * 160 * 3);
+            m.wanted = a < 10 ? (View){VIEW_AREA, (uint8_t)a} : (View){VIEW_WORLD, 0};
+            m.alone = 10000;
+            frames(60, &one);
+            CHECK(m.prepared && !m.fade && same_view(m.shown, m.wanted));
+            if (a == 10) {
+                int bad = differs(o, true);
+                if (bad) printf("state %d world map: %d pixels differ\n", s, bad);
+                CHECK(!bad);
+                worlds++;
+                free(o);
+                continue;
+            }
+            // Room tiles, whether or not the map was found.
+            for (int i = area_first[a]; i < area_first[a] + area_count[a]; i++) {
+                int c = room_cell(i), n = rooms[i].type == ROOM_NORMAL ? 2 : 4;
+                bool lent = !known.seen[i] && !mapped((uint8_t)a) && c != CELL_CHEST; // own room, shown before it counts
+                for (int k = 0; k < n * n; k++, tiles++)
+                    CHECK(o[(rooms[i].row + k / n) * 128 + rooms[i].col + k % n] == (c < 0 || lent ? 0 : room_tile_of(c, k)));
+            }
+            // Path tiles.
+            uint8_t *left = o;
+            for (int i = area_first[a]; i < area_first[a] + area_count[a]; i++)
+                for (int n = rooms[i].type == ROOM_NORMAL ? 2 : 4, k = 0; k < n * n; k++) left[(rooms[i].row + k / n) * 128 + rooms[i].col + k % n] = 0;
+            for (int i = 0; i < paths; i++)
+                for (int k = 0; k < 4; k++, tiles++) {
+                    uint8_t *at = &left[(path[i].y * 2 + k / 2) * 128 + path[i].x * 2 + k % 2];
+                    CHECK(*at == path_tile_of(i, k));
+                    *at = 0;
+                }
+            for (int i = 0; i < 0x4000; i++) CHECK(!left[i]);
+            maps_seen++;
+            if (!mapped((uint8_t)a)) { // the game shows these at an odd scale: no picture to compare
+                no_map++;
+                free(o);
+                continue;
+            }
+            // The whole picture, with the camera where the game has it.
+            const KirbyView *me = &known.kirby[0];
+            const uint32_t limits = 0x083611F1 + 4u * (unsigned)a;
+            Point c = me->area == a ? room_mid(me->index) : (Point){rd8(limits + 2) * 4, rd8(limits + 3) * 4};
+            m.cam_x = c.x * 256, m.cam_y = c.y * 256;
+            int least = 99999;
+            for (int turn = 0; turn < 4000 && least; turn++) { // until the colours pulse in step
+                tex_animate();
+                if (!pulse_matches(o + PALETTES)) continue;
+                int bad = differs(o, false);
+                if (bad < least) least = bad;
+            }
+            if (least) printf("state %d area %d: %d pixels differ\n", s, a, least);
+            CHECK(!least);
+            exact++;
+            free(o);
+        }
+    }
+    printf("original: %d area maps, %d tiles equal; %d pictures equal pixel by pixel; %d without a map; %d world maps equal\n", maps_seen, tiles, exact, no_map, worlds);
+    CHECK(exact >= 40 && worlds >= 8 && no_map >= 5);
+}
+
+// --- Rooms, bounds, damaged memory ------------------------------------------------------
+
+// Every room of every area: tiles exist, the map can go there, and tapping it selects it.
+static void test_rooms(void) {
+    int tapped = 0;
+    use(1);
+    put16(0x0203897C, 0x3FF);
+    for (int i = 0; i < ROOMS; i++) see(i);
+    for (int i = 0; i < ROOMS; i++) {
+        CHECK(rooms[i].area >= 1 && rooms[i].area <= 9 && room_find(rooms[i].id) == i);
+        set_room(0, rooms[i].id);
+        for (int far = 0; far < 2; far++) {
+            m.far = far;
+            frames(i && rooms[i].area == rooms[i - 1].area ? 70 : 130, &one);
+            CHECK(m.shown.kind == VIEW_AREA && m.shown.area == rooms[i].area && m.prepared);
+            CHECK(known.kirby[0].index == i && room_cell(i) >= 0);
+            Point c = room_mid(i), p = to_screen(c.x, c.y);
+            CHECK(p.x >= 0 && p.x < 320 && p.y >= WIN_Y && p.y < WIN_Y + WIN_H);
+            int first = area_first[rooms[i].area], end = first + area_count[rooms[i].area];
+            bool alone = true; // no other room as close
+            for (int k = first; k < end; k++) {
+                Point o = room_mid(k);
+                if (k != i && o.x == c.x && o.y == c.y) alone = false;
+            }
+            tap(p.x, p.y, &one);
+            if (alone) CHECK(m.chosen == i);
+            CHECK(m.note[0][0] && m.note[1][0] && m.note_w[0] && m.note_w[1]);
+            choose(-1);
+            automatic();
+            tapped++;
+        }
+    }
+    // Rooms without a place on any map, and numbers that are no rooms.
+    for (int id = 0; id < 0x1000; id += id < 0x400 ? 1 : 97) {
+        if (room_find((uint16_t)id) >= 0) continue;
+        set_room(0, (unsigned)id);
+        frames(STEADY + 4, &one);
+        CHECK(known.kirby[0].index == -1);
+    }
+    printf("rooms: %d taps on %d rooms\n", tapped, ROOMS);
+}
+
+static void test_damage(void) {
+    int runs = 0;
+    for (int s = 0; s < states; s++) {
+        use(s);
+        for (int k = 0; k < 40; k++, runs++) {
+            for (int n = 0; n < 200; n++) { // in what the map reads
+                static const uint32_t at[][2] = {{0x02020EE0, 0x6A0}, {0x02023530, 0x19A0}, {0x02028C10, 0x2D0}, {0x02038960, 0x40}, {0x030019F0, 0xA00}};
+                const uint32_t *r = at[rnd(5)];
+                uint32_t a = r[0] + rnd(r[1]);
+                ram[a >> 24 == 2 ? a - 0x02000000 : 0x40000 + a - 0x03000000] = (uint8_t)rnd(256);
+            }
+            for (int p = 0; p < 4; p++) set_room((unsigned)p, rnd(3) ? rnd(0x400) : rnd(0x10000));
+            m.far = rnd(2);
+            for (int n = 0; n < 40; n++) {
+                MapInput in = {rnd(3) > 0, (int16_t)(rnd(400) - 40), (int16_t)(rnd(320) - 40)};
+                MapPlayers pl = {(uint8_t)rnd(256), (uint8_t)rnd(256), {four.tag[rnd(4)], NULL, four.tag[rnd(4)], "\xff\x80\x01~"}};
+                frame(&in, &pl);
+            }
+        }
+        for (int k = 0; k < RAM; k++) ram[k] = (uint8_t)rnd(256);
+        frames(60, &four);
+    }
+    // A ROM that is too short or full of noise is refused or shown without leaving it.
+    int refused = 0;
+    for (int k = 0; k < 60; k++) {
+        MapMemory bad = {rom, k * rom_size / 60, ram, ram + 0x40000};
+        refused += !map_init(&bad, view_back, view_atlas);
+        memcpy(ram, state[1], RAM);
+        frames(60, &one);
+    }
+    uint8_t *noisy = malloc(rom_size);
+    CHECK(noisy);
+    for (int k = 0; k < 140; k++) {
+        memcpy(noisy, rom, rom_size);
+        for (int n = 1 << rnd(12); n; n--) noisy[(k % 2 ? 0x350000 : 0xD60000) + rnd(0x20000)] = (uint8_t)rnd(256);
+        MapMemory bad = {noisy, rom_size, ram, ram + 0x40000};
+        refused += !map_init(&bad, view_back, view_atlas);
+        memcpy(ram, state[1 + k % 9], RAM);
+        frames(200, &one);
+        for (int a = 1; a <= 9; a++) {
+            if (!m.ready) break;
+            m.wanted = (View){VIEW_AREA, (uint8_t)a}, m.alone = 1000;
+            frames(60, &one);
+        }
+    }
+    free(noisy);
+    CHECK(map_init(&memory, view_back, view_atlas));
+    printf("damage: %d damaged states; %d of 200 damaged ROMs refused, the others drawn within bounds\n", runs, refused);
+}
+
+// --- Touch ----------------------------------------------------------------------------------
+
+static void drag(int x, int y, int dx, int dy, int steps) {
+    for (int i = 0; i <= steps; i++) frame(&(MapInput){true, (int16_t)(x + dx * i), (int16_t)(y + dy * i)}, &one);
+}
+
+static void test_touch(void) {
+    use(1);
+    Point home = {m.cam_x >> 8, m.cam_y >> 8};
+    // The map stays under the finger, and glides on a little after a fast move.
+    drag(160, 120, 0, 0, 2);
+    drag(160, 120, 4, -2, 20);
+    int x = m.cam_x >> 8, y = m.cam_y >> 8;
+    CHECK(x == home.x - 80 && y == home.y + 40);
+    CHECK(m.follow == -1 && m.chosen == -1);
+    frames(40, &one);
+    CHECK(m.cam_x >> 8 < x && m.cam_x >> 8 > x - 60 && !m.run_x && !m.run_y);
+    // Held still before lifting: it stays where it is.
+    x = m.cam_x >> 8;
+    drag(160, 120, 3, 0, 10);
+    for (int i = 0; i < 10; i++) frame(&(MapInput){true, 190, 120}, &one);
+    frames(30, &one);
+    CHECK(m.cam_x >> 8 == x - 30);
+    // Back to the player after a while without touch.
+    frames(BACK_TO_ME + 100, &one);
+    CHECK(m.cam_x >> 8 == home.x && m.cam_y >> 8 == home.y && m.follow == 0 && !m.alone);
+
+    // A finger that is lost for a moment, or one wild sample, does not end or throw the drag.
+    drag(160, 120, 4, 0, 10);
+    x = m.cam_x >> 8;
+    frame(NULL, &one);
+    drag(204, 120, 4, 0, 5);
+    CHECK(t.drag && m.cam_x >> 8 == x - 24);
+    x = m.cam_x >> 8;
+    frame(&(MapInput){true, 0, 0}, &one);
+    CHECK(m.cam_x >> 8 == x);
+    frames(100, &one);
+    CHECK(m.cam_x >> 8 >= x - 60 && m.cam_x >> 8 <= x);
+
+    // Limits: however long one drags, some room stays in sight.
+    for (int far = 0; far < 2; far++) {
+        m.far = far;
+        for (int d = 0; d < 8; d++) {
+            for (int k = 0; k < 40; k++) {
+                drag(160, 120, -way[d].x * 9, -way[d].y * 9, 8);
+                frames(6, &one);
+            }
+            int seen = 0;
+            for (int i = area_first[1]; i < area_first[1] + area_count[1]; i++) {
+                Box b = room_box(&rooms[i]);
+                seen += in_window(to_screen(b.x + b.w / 2, b.y + b.h / 2), 0);
+            }
+            CHECK(seen);
+        }
+    }
+    m.far = false;
+    frames(BACK_TO_ME + 100, &one);
+
+    // A tap with a trembling finger is a tap. The same room again lets go of it.
+    Point p = to_screen(room_mid(known.kirby[0].index).x, room_mid(known.kirby[0].index).y);
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < 8; i++) frame(&(MapInput){true, (int16_t)(p.x + (int)rnd(7) - 3), (int16_t)(p.y + (int)rnd(7) - 3)}, &one);
+        frames(10, &one);
+        CHECK(m.chosen == (k ? -1 : known.kirby[0].index));
+    }
+    // Lifting while the map glides, then tapping, stops it.
+    drag(160, 120, 9, 0, 8);
+    frames(GRACE + 2, &one);
+    CHECK(m.run_x);
+    frame(&(MapInput){true, 160, 120}, &one);
+    CHECK(!m.run_x);
+    frames(60, &one);
+
+    // Buttons, once per press.
+    automatic();
+    frames(60, &one);
+    for (int a = 2; a <= 10; a++) {
+        MapInput in = {true, 319, 0}; // the very corner
+        for (int i = 0; i < 70; i++) frame(&in, &one);
+        frames(10, &one);
+        CHECK(m.shown.kind == VIEW_AREA && m.shown.area == (a - 1) % 9 + 1);
+    }
+    tap(0, 31, &one);
+    CHECK(m.shown.area == 9);
+    tap(200, 239, &one);
+    CHECK(m.shown.kind == VIEW_WORLD);
+    tap(240, 220, &one); // no zoom there
+    CHECK(!m.far);
+    tap(200, 208, &one);
+    CHECK(m.shown.kind == VIEW_AREA && m.shown.area == 1);
+    tap(240, 220, &one);
+    CHECK(m.far);
+    tap(240, 220, &one);
+    tap(319, 239, &one);
+    CHECK(!m.far && !m.alone);
+    tap(10, 10, &one);
+    CHECK(m.shown.area == 9);
+    frames(LOOK_AWAY + 100, &one);
+    CHECK(m.shown.area == 1 && !m.alone);
+
+    // The list: a player in another area.
+    CHECK(known.kirby[2].area != 1);
+    frames(20, &four);
+    tap(20, 230, &four);
+    CHECK(m.follow == 2 && m.shown.area == known.kirby[2].area);
+    tap(20, 212, &four);
+    CHECK(m.follow == 0 && m.shown.area == 1);
+
+    // Doors on the world map.
+    int opened = 0;
+    for (unsigned d = 1; d < DOORS; d++) {
+        automatic();
+        frames(60, &one);
+        tap(200, 220, &one);
+        CHECK(m.shown.kind == VIEW_WORLD);
+        int at = rd16(WORLD_DOT_MAP + 2 * d), room = room_find(rd16(WORLD_DOORS + 2 * d));
+        tap(BACK_X + at % 32 * 8 + 4, WIN_Y + at / 32 * 8 + 4, &one);
+        bool open = known.doors >> d & 1;
+        CHECK((m.shown.kind == VIEW_AREA) == open && (!open || m.shown.area == rooms[room].area));
+        opened += open;
+    }
+    CHECK(opened > 3);
+
+    // Any touch at any time.
+    for (int k = 0; k < 200000; k++) {
+        static MapInput in;
+        if (!rnd(4)) in = (MapInput){!rnd(3) ? !in.down : in.down, (int16_t)rnd(320), (int16_t)rnd(240)};
+        if (!rnd(2)) in.x += (int16_t)(rnd(9) - 4), in.y += (int16_t)(rnd(9) - 4);
+        if (!rnd(300)) set_room(rnd(4), rooms[rnd(ROOMS)].id);
+        frame(&in, rnd(2000) ? &four : &one);
+        CHECK(m.shown.kind != VIEW_AREA || (m.shown.area >= 1 && m.shown.area <= 9));
+    }
+    printf("touch: ok, %d doors opened\n", opened);
+}
+
+// --- Only looking, and no flicker ------------------------------------------------------------
+
+static void test_read_only(void) {
+    uint64_t rom_was = hash(rom, rom_size);
+    int n = 0;
+    for (int s = 0; s < states; s++) {
+        use(s);
+        uint64_t was = hash(ram, RAM);
+        for (int k = 0; k < 2000; k++, n++) {
+            MapInput in = {rnd(3) > 0, (int16_t)rnd(320), (int16_t)rnd(240)};
+            frame(&in, &four);
+        }
+        CHECK(hash(ram, RAM) == was && !memcmp(ram, state[s], RAM));
+    }
+    CHECK(hash(rom, rom_size) == rom_was);
+    printf("read only: RAM and ROM unchanged after %d updates\n", n);
+}
+
+static void test_flicker(void) {
+    use(1);
+    frames(60, &four);
+    Known was = known;
+    int room[4];
+    for (int s = 0; s < 4; s++) room[s] = known.kirby[s].room;
+    // Wrong guesses of up to 12 frames, back to back with the truth.
+    for (int k = 0; k < 3000; k++) {
+        int s = (int)rnd(4), n = 1 + (int)rnd(12), i = (int)rnd(ROOMS);
+        uint32_t flag = 0x02028CA0 + 2u * rd16(0x089331AC + 0x28u * rooms[i].id + 0x24);
+        uint16_t old = rd16(flag);
+        set_room((unsigned)s, rooms[rnd(ROOMS)].id);
+        put16(flag, old ^ 0x8000);
+        for (int f = 0; f < n; f++) {
+            frame(NULL, &four);
+            for (int q = 0; q < 4; q++) CHECK(known.kirby[q].room == room[q]);
+        }
+        set_room((unsigned)s, (unsigned)room[s]);
+        put16(flag, old);
+        frames(1 + (int)rnd(3), &four);
+        CHECK(!memcmp(was.area, known.area, sizeof was.area) && same_view(m.shown, m.wanted) && !m.fade);
+    }
+    // The room flags are looked at every 12 frames, three times.
+    CHECK(!memcmp(was.seen, known.seen, sizeof was.seen));
+    // A real change shows after STEADY frames, for the room itself too.
+    int to = area_first[1];
+    while (known.seen[to] || to == known.kirby[0].index) to++;
+    set_room(0, rooms[to].id);
+    see(to);
+    frames(STEADY - 1, &four);
+    CHECK(known.kirby[0].index != to);
+    frames(1, &four);
+    CHECK(known.kirby[0].index == to && known.seen[to]);
+
+    // The same with everything that is drawn: 6000 frames with and without wrong guesses are equal.
+    static uint64_t drawn[6000];
+    for (int pass = 0; pass < 2; pass++) {
+        CHECK(map_init(&memory, view_back, view_atlas)); // colours pulse from the start again
+        use(1);
+        for (int f = 0; f < 6000; f++) {
+            if (pass && f % 16 == 0) {
+                set_room(rnd(4), rooms[rnd(ROOMS)].id);
+                see((int)rnd(ROOMS));
+                put16(0x0203897C, rnd(0x400)); // maps
+                put16(0x02038970, rnd(0x100)); // shards
+                ram[0x20EE0 + 0x1A8 * rnd(4) + 0x103] = (uint8_t)rnd(27);
+                if (!rnd(4)) memset(ram + 0x40000 + 0x19F0, 0, 0xA00);
+            }
+            if (pass && f % 16 == 12) memcpy(ram, state[1], RAM);
+            bool change = frame(NULL, &four);
+            uint64_t h = change;
+            for (int k = 0; k < list.count; k++) {
+                const MapQuad *q = &list.quads[k];
+                const uint32_t all[] = {(uint32_t)(uint16_t)q->x << 16 | (uint16_t)q->y, (uint32_t)q->w << 16 | q->h, (uint32_t)q->u << 16 | q->v, (uint32_t)q->tex << 8 | q->flip, q->rgba};
+                h = (h ^ hash((const uint8_t *)all, sizeof all)) * 31;
+            }
+            if (f % 100 == 0) h ^= hash((const uint8_t *)view_atlas, sizeof view_atlas);
+            CHECK(!pass || drawn[f] == h);
+            drawn[f] = h;
+        }
+    }
+    printf("flicker: 6000 frames drawn the same with and without wrong guesses\n");
+}
+
+// Title, bonus game, Dimension Mirror, no level at all, and back.
+static void test_scenes(void) {
+    memset(ram, 0, RAM);
+    map_reset();
+    frames(200, &one);
+    CHECK(m.shown.kind == VIEW_IDLE && m.prepared && !m.fade && list.count > 8);
+    tap(200, 220, &one);
+    tap(160, 120, &one);
+    CHECK(m.shown.kind == VIEW_IDLE);
+    memcpy(ram, state[1], RAM);
+    frames(120, &one);
+    CHECK(m.shown.kind == VIEW_AREA && m.shown.area == 1);
+    set_room(0, 0x3D4); // bonus game: the map of the area stays, without the player
+    frames(120, &one);
+    CHECK(m.shown.kind == VIEW_AREA && m.shown.area == 1 && known.kirby[0].index < 0);
+    set_room(0, 0x38F);
+    frames(120, &one);
+    CHECK(m.shown.kind == VIEW_WORLD);
+    set_room(0, 0x323); // the opening
+    put16(0x0203897C, 0);
+    frames(120, &one);
+    CHECK(m.shown.kind == VIEW_IDLE);
+    memcpy(ram, state[2], RAM);
+    frames(120, &one);
+    CHECK(m.shown.kind == VIEW_AREA && m.shown.area == 2);
+    memset(ram + 0x40000 + 0x19F0, 0, 0xA00); // all tasks gone: back at the title
+    frames(120, &one);
+    CHECK(m.shown.kind == VIEW_IDLE);
+    printf("scenes: ok\n");
+}
+
+// --- Cost, counted on this computer ------------------------------------------------------------------
+
+#ifdef __APPLE__
+#include <libproc.h>
+#include <unistd.h>
+static uint64_t instructions(void) {
+    struct rusage_info_v4 r;
+    return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&r) ? 0 : r.ri_instructions;
+}
+#else
+static uint64_t instructions(void) { return 0; }
+#endif
+
+// Instructions per update, the least of several equal runs. Areas change every 400 frames, the finger
+// drags half of the time, rooms are chosen, and four persons have names.
+static void test_cost(void) {
+    enum { N = 6000, RUNS = 7 };
+    static uint32_t least[N];
+    static uint8_t kind[N], redrawn[N];
+    static const char *const what[] = {"map shown", "preparing a view", "fading"};
+    uint64_t own = ~0ull;
+    int drawn = 0, quads_most = 0;
+    for (int k = 0; k < 1000; k++) {
+        uint64_t a = instructions(), b = instructions();
+        if (b - a < own) own = b - a;
+    }
+    memset(least, 0xFF, sizeof least);
+    for (int run = 0; run < RUNS; run++) {
+        seed = 77;
+        CHECK(map_init(&memory, view_back, view_atlas));
+        memcpy(ram, state[1], RAM);
+        for (int k = 0; k < N; k++) {
+            MapInput in = {k / 40 % 2, (int16_t)(160 + k % 40 * (k / 80 % 2) * 3), 120};
+            if (k % 400 == 0) set_room(0, rooms[rnd(ROOMS)].id);
+            if (k % 1600 == 1200) m.wanted = (View){VIEW_WORLD, 0}, m.alone = 200;
+            kind[k] = !m.prepared ? 1 : m.fade ? 2 : 0;
+            uint64_t a = instructions();
+            redrawn[k] = map_update(&in, &four);
+            uint64_t used = instructions() - a - own;
+            if (used < least[k]) least[k] = (uint32_t)used;
+            list = map_draw_list();
+            if (list.count > quads_most) quads_most = list.count;
+        }
+    }
+    uint64_t total = 0;
+    for (int w = 0; w < 3; w++) {
+        uint64_t sum = 0, n = 0, most = 0;
+        for (int k = 0; k < N; k++) {
+            if (kind[k] != w) continue;
+            sum += least[k], n++;
+            if (least[k] > most) most = least[k];
+        }
+        total += sum;
+        if (n) printf("cost: %-16s %5d frames, %7d instructions on average, %7d at most\n", what[w], (int)n, (int)(sum / n), (int)most);
+    }
+    for (int k = 0; k < N; k++) drawn += redrawn[k];
+    printf("cost: all %d instructions on average; %d of %d frames redrawn, at most %d quads\n", (int)(total / N), drawn, N, quads_most);
+}
+
+// --- Pictures to look at ---------------------------------------------------------------------------
+
+static void picture(const char *name) {
+    static Picture p;
+    char file[512];
+    draw_all();
+    list = map_draw_list();
+    view_draw(&p, &list, NULL);
+    snprintf(file, sizeof file, "%s/%s.ppm", pictures, name);
+    view_save(file, p.px[0][0], 320, 240);
+}
+
+// The game's pause map on the left, 240x160 in the middle of a black screen, and this map on the right.
+static void beside(int s, int a) {
+    static uint8_t two[240][640][3];
+    static Picture p;
+    char file[512];
+    size_t size;
+    snprintf(file, sizeof file, "%s/s%02d_%d.bin", dir, s, a);
+    uint8_t *o = load(file, &size);
+    if (!o) return;
+    use(s);
+    if (known.kirby[0].area != a) m.wanted = (View){VIEW_AREA, (uint8_t)a}, m.alone = 1000;
+    frames(70, &one);
+    draw_all();
+    list = map_draw_list();
+    view_draw(&p, &list, NULL);
+    memset(two, 0, sizeof two);
+    for (int y = 0; y < 240; y++) {
+        if (y >= 40 && y < 200) memcpy(two[y][40], o + PICTURE + (y - 40) * 720, 720);
+        memcpy(two[y][320], p.px[y], 960);
+    }
+    snprintf(file, sizeof file, "%s/original_%02d_%d.ppm", pictures, s, a);
+    view_save(file, two[0][0], 640, 240);
+    free(o);
+}
+
+static void make_pictures(void) {
+    for (int a = 1; a <= 9; a++) beside(a, a);
+    beside(10, 1), beside(4, 7), beside(7, 3);
+    static const char *const kind[] = {"near", "far", "world"};
+    char name[40];
+    for (int s = 0; s < states; s++) {
+        const MapPlayers *pl = s % 2 ? &four : &one;
+        use(s);
+        for (int k = 0; k < 3; k++) {
+            m.far = k == 1;
+            if (k == 2) tap(200, 220, pl);
+            frames(80, pl);
+            snprintf(name, sizeof name, "%s_%02d", kind[k], s);
+            picture(name);
+        }
+        m.far = false;
+    }
+    use(1);
+    tap(160, 120, &one);
+    picture("note_1");
+    use(3);
+    frames(10, &one);
+    choose(area_first[3]);
+    frames(8, &one);
+    picture("note_2");
+    memset(ram, 0, RAM);
+    map_reset();
+    frames(140, &one);
+    picture("title");
+}
+
+int main(int argc, char **argv) {
+    size_t n;
+    if (argc < 3) return 2;
+    rom = load(argv[1], &rom_size), dir = argv[2];
+    CHECK(rom);
+    memory = (MapMemory){rom, rom_size, ram, ram + 0x40000};
+    for (; states < STATES; states++) {
+        char f[512];
+        snprintf(f, sizeof f, "%s/s%02d.bin", dir, states);
+        if (!(state[states] = load(f, &n))) break;
+        CHECK(n == RAM);
+    }
+    CHECK(states > 9 && map_init(&memory, view_back, view_atlas));
+    if (argc > 3) {
+        pictures = argv[3];
+        make_pictures();
+        return 0;
+    }
+#ifndef COST_ONLY
+    test_original();
+    test_rooms();
+    test_touch();
+    test_scenes();
+    test_flicker();
+    test_read_only();
+    test_damage();
+#endif
+    test_cost();
+    CHECK(!view_errors);
+    printf("%lu checks passed\n", checks);
+}

@@ -16,7 +16,7 @@ enum {
     BTN_W = 48,
     BTN_Y = 208,
 
-    DRAG_FROM = 5, // pixels a finger may slip and still tap
+    DRAG_FROM = 6, // pixels a finger may slip and still tap
     GRACE = 2, // frames a finger may be lost
     BACK_TO_ME = 10 * 60, // frames without touch until the map follows the player again
     LOOK_AWAY = 20 * 60, // the same while another area or the world is open
@@ -26,6 +26,7 @@ enum {
     LABEL_LIST = 0x08361A7C,
     HEADS_NORMAL = 0x08363A90, // where four Kirbys stand in a room
     HEADS_BIG = 0x08363A98,
+    BONUS_ROOMS = 0x3D4,
     WORLD_SPOTS = 0x08D6115C,
     WORLD_DOT_MAP = 0x08359C28,
     WORLD_DOORS = 0x08359C08,
@@ -113,7 +114,7 @@ static int room_cell(int i) {
     int seen = known.seen[i];
     if (!mapped(r->area)) {
         if (r->id == area_map_room(r->area)) return CELL_CHEST;
-        if (!seen) return -1;
+        if (!seen && i != known.kirby[m.local].index) return -1;
     } else if (r->id == area_boss_room(r->area) && !(known.shards >> area_shard(r->area) & 1)) {
         return CELL_SHARD + seen;
     }
@@ -129,6 +130,7 @@ static bool world_spot(int slot, Point *p) {
         uint32_t room = rd32(at);
         if (!room) return false;
         if (room == k->room) {
+            if (!rd16(at + 4 + 2u * (unsigned)slot)) return false; // the Dimension Mirror is not on it
             *p = (Point){BACK_X + 8 + rd8(at + 4 + 2u * (unsigned)slot), WIN_Y + 8 + 7 + rd8(at + 5 + 2u * (unsigned)slot)};
             return true;
         }
@@ -142,7 +144,7 @@ static View view_of(int slot) {
     if (!known.playing) return (View){VIEW_IDLE, 1};
     if (k->index >= 0) return (View){VIEW_AREA, k->area};
     if (k->area == 0 && !mapped(0)) return (View){VIEW_IDLE, 1}; // the opening has no map either
-    if (world_spot(slot, &p)) return (View){VIEW_WORLD, 0};
+    if (world_spot(slot, &p) || (k->area == 10 && k->room < BONUS_ROOMS)) return (View){VIEW_WORLD, 0};
     return m.wanted; // a bonus game or a scene: stay where the player came from
 }
 
@@ -386,7 +388,7 @@ static void touch_step(const MapInput *in) {
 // --- Drawing ---------------------------------------------------------------------------------
 
 static void put(MapQuad q) {
-    if (quads < MAP_QUADS && q.x < 320 && q.y < 240 && q.x + q.w > 0 && q.y + q.h > 0) quad[quads++] = q;
+    if (quads < MAP_QUADS && q.w && q.h && q.x < 320 && q.y < 240 && q.x + q.w > 0 && q.y + q.h > 0) quad[quads++] = q;
 }
 
 static void cell_part(Box c, int u, int v, int w, int h, int x, int y, int flip) {
@@ -435,9 +437,10 @@ static void draw_room(int i) {
         cell(from, p.x, p.y);
     } else if (c >= CELL_STAR) {
         cell_part(from, 8, 8, 16, 16, p.x, p.y, 0); // the star, chest or shard in the middle
+    } else if (c >= CELL_BIG) {
+        cell(cell_room(c - CELL_BIG), p.x, p.y); // looks like a normal room at the large scale
     } else {
-        for (int k = 0, h = b.w / 2; k < 4; k++) // the four corners, so the rim stays whole
-            cell_part(from, k & 1 ? from.w - h : 0, k & 2 ? from.h - h : 0, h, h, p.x + (k & 1) * h, p.y + (k >> 1) * h, 0);
+        cell(cell_small(c), p.x, p.y);
     }
 }
 
@@ -512,7 +515,7 @@ static void draw_area(void) {
             if (in_window(p, 24)) cell(cell_label(m.label[i].what), p.x - 24, p.y - 4);
         }
     }
-    unsigned ways = here ? exit_ways(me->index) : 0;
+    unsigned ways = here && !m.far ? exit_ways(me->index) : 0; // no room for arrows at the small scale
     if (here) {
         draw_exits(me->index, ways);
         draw_frame(room_box(&rooms[me->index]), false, 3 + (int)(m.clock >> 4 & 1));
@@ -535,15 +538,20 @@ static void draw_area(void) {
         head(s, e.x, e.y);
         cell(cell_exit(d, false), e.x + way[d].x * 15 - 8, e.y - 1 + way[d].y * 15 - 8);
     }
-    for (int s = 0; s < MAP_PLAYERS; s++) { // names above the room, one per line
+    for (int s = 0; s < MAP_PLAYERS; s++) { // names above the room, one per line, or below it at the top edge
         const KirbyView *k = &known.kirby[s];
         if (!is_person(s) || k->index < 0 || k->area != m.shown.area) continue;
         Box b = room_box(&rooms[k->index]);
         Point p = to_screen(b.x + b.w / 2, b.y);
-        int line = 1;
-        for (int o = 0; o < s; o++) line += is_person(o) && known.kirby[o].index == k->index;
-        if (here && k->index == me->index && (ways & 0x101)) p.y -= 14;
-        if (in_window((Point){p.x, p.y + b.h}, 0)) draw_tag(s, p.x, p.y - 4 - 11 * line);
+        int line = 0, lines = 0, arrow_up = 0, arrow_down = 0;
+        for (int o = 0; o < MAP_PLAYERS; o++) {
+            bool with = is_person(o) && known.kirby[o].index == k->index;
+            line += with && o < s, lines += with;
+        }
+        if (here && k->index == me->index) arrow_up = ways & 0x101 ? 14 : 0, arrow_down = ways & 0x1010 ? 14 : 0;
+        if (!in_window((Point){p.x, p.y + b.h / 2}, 0)) continue;
+        if (p.y - 4 - arrow_up - 11 * lines > WIN_Y) draw_tag(s, p.x, p.y - 15 - arrow_up - 11 * line);
+        else draw_tag(s, p.x, p.y + b.h + 5 + arrow_down + 11 * line);
     }
 }
 
@@ -553,14 +561,19 @@ static void draw_world(void) {
         int s = n == MAP_PLAYERS ? m.local : MAP_PLAYERS - 1 - n;
         if ((s == m.local) == (n == MAP_PLAYERS) && world_spot(s, &p)) head(s, p.x, p.y);
     }
-    int taken[MAP_PLAYERS][2], n = 0;
-    for (int s = 0; s < MAP_PLAYERS; s++) {
+    Point at[MAP_PLAYERS];
+    for (int s = 0; s < MAP_PLAYERS; s++) { // names go up line by line until they are free
+        at[s] = (Point){-999, 0};
         if (!is_person(s) || !world_spot(s, &p)) continue;
-        int y = p.y - 26 - 7 * (s / 2);
-        for (int k = 0; k < n; k++)
-            if (taken[k][0] - p.x < 80 && p.x - taken[k][0] < 80 && taken[k][1] - y < 11 && y - taken[k][1] < 11) y = taken[k][1] - 11, k = -1;
-        taken[n][0] = p.x, taken[n++][1] = y;
-        draw_tag(s, p.x, y);
+        for (int up = 1; up >= -1; up -= 2) { // or down, if there is no room at the top
+            at[s] = (Point){p.x, up > 0 ? p.y - 28 : p.y + 8};
+            for (int o = 0; o < s; o++) {
+                int dx = at[o].x - at[s].x, dy = at[o].y - at[s].y, room = (m.tag_w[o] + m.tag_w[s]) / 2 + 2;
+                if (dx < room && dx > -room && dy < 11 && dy > -11) at[s].y = at[o].y - 11 * up, o = -1;
+            }
+            if (at[s].y > WIN_Y) break;
+        }
+        draw_tag(s, p.x, at[s].y);
     }
 }
 
@@ -699,10 +712,11 @@ bool map_update(const MapInput *in, const MapPlayers *players) {
     if (!m.ready) return false;
     int32_t x = (m.cam_x + 128) >> 8, y = (m.cam_y + 128) >> 8;
     bool was_down = t.down, far = m.far;
-    int chosen = m.chosen, pressed = m.press_time;
+    int chosen = m.chosen, pressed = m.press_time, room = known.kirby[m.local].index;
     m.clock++;
     bool change = players_step(players);
     change |= state_update(m.local);
+    if (known.kirby[m.local].index != room) find_limits();
     if (known.version != m.version) {
         m.version = known.version;
         change = true;
@@ -733,7 +747,7 @@ bool map_update(const MapInput *in, const MapPlayers *players) {
 }
 
 MapDrawList map_draw_list(void) {
-    MapDrawList l = {.quad = quad, .count = quads};
+    MapDrawList l = {.quads = quad, .count = quads};
     if (m.ready) tex_dirty(&l);
     return l;
 }

@@ -69,7 +69,7 @@ static uint32_t shard_frame;
 static uint16_t pulsing; // bit = room cell with colours that pulse
 
 static View view;
-static enum { STEP_LZ, STEP_BACK, STEP_DOTS, STEP_PATHS, STEP_ROOMS, STEP_ROOMS_2, STEP_TITLE, STEP_READY } step = STEP_READY;
+static enum { STEP_LZ, STEP_BACK, STEP_DOTS, STEP_DOTS_2, STEP_PATHS, STEP_PATHS_2, STEP_ROOMS, STEP_ROOMS_2, STEP_TITLE, STEP_READY } step = STEP_READY;
 static int back_row;
 static Lz lz;
 static KirbyView head_shown[MAP_PLAYERS];
@@ -80,6 +80,7 @@ static bool head_valid[MAP_PLAYERS];
 Box cell_room(int c) { return c < CELL_BIG ? (Box){c * 16, 64, 16, 16} : (Box){(c - CELL_BIG) * 32, 0, 32, 32}; }
 Box cell_head(int s) { return (Box){320 + s * 32, 0, 32, 32}; }
 Box cell_corner(bool chosen) { return (Box){448 + chosen * 8, 0, 8, 8}; }
+Box cell_small(int c) { return (Box){464 + c * 8, 0, 8, 8}; }
 Box cell_path(int i) { return (Box){i % 32 * 16, 32 + i / 32 * 16, 16, 16}; }
 Box cell_side(bool right) { return (Box){48 + right * 32, 64, 32, 16}; }
 Box cell_title(bool world) { return world ? (Box){288, 64, 128, 16} : (Box){112, 64, 176, 16}; }
@@ -162,6 +163,12 @@ static void draw_room(int cell, bool shard_only) {
         if (shard_only && (t < 0x90 || t >= 0x94)) continue;
         tile8(c.x + i % n * 8, c.y + i / n * 8, tile8_data(t));
     }
+    if (cell < CELL_BIG) { // for the small scale: the four corners, so the rim stays whole
+        Box to = cell_small(cell);
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++) *texel(to.x + x, to.y + y) = *texel(c.x + (x < 4 ? x : x + 8), c.y + (y < 4 ? y : y + 8));
+        touch_cell(to);
+    }
     touch_cell(c);
 }
 
@@ -177,6 +184,10 @@ static void find_paths(uint8_t area) {
     paths = path_cells = 0;
     if (!area_map_found(area)) return;
     rl_all(PATH_DATA + rd32(PATH_AT + 4u * area), scratch, 128 * 128);
+    for (int i = area_first[area]; i < area_first[area] + area_count[area]; i++) { // rooms are drawn on their own
+        int n = rooms[i].type == ROOM_NORMAL ? 2 : 4;
+        for (int k = 0; k < n; k++) memset(scratch + (rooms[i].row + k) * 128 + rooms[i].col, 0, (size_t)n);
+    }
     for (int y = 0; y < 128; y += 2) {
         for (int x = 0; x < 128; x += 2) {
             const uint8_t *p = scratch + y * 128 + x;
@@ -191,7 +202,6 @@ static void find_paths(uint8_t area) {
             path[paths++] = (Path){(uint8_t)(x / 2), (uint8_t)(y / 2), (uint8_t)c};
         }
     }
-    draw_paths();
 }
 
 static void pulse_colours(int p) {
@@ -269,8 +279,6 @@ static void back_rows(int rows) {
 static void draw_dots(void) {
     uint16_t pal[2][16], map[640];
     unsigned part = 0;
-    lz_begin(&lz, DOTS_TILES, scratch, sizeof scratch);
-    lz_step(&lz, sizeof scratch);
     colours(pal[0], DOTS_COLOURS, 32);
     for (unsigned i = 0; i < 640; i++) map[i] = rd16(DOTS_MAP + 2 * i);
     for (unsigned d = 1; d < DOORS; d++) {
@@ -317,11 +325,20 @@ bool tex_step(void) {
         if (back_row >= 22) step = view.kind == VIEW_WORLD ? STEP_DOTS : view.kind == VIEW_AREA ? STEP_PATHS : STEP_READY;
         break;
     case STEP_DOTS:
+        lz_begin(&lz, DOTS_TILES, scratch, sizeof scratch);
+        lz_step(&lz, sizeof scratch);
+        step = STEP_DOTS_2;
+        break;
+    case STEP_DOTS_2:
         draw_dots();
         step = STEP_READY;
         break;
     case STEP_PATHS:
         find_paths(view.area);
+        step = STEP_PATHS_2;
+        break;
+    case STEP_PATHS_2:
+        draw_paths();
         step = STEP_ROOMS;
         break;
     case STEP_ROOMS:
@@ -514,3 +531,13 @@ void tex_dirty(MapDrawList *out) {
         dirty_from[t] = dirty_to[t] = 0;
     }
 }
+
+#ifdef MAP_TEST
+int room_tile_of(int c, int i) { return room_tile(c, i); }
+uint8_t path_tile_of(int i, int k) { return path_tile[path[i].cell][k]; }
+bool pulse_matches(const uint8_t *pal) {
+    for (int i = 0; i < 0x40; i++)
+        if (((i >= 2 && i <= 6) || (i >= 18 && i <= 21)) && lut[i] != rgba((uint16_t)(pal[2 * i] | pal[2 * i + 1] << 8))) return false;
+    return true;
+}
+#endif
