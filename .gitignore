@@ -1,0 +1,13 @@
+rom/
+build/
+tmp/
+third_party/
+*.gba
+*.sav
+*.cia
+*.3dsx
+*.elf
+*.smdh
+__pycache__/
+.DS_Store
+logs/
