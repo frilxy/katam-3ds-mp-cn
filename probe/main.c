@@ -135,6 +135,27 @@ static int window_blocks(void) {
     return n;
 }
 
+// The addresses a GBA answers beyond its eight areas.
+static void test_extras(void) {
+    if (*gbamap_warning()) say("[INFO] %s", gbamap_warning());
+    check(gbamap_has_mirrors(), "mirrors of EWRAM, IWRAM and VRAM are mapped");
+    const char *wrong = gbamap_check_mirrors();
+    check(!wrong, "every mirror shows the same memory%s%s", wrong ? ", but not in " : "", wrong ? wrong : "");
+    if (gbamap_has_mirrors()) {
+        *(volatile u32 *)0x02009D24 = 0x12345678;
+        check(*(volatile u8 *)0x02089D26 == 0x34, "02089D26 reads as 02009D26");
+        *(volatile u32 *)0x02009D24 = 0;
+    }
+    volatile u32 null = 0; // hides from the compiler that this is a NULL pointer
+    if (gbamap_has_zero_page()) check(*(volatile u8 *)(null + 0xC4) == 0, "000000C4 reads as 0");
+    say("[INFO] page at address 0: %s", gbamap_has_zero_page() ? "yes" : "refused, reads through NULL will stop the program");
+}
+
+static bool zero_page_free(void) {
+    MemInfo mi; PageInfo pi;
+    return R_SUCCEEDED(svcQueryMemory(&mi, &pi, 0)) && mi.state == MEMSTATE_FREE;
+}
+
 static void report_memory(const char *when) {
     say("Free memory %s: app %ldK, system %luK, base %luK, linear heap %luK", when,
         (s32)osGetMemRegionFree(MEMREGION_APPLICATION) / 1024, osGetMemRegionFree(MEMREGION_SYSTEM) >> 10,
@@ -539,6 +560,7 @@ int main(void) {
 
     if (test_route(GBAMAP_ALIAS, "svcMapProcessMemoryEx (preferred)")) {
         report_memory("after mapping");
+        test_extras();
         Result rc = gbamap_protect_rom(true);
         say("[INFO] ROM read-only: %08lX", rc);
         if (R_SUCCEEDED(rc)) gbamap_protect_rom(false);
@@ -547,10 +569,10 @@ int main(void) {
         test_rollback();
         list_map("Memory while mapped:");
         gbamap_exit();
-        check(window_blocks() == 0, "unmaps cleanly");
+        check(window_blocks() == 0 && zero_page_free(), "unmaps cleanly");
         bool again = gbamap_init(GBAMAP_AUTO);
         gbamap_exit();
-        check(again && window_blocks() == 0, "maps and unmaps a second time");
+        check(again && window_blocks() == 0 && zero_page_free(), "maps and unmaps a second time");
     }
     report_memory("at the end");
     say("RESULT: %d passed, %d failed", sPass, sFail);

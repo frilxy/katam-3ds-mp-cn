@@ -55,6 +55,8 @@ To remove it: System Settings > Data Management > Nintendo 3DS > Software, or FB
 | Question | Emulator | Console |
 |---|---|---|
 | All 8 regions map at the original addresses; every word reads back | yes | open |
+| Mirrors of EWRAM, IWRAM and VRAM show the same memory | yes; caches are not modelled | open |
+| A page at address 0 | accepted | open; not documented |
 | Nothing else occupies 02000000-0A000000 at launch | yes | open |
 | Memory stays intact with GPU, sound, sockets and a second thread running | yes | open |
 | Unmaps cleanly, maps a second time, exits with START | yes | open |
@@ -80,13 +82,60 @@ Define `__ctru_heap_size` or `__ctru_linear_heap_size` to change that.
   Reads past the end of the ROM land in the save area.
 - EWRAM to OAM: Luma's `svcMapProcessMemoryEx` maps heap pages a second time at the GBA address.
   `svcControlMemoryUnsafe` is the fallback.
+- Mirrors, because the original game reads them: EWRAM again at 02040000, 02080000 and 020C0000,
+  IWRAM at 03008000, the upper 32 KB of VRAM at 06018000. The same heap pages are mapped again, so
+  this costs no memory. Other GBA mirrors are left out: they would need more page tables, or repeat
+  every 1 KB, which 4 KB pages cannot do.
+- Cache aliases are safe, see below.
+- One zeroed page at address 0, for fields read through a NULL pointer. Luma's
+  `svcMapProcessMemoryEx` has no lower limit of its own; it asks the kernel whether the range is
+  free. Whether the kernel agrees is not documented. A refusal is only a warning.
+  The page is not part of a snapshot: a write to it would stay and could differ between consoles.
+  It also hides mistakes, so test builds leave it out: `GBAMAP_NO_ZERO_PAGE`, or `-DAUTOTEST` when
+  compiling `gbamap.c`. The emulator then logs each access through NULL as "unmapped".
+- Mirrors and the page at 0 are unmapped before the memory behind them is freed. If an unmap fails,
+  that memory is kept.
+- `svcControlMemoryUnsafe` cannot map the same pages twice, so the fallback has no mirrors.
 - After each mapping the kernel is asked whether the memory is really there, because a missing system
   call can report success.
 - The GPU and DSP cannot read these regions. Copy textures and samples to the linear heap.
 
 ```c
 if (!gbamap_init(GBAMAP_AUTO)) show(gbamap_error());
+else if (*gbamap_warning()) log(gbamap_warning());
 ```
+
+### One page at several addresses, and the data cache
+
+A cache indexed by virtual address can hold two copies of one page, one of them stale, if the
+page's addresses differ in the index bits above the page offset (its "colour").
+
+- The first-level data cache is 16 KB with 32-byte lines (`D_CACHE_SIZE` and `CACHE_LINE_SIZE` in
+  libn3ds, `source/arm11/drivers/cache.s`). A way is therefore at most 16 KB, whatever the number of
+  ways, and the index uses address bits 5 to 13 at most. The page offset covers bits 0 to 11, so the
+  colour is at most bits 12 and 13: addresses that differ by a multiple of 16 KB share it. With
+  4 ways of 4 KB there would be no colour at all.
+- The New 3DS second-level cache is indexed by physical address, so aliases do not matter to it
+  (true of the L2C-310 design in general; not measured here).
+
+| Memory | Addresses | Apart | In 16 KB steps | Same colour |
+|---|---|---|---|---|
+| EWRAM | 02000000, 02040000, 02080000, 020C0000 | 256 KB | 16 | yes |
+| IWRAM | 03000000, 03008000 | 32 KB | 2 | yes |
+| VRAM, upper 32 KB | 06010000, 06018000 | 32 KB | 2 | yes |
+
+The heap pages behind them are not used through their own address while mapped:
+
+- They are private to `gbamap.c`, which only passes their address to the mapping call and to `free()`
+  after unmapping. The page for address 0 is cleared before it is mapped.
+- The allocator keeps its records in the 8 bytes before a block and directly after it, which is
+  outside these pages because each block is a whole number of pages.
+- They start at multiples of 16 KB, so even such an access would have the same colour.
+- Luma flushes the whole data cache after each mapping and unmapping.
+
+`gbamap_check_mirrors()` tests all this on the machine at every start: it loads every address of a
+page into the cache, writes through one and reads through the others, at once and again after 128 KB
+of other reads.
 
 ### Alternative: relocation (not built)
 
