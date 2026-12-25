@@ -3,7 +3,6 @@
  * is said. Sockets never block: on the 3DS a blocked call would hold up the game's own network. */
 #include <arpa/inet.h>
 #include <errno.h>
-#include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
@@ -390,25 +389,32 @@ static int side_file(char *path, size_t cap, const char *leaf, const char *ext)
     return stat(path, &st) == 0;
 }
 
-/* Offers the oldest reported file that the Mac does not have. */
+struct search { char stem[40]; uint32_t number, current, skipped; };
+static void see_name(void *user, const char *name, uint32_t size)
+{
+    struct search *f = user;
+    size_t n = strlen(name);
+    (void)size;
+    if (n < 16 || n >= sizeof f->stem || strcmp(name + n - 4, ".rep")) return;
+    uint32_t k = (uint32_t)strtoul(name, 0, 10);
+    if (!k) return;
+    if (k == f->current && held_number == k) return;    /* once more when it is closed */
+    if (k == f->current && RLOAD(&G.report_status) == DIAG_REPORT_SAVING) { f->skipped = 1; return; }
+    if (!f->number || k < f->number) { f->number = k; memcpy(f->stem, name, n - 4); f->stem[n - 4] = 0; }
+}
+
+/* Offers the oldest reported file that the Mac does not have. The folder is only read after something changed. */
+static uint32_t none_at;
 static void offer_file(void)
 {
-    char path[192], best[40] = "";
-    struct dirent *de;
+    char path[192], best[40];
     struct stat st;
-    uint32_t size = 0, best_number = 0, current = writer_current(&size);
-    DIR *d = opendir(G.dir);
-    if (!d) return;
-    while ((de = readdir(d))) {
-        size_t n = strlen(de->d_name);
-        if (n < 16 || n >= sizeof best || strcmp(de->d_name + n - 4, ".kdg")) continue;
-        uint32_t k = (uint32_t)strtoul(de->d_name, 0, 10);
-        if (!k || !side_file(path, sizeof path, de->d_name, ".rep")) continue;
-        if (k == current && (RLOAD(&G.report_status) == DIAG_REPORT_SAVING || held_number == k)) continue;
-        if (!best[0] || k < best_number) { best_number = k; memcpy(best, de->d_name, n + 1); }
-    }
-    closedir(d);
-    if (!best[0]) return;
+    uint32_t size = 0, seq = ALOAD(&G.reported);
+    struct search f = { .current = writer_current(&size) };
+    if (seq == none_at || ALOAD(&G.ready) != 1 || port_list(G.dir, see_name, &f)) return;
+    if (!f.number) { if (!f.skipped) none_at = seq; return; }
+    uint32_t best_number = f.number, current = f.current;
+    snprintf(best, sizeof best, "%.34s.kdg", f.stem);
     end_out();
     RSTORE(&link_sending, best_number);
     out.number = best_number;
@@ -418,7 +424,12 @@ static void offer_file(void)
     else {
         writer_make_name(path, sizeof path, best);
         out.fd = open(path, O_RDONLY);
-        if (out.fd < 0 || stat(path, &st)) { end_out(); return; }
+        if (out.fd < 0 || stat(path, &st)) {        /* a marker without its log */
+            side_file(path, sizeof path, best, ".rep");
+            unlink(path);
+            end_out();
+            return;
+        }
         out.size = (uint32_t)st.st_size;
     }
     out.offered = now_ms();
@@ -696,7 +707,7 @@ void link_main(void)
 {
     port_thread_enter(0);
     con.fd = out.fd = -1;
-    held_number = 0;
+    held_number = none_at = 0;
     load_key();
     while (!ALOAD(&G.stop_link)) {
         uint32_t what = ALOAD(&ask.state);

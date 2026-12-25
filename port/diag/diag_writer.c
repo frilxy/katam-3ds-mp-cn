@@ -1,6 +1,6 @@
 /* Writer thread: drains the rings, writes chunks, keeps the folder within its limit, notices trouble
  * and saves reports. Everything slow happens here. */
-#include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +9,8 @@
 #include <unistd.h>
 #include "diag_int.h"
 
-enum { TICK_MS = 25, FLUSH_US = 1000000, SYNC_US = 2000000, HANG_US = 3000000, MAX_FILES = 100,
+enum { TICK_MS = 25, FLUSH_US = 1000000, SYNC_US = 2000000, HANG_US = 3000000, MAX_FILES = 2048,
+    KEEP_FILES = 30, KEEP_PLAIN = 10, TIDY_US = 250000, TIDY_PLAY_US = 2000000,
     ENC_SIZE = 8192, ENC_FULL = ENC_SIZE - 1024, HISTORY = 256 * 1024, BLOB_PART = 32768,
     SLOW_FRAMES = 10, UNDERRUNS = 3, MANUAL_REPORTS = 12, AUTO_REPORTS = 6, MAX_STRINGS = 32,
     FLOOD_KINDS = 64, FLOOD_MAX = 16 };
@@ -39,9 +40,14 @@ static void put_raw32(struct enc *e, uint32_t v) { put_u32(e->p, v); e->p += 4; 
 
 /* ---- the open file and its neighbours */
 
-struct entry { uint32_t number, size, reported; char leaf[40]; };
-static struct entry files[MAX_FILES + 1];
-static uint32_t file_count, others_total, next_number;
+enum { HAS_KDG = 1, HAS_REP = 2, HAS_SNT = 4, HAS_RUN = 8 };
+struct entry { uint32_t number, uid, size; uint8_t kind, has; };
+static struct entry files[MAX_FILES];       /* all but the open one, in no order */
+static uint32_t file_count, plain_count, next_number;
+static uint64_t others_total, last_tidy;
+static struct session_slot *ses;            /* the running session */
+static const char *const kinds[] = { "app", "game", "crash" };
+static const char *const exts[] = { ".kdg", ".rep", ".snt", ".run" };
 static struct { int fd; uint32_t number, size, seq, is_game, failed, truncated, manual, automatic; char leaf[40]; } cur;
 static uint32_t cur_number, cur_size;       /* for the link thread */
 static uint64_t start_time, now_us, last_sync;
@@ -69,92 +75,161 @@ static void touch(const char *leaf, const char *ext)
 {
     char path[192];
     side_name(path, sizeof path, leaf, ext);
+    DISK();
     int fd = open(path, O_WRONLY | O_CREAT, 0644);
     if (fd >= 0) close(fd);
 }
 
-static int exists(const char *leaf, const char *ext)
+/* 00012-game-1a2b3c4d.kdg -> number, kind, id and which of the four files it is. */
+static int parse_name(const char *p, struct entry *e)
 {
-    char path[192];
-    struct stat st;
-    side_name(path, sizeof path, leaf, ext);
-    return stat(path, &st) == 0;
+    memset(e, 0, sizeof *e);
+    for (int i = 0; i < 5; i++, p++) {
+        if (*p < '0' || *p > '9') return 0;
+        e->number = e->number * 10 + (uint32_t)(*p - '0');
+    }
+    if (*p++ != '-') return 0;
+    for (; e->kind < 3 && strncmp(p, kinds[e->kind], strlen(kinds[e->kind])); e->kind++) { }
+    if (e->kind == 3) return 0;
+    p += strlen(kinds[e->kind]);
+    if (*p++ != '-') return 0;
+    for (int i = 0; i < 8; i++, p++) {
+        int v = *p >= '0' && *p <= '9' ? *p - '0' : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10 : -1;
+        if (v < 0) return 0;
+        e->uid = e->uid << 4 | (uint32_t)v;
+    }
+    for (int i = 0; i < 4; i++) if (!strcmp(p, exts[i])) e->has = (uint8_t)(1 << i);
+    return e->has != 0;
 }
 
-static int is_ours(const char *name)        /* 00012-game-1a2b3c4d.kdg */
+static void leaf_of(char *out, size_t cap, const struct entry *e)
+{ snprintf(out, cap, "%05lu-%s-%08lx.kdg", (unsigned long)e->number, kinds[e->kind], (unsigned long)e->uid); }
+
+static int is_plain(const struct entry *e) { return (e->has & (HAS_KDG | HAS_REP | HAS_SNT)) == HAS_KDG; }
+
+static void add_entry(const struct entry *e)
 {
-    size_t n = strlen(name);
-    if (n < 16 || n >= sizeof files[0].leaf || strcmp(name + n - 4, ".kdg") || name[5] != '-') return 0;
-    for (int i = 0; i < 5; i++) if (name[i] < '0' || name[i] > '9') return 0;
-    return 1;
+    if (file_count == MAX_FILES) return;    /* the next start sees it */
+    files[file_count++] = *e;
+    others_total += e->size;
+    plain_count += (uint32_t)is_plain(e);
 }
 
 static void remove_file(uint32_t i)
 {
-    static const char *const ext[] = { ".kdg", ".rep", ".snt", ".run" };
-    char path[192];
+    char path[192], leaf[40];
+    struct entry e = files[i];
+    leaf_of(leaf, sizeof leaf, &e);
+    if (e.has & HAS_REP) e.has |= HAS_SNT;  /* the link renames .rep to .snt when it was sent */
     for (int k = 0; k < 4; k++) {
-        side_name(path, sizeof path, files[i].leaf, ext[k]);
+        if (!(e.has >> k & 1)) continue;
+        side_name(path, sizeof path, leaf, exts[k]);
+        DISK();
         unlink(path);
     }
-    others_total -= files[i].size;
-    memmove(files + i, files + i + 1, (--file_count - i) * sizeof files[0]);
+    others_total -= e.size;
+    plain_count -= (uint32_t)is_plain(&files[i]);
+    files[i] = files[--file_count];
 }
 
-/* Makes room for `need` more bytes: oldest unreported first, then oldest reported. */
-static int make_room(uint32_t need, uint32_t max_files)
+/* What goes first: markers without a log, then logs without a report, then sent, then unsent ones; of each the
+ * oldest. Not the file being sent. Returns file_count if there is none. */
+static uint32_t pick_victim(void)
 {
-    while ((uint64_t)others_total + cur.size + need > G.total_limit || file_count > max_files) {
-        uint32_t best = file_count;
-        for (uint32_t i = 0; i < file_count; i++) {
-            if (files[i].number == RLOAD(&link_sending)) continue;
-            if (best == file_count || files[i].reported < files[best].reported
-                || (files[i].reported == files[best].reported && files[i].number < files[best].number)) best = i;
-        }
-        if (best == file_count) return 0;
-        remove_file(best);
-    }
-    return 1;
-}
-
-static void scan(void)
-{
-    DIR *d = opendir(G.dir);
-    struct dirent *de;
-    struct stat st;
-    char path[192];
-    next_number = 1;
-    if (!d) return;
-    while ((de = readdir(d))) {
-        if (!is_ours(de->d_name)) continue;
-        struct entry e = { 0 };
-        copy_text(e.leaf, sizeof e.leaf, de->d_name);
-        e.number = (uint32_t)strtoul(e.leaf, 0, 10);
-        writer_make_name(path, sizeof path, e.leaf);
-        e.size = stat(path, &st) ? 0 : (uint32_t)st.st_size;
-        if (e.number >= next_number) next_number = e.number + 1;
-        if (file_count == MAX_FILES + 1) continue;  /* only if files were put there by hand */
-        files[file_count++] = e;
-        others_total += e.size;
-    }
-    closedir(d);
+    uint32_t best = file_count, best_rank = 0, sending = RLOAD(&link_sending);
     for (uint32_t i = 0; i < file_count; i++) {
-        if (exists(files[i].leaf, ".run")) {    /* power cut, or a crash that took everything down */
-            char to[192];
-            side_name(path, sizeof path, files[i].leaf, ".run");
-            side_name(to, sizeof to, files[i].leaf, ".rep");
-            unlink(to);
-            rename(path, to);
+        const struct entry *e = &files[i];
+        uint32_t rank = !(e->has & HAS_KDG) ? 0 : is_plain(e) ? 1 : e->has & HAS_SNT ? 2 : 3;
+        if (e->number == sending) continue;
+        if (best == file_count || rank < best_rank || (rank == best_rank && e->number < files[best].number)) {
+            best = i;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
+/* Over the limit, frees what is about to be written, not more: after an old backlog the rest is left to tidy(). */
+static void make_room(uint32_t need)
+{
+    uint64_t start = others_total;
+    for (int n = 0; n < 8 && others_total + cur.size + need > G.total_limit && start - others_total < need; n++) {
+        uint32_t i = pick_victim();
+        if (i == file_count) return;
+        remove_file(i);
+    }
+}
+
+/* At most one old file at a time, seldom during a game, never during an online one. */
+static void tidy(void)
+{
+    if (now_us - last_tidy < (cur.is_game ? TIDY_PLAY_US : TIDY_US) || RLOAD(&writer_online)) return;
+    last_tidy = now_us;
+    uint32_t i = pick_victim();
+    if (i == file_count) return;
+    if (!(files[i].has & HAS_KDG) || file_count >= KEEP_FILES || plain_count > KEEP_PLAIN
+        || others_total + cur.size > G.total_limit) remove_file(i);
+}
+
+static int make_dirs(char *path)
+{
+    struct stat st;
+    DISK();
+    if (!stat(path, &st)) return 0;
+    for (char *p = path + 1; *p; p++)
+        if (*p == '/' && p[-1] != ':') { *p = 0; DISK(); mkdir(path, 0755); *p = '/'; }
+    DISK();
+    mkdir(path, 0755);
+    return stat(path, &st) ? -1 : 0;
+}
+
+static void scan_name(void *user, const char *name, uint32_t size)
+{
+    struct entry e;
+    (void)user;
+    if (!parse_name(name, &e)) return;
+    if (e.number >= next_number) next_number = e.number + 1;
+    for (uint32_t i = file_count; i-- > 0;)
+        if (files[i].uid == e.uid && files[i].number == e.number && files[i].kind == e.kind) {
+            files[i].has |= e.has;
+            if (e.has & HAS_KDG) files[i].size = size;
+            return;
+        }
+    if (file_count == MAX_FILES) return;
+    e.size = e.has & HAS_KDG ? size : 0;
+    files[file_count++] = e;
+}
+
+/* One pass over the folder. The rings wait meanwhile: the frame thread's holds at least 13 seconds. */
+static int scan(void)
+{
+    char path[192], to[192], leaf[40];
+    next_number = 1;
+    if (make_dirs(G.dir) || port_list(G.dir, scan_name, 0)) return -1;
+    for (uint32_t i = 0; i < file_count; i++) {
+        struct entry *e = &files[i];
+        if (e->has & HAS_RUN && e->has & HAS_KDG) {     /* power cut, or a crash that took everything down */
+            leaf_of(leaf, sizeof leaf, e);
+            side_name(path, sizeof path, leaf, ".run");
+            side_name(to, sizeof to, leaf, ".rep");
+            DISK();
+            if (e->has & HAS_REP) unlink(path);
+            else rename(path, to);
+            e->has = (uint8_t)((e->has & ~HAS_RUN) | HAS_REP);
             RSTORE(&G.last_run_failed, 1);
         }
-        files[i].reported = exists(files[i].leaf, ".rep") || exists(files[i].leaf, ".snt");
+        others_total += e->size;
+        plain_count += (uint32_t)is_plain(e);
     }
     if (next_number > 99999) next_number = 1;
+    AADD(&G.reported, 1);
+    return 0;
 }
 
 static int write_all(const void *data, uint32_t len)
 {
     const uint8_t *p = data;
+    DISK();
     while (len) {
         int n = (int)write(cur.fd, p, len);
         if (n <= 0) return 0;
@@ -206,12 +281,13 @@ static void emit(int type, uint32_t thread, int importance, const uint8_t *body,
     if (cur.fd < 0) return;
     if (importance == DETAIL && (after > limit * 3 / 8 || hist_head != hist_tail)) { history_add(h, body, len); return; }
     if (after > (importance == MUST ? limit * 3 / 4 : limit * 5 / 8)) { cur.truncated = 1; return; }
-    make_room(len + FMT_CHUNK_HEADER, MAX_FILES - 1);
+    make_room(len + FMT_CHUNK_HEADER);
     if (!write_all(h, sizeof h) || !write_all(body, len)) {
         /* Card full of other things, or removed. Drop our oldest file and try again next time; the
          * reader skips the torn chunk. */
         disk_errors++;
-        if (file_count) remove_file(0);
+        uint32_t i = pick_victim();
+        if (i < file_count) remove_file(i);
         if (disk_errors > 20) { ASTORE(&cur_number, 0); close(cur.fd); cur.fd = -1; cur.failed = 1; }
     }
 }
@@ -256,7 +332,7 @@ static void put_time(struct enc *e, uint64_t us) { put_s(e, (int64_t)(us - e->la
 
 static void sync_file(void)
 {
-    if (cur.fd >= 0) fsync(cur.fd);
+    if (cur.fd >= 0) { DISK(); fsync(cur.fd); }
     ASTORE(&cur_size, cur.size);
     last_sync = now_us;
 }
@@ -301,8 +377,8 @@ static void write_header(const char *kind, uint32_t uid)
     n = number_line(t, n, cap, "start_us", (unsigned long)now_us);
     n = number_line(t, n, cap, "slow_frame_us", G.slow_us);
     if (cur.is_game) {
-        const struct diag_session *s = &G.session.s;
-        hex(v, G.session.rom_sha1, 20);
+        const struct diag_session *s = &ses->s;
+        hex(v, ses->rom_sha1, 20);
         n = text_line(t, n, cap, "rom_sha1", v);
         n = number_line(t, n, cap, "seed", s->seed);
         n = number_line(t, n, cap, "game_id", s->game_id);
@@ -312,45 +388,50 @@ static void write_header(const char *kind, uint32_t uid)
         n = number_line(t, n, cap, "save_size", s->save_size);
         for (uint32_t i = 0; i < s->region_count; i++) {
             snprintf(k, sizeof k, "region.%lu", (unsigned long)i);
-            n = text_line(t, n, cap, k, G.session.regions[i]);
+            n = text_line(t, n, cap, k, ses->regions[i]);
         }
-        n = block(t, n, cap, G.session.settings);
+        n = block(t, n, cap, ses->settings);
     }
     n = block(t, n, cap, G.settings);
     port_describe(t + n, cap - n);
     n += (uint32_t)strlen(t + n);
     emit(CH_HEADER, 0, MUST, (uint8_t *)t, n);
-    if (cur.is_game && G.session.s.save_size)
-        write_blob(BLOB_SAVE, G.session.save, G.session.s.save_size, 0, 0, 0, 0);
+    if (cur.is_game && ses->s.save_size)
+        write_blob(BLOB_SAVE, ses->save, ses->s.save_size, 0, 0, 0, 0);
 }
 
 static void open_file(const char *kind)
 {
     char path[192];
     uint8_t h[FMT_FILE_HEADER + 1] = FMT_FILE_MAGIC;
-    uint32_t uid = 0;
-    uint64_t t = port_time();
-    if (port_random(&uid, 4)) uid = diag_crc32((uint32_t)t, &t, 8);
+    struct entry e = { .kind = (uint8_t)(!strcmp(kind, "game") ? 1 : !strcmp(kind, "crash") ? 2 : 0) };
     memset(&cur, 0, sizeof cur);
     cur.fd = -1;
-    cur.is_game = !strcmp(kind, "game");
-    make_room(1 << 20, MAX_FILES - 1);
-    if (next_number > 99999) next_number = 1;
-    cur.number = next_number++;
-    snprintf(cur.leaf, sizeof cur.leaf, "%05lu-%s-%08lx.kdg", (unsigned long)cur.number, kind, (unsigned long)uid);
-    writer_make_name(path, sizeof path, cur.leaf);
-    cur.fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    cur.is_game = e.kind == 1;
+    make_room(1 << 20);
+    for (int tries = 0; cur.fd < 0 && tries < 8; tries++) {     /* never an existing file */
+        uint64_t t = port_time();
+        if (port_random(&e.uid, 4)) e.uid = diag_crc32((uint32_t)t, &t, 8);
+        if (next_number > 99999) next_number = 1;
+        e.number = next_number++;
+        leaf_of(cur.leaf, sizeof cur.leaf, &e);
+        writer_make_name(path, sizeof path, cur.leaf);
+        DISK();
+        cur.fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0644);
+        if (cur.fd < 0 && errno != EEXIST) break;
+    }
+    cur.number = e.number;
     if (cur.fd < 0) { cur.failed = 1; disk_errors++; return; }
     disk_errors = 0;
     touch(cur.leaf, ".run");
     h[8] = FMT_VERSION;
     h[10] = FMT_FILE_HEADER;
-    put_u32(h + 12, uid);
+    put_u32(h + 12, e.uid);
     write_all(h, FMT_FILE_HEADER);
     hist_head = hist_tail = 0;
     ASTORE(&cur_size, 0);
     ASTORE(&cur_number, cur.number);
-    write_header(kind, uid);
+    write_header(kind, e.uid);
     sync_file();
 }
 
@@ -361,7 +442,7 @@ static void history_dump(void)
         uint32_t n = FMT_CHUNK_HEADER + (hist_byte(hist_tail + 12) | hist_byte(hist_tail + 13) << 8);
         for (uint32_t i = 0; i < n; i++) t[i] = history[(hist_tail + i) % HISTORY];
         if (cur.size + n > (uint64_t)G.total_limit * 3 / 4) break;
-        make_room(n, MAX_FILES - 1);
+        make_room(n);
         if (!write_all(t, n)) { disk_errors++; break; }
         hist_tail += n;
     }
@@ -382,14 +463,13 @@ static void close_file(const char *reason)
         ASTORE(&cur_number, 0);
         close(cur.fd);
         side_name(path, sizeof path, cur.leaf, ".run");
+        DISK();
         unlink(path);
-        if (file_count <= MAX_FILES) {
-            struct entry *e = &files[file_count++];
-            e->number = cur.number;
-            e->size = cur.size;
-            e->reported = cur.manual || cur.automatic;
-            memcpy(e->leaf, cur.leaf, sizeof e->leaf);
-            others_total += cur.size;
+        struct entry e;
+        if (parse_name(cur.leaf, &e)) {
+            e.size = cur.size;
+            if (cur.manual || cur.automatic) { e.has |= HAS_REP; AADD(&G.reported, 1); }
+            add_entry(&e);
         }
     }
     memset(&cur, 0, sizeof cur);
@@ -500,6 +580,7 @@ static void report_begin(const char *reason, int automatic)
     emit(CH_REPORT, 0, MUST, (uint8_t *)t, (uint32_t)n);
     sync_file();
     touch(cur.leaf, ".rep");
+    AADD(&G.reported, 1);
     RSTORE(&G.report_status, DIAG_REPORT_SAVING);
     rep.stage = 1;
     rep.since = now_us;
@@ -634,7 +715,7 @@ static int flooded(uint32_t event, const char *text)
     return ++f->count > FLOOD_MAX;
 }
 
-static void session_change(int from, uint32_t time);
+static void session_change(int from, uint32_t time, uint32_t which);
 
 /* Returns 0 at a session marker. */
 static int put_record(int slot, const uint32_t *w)
@@ -704,14 +785,14 @@ static void drain_until(int slot, const uint32_t *until)
 {
     struct ring *r = &G.slot[slot].ring;
     uint32_t w[REC_MAX], head = ALOAD(&r->head), mask = r->size - 1;
-    if (slot && !until && ALOAD(&G.session_busy) && ALOAD(&G.crash_state) != 1) return;
+    if (slot && !until && ALOAD(&G.session_pending) && ALOAD(&G.crash_state) != 1) return;
     while (r->tail != head) {
         uint32_t n = r->buf[r->tail & mask] >> 8 & 255;
         if (n < 2 || n > REC_MAX || n > head - r->tail) { ASTORE(&r->tail, head); break; }  /* corrupted memory */
         for (uint32_t i = 0; i < n; i++) w[i] = r->buf[(r->tail + i) & mask];
         if (until && (int32_t)(w[1] - *until) >= 0) return;
         ASTORE(&r->tail, r->tail + n);
-        if (!put_record(slot, w)) session_change(slot, w[1]);
+        if (!put_record(slot, w)) session_change(slot, w[1], w[0] >> 16);
     }
     uint32_t d0 = RLOAD(&r->drops[0]), d1 = RLOAD(&r->drops[1]);
     if (d0 != r->drops_seen[0] || d1 != r->drops_seen[1]) {
@@ -730,22 +811,25 @@ static void drain_until(int slot, const uint32_t *until)
 static void drain(int slot) { drain_until(slot, 0); }
 
 /* The marker sits in the game thread's ring: what came before it belongs to the old file. */
-static void session_change(int from, uint32_t time)
+static void session_change(int from, uint32_t time, uint32_t which)
 {
     static int inside;
-    if (inside) return;
+    if (inside || which >= SESSIONS) return;
     inside = 1;
     for (int i = 0; i < THREADS; i++) if (i != from) drain_until(i, &time);
     inside = 0;
     for (int i = 0; i < FLOOD_KINDS; i++) flood_end(&flood[i]);
     flush_all();
-    close_file(G.session.is_end ? G.session.reason : cur.is_game ? "another session started" : "game started");
-    RSTORE(&writer_online, !G.session.is_end && G.session.s.online);
+    struct session_slot *n = &G.session[which];
+    close_file(n->is_end ? n->reason : cur.is_game ? "another session started" : "game started");
+    RSTORE(&writer_online, !n->is_end && n->s.online);
     slow_n = underrun_n = 0;
     auto_after = 0;
     quiet_until = now_us + 2000000;
-    if (!G.session.is_end) open_file("game");
-    ASTORE(&G.session_busy, 0);
+    ses = n;
+    if (!n->is_end) open_file("game");
+    __atomic_fetch_sub(&G.session_pending, 1, __ATOMIC_ACQ_REL);
+    ASTORE(&n->busy, 0);
 }
 
 /* ---- crash and hang */
@@ -820,7 +904,8 @@ void writer_emergency(void)
 {
     ASTORE(&cur_number, 0);
     cur.fd = -1;
-    file_count = others_total = 0;  /* the table may be what broke: delete nothing */
+    file_count = plain_count = 0;   /* the table may be what broke: delete nothing */
+    others_total = 0;
     open_file("crash");
     write_crash(&G.crash);
     sync_file();
@@ -898,6 +983,7 @@ static void pass(void)
         if (enc[i].p && (now_us - enc[i].begun_us > FLUSH_US || enc[i].p - enc[i].raw > ENC_FULL)) enc_flush(&enc[i]);
     report_step();
     watchdog();
+    tidy();
     serve_link();
     if (now_us - last_sync > SYNC_US) sync_file();
 }
@@ -905,6 +991,7 @@ static void pass(void)
 void writer_main(void)
 {
     port_thread_enter(0);
+    ASTORE(&G.ready, scan() ? 2 : 1);
     while (!ALOAD(&G.stop_writer)) {
         if (ALOAD(&G.crash_state) == 1) {
             now_us = clock_us();
@@ -923,15 +1010,6 @@ void writer_main(void)
 }
 
 /* ---- life cycle */
-
-static int make_dirs(char *path)
-{
-    struct stat st;
-    for (char *p = path + 1; *p; p++)
-        if (*p == '/' && p[-1] != ':') { *p = 0; if (stat(path, &st)) mkdir(path, 0755); *p = '/'; }
-    if (stat(path, &st)) mkdir(path, 0755);
-    return stat(path, &st) ? -1 : 0;
-}
 
 int diag_init(const struct diag_config *c)
 {
@@ -955,11 +1033,10 @@ int diag_init(const struct diag_config *c)
 
     if (!words) words = calloc(RING_FRAME + RING_OTHER * (THREADS - 1), 4);
     if (!history) history = malloc(HISTORY);
-    if (!G.session.save) G.session.save = malloc(G.session.save_cap = 131072);
     free(G.staging);
     G.staging_cap = G.supplier.state_capacity > 192000 ? G.supplier.state_capacity : 192000;
     G.staging = malloc(G.staging_cap);
-    if (!words || !G.session.save || !G.staging) return -1;
+    if (!words || !G.staging) return -1;
     for (int i = 0; i < THREADS; i++) {
         struct ring *r = &G.slot[i].ring;
         r->buf = i ? words + RING_FRAME + (i - 1) * RING_OTHER : words;
@@ -968,13 +1045,16 @@ int diag_init(const struct diag_config *c)
         wide[i] = 0;
     }
     if (port_init()) return -1;
-    if (make_dirs(G.dir)) { port_exit(); return -1; }
     start_time = port_time();
     now_us = last_sync = last_sample = auto_after = 0;
-    file_count = others_total = 0;
-    G.last_run_failed = G.misuse = G.report_status = G.capture = G.paused = G.beat = 0;
+    file_count = plain_count = 0;
+    others_total = last_tidy = 0;
+    next_number = 1;
+    ses = &G.session[0];
+    for (int i = 0; i < SESSIONS; i++) G.session[i].busy = 0;
+    G.ready = G.last_run_failed = G.misuse = G.report_status = G.capture = G.paused = G.beat = 0;
     G.stack2_size = 0;
-    G.session_busy = G.crash_claim = G.crash_state = G.stop_writer = 0;
+    G.session_pending = G.crash_claim = G.crash_state = G.stop_writer = 0;
     disk_errors = slow_n = underrun_n = 0;
     wd_beat = wd_hung = 0;
     wd_since = 0;
@@ -992,7 +1072,6 @@ int diag_init(const struct diag_config *c)
         enc[i].thread = i < THREADS ? (uint8_t)i : i == ENC_DETAIL ? 0 : 255;
         enc[i].detail = i == ENC_DETAIL;
     }
-    scan();
     if (port_start_thread(0, writer_main, G.core)) { port_exit(); return -1; }
     ASTORE(&G.on, 1);
     diag_self();                    /* crashes of this thread are caught from here on */

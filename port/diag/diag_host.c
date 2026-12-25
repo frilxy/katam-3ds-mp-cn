@@ -1,6 +1,7 @@
 /* The machine side for tests on a computer. Not used on the console. */
 #ifndef __3DS__
 #define _DARWIN_C_SOURCE 1
+#include <dirent.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -8,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/ucontext.h>
 #include "diag_int.h"
 
@@ -24,10 +26,36 @@ void port_sleep_ms(uint32_t ms)
     nanosleep(&t, 0);
 }
 
+uint32_t port_disk_calls_elsewhere;     /* file operations on other threads than the library's own */
+static __thread int is_ours;
+void port_disk(void)
+{
+    static int ms = -1;
+    if (ms < 0) { const char *e = getenv("DIAG_TEST_DISK_MS"); ms = e ? atoi(e) : 0; }
+    if (!is_ours) AADD(&port_disk_calls_elsewhere, 1);
+    if (ms) port_sleep_ms((uint32_t)ms);
+}
+
+int port_list(const char *dir, void (*fn)(void *, const char *, uint32_t), void *user)
+{
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    int n = 0;
+    port_disk();
+    if (!d) return -1;
+    while ((de = readdir(d))) {
+        struct stat st;
+        if (++n % 16 == 0) port_disk();
+        if (!fstatat(dirfd(d), de->d_name, &st, 0) && S_ISREG(st.st_mode)) fn(user, de->d_name, (uint32_t)st.st_size);
+    }
+    closedir(d);
+    return 0;
+}
+
 static pthread_t threads[2];
 static void (*entry[2])(void);
 static __thread int is_writer;
-static void *run(void *p) { is_writer = p == &entry[0]; (*(void (**)(void))p)(); return 0; }
+static void *run(void *p) { is_ours = 1; is_writer = p == &entry[0]; (*(void (**)(void))p)(); return 0; }
 
 int port_start_thread(int which, void (*fn)(void), int core)
 {
@@ -88,7 +116,7 @@ static void on_signal(int sig, siginfo_t *si, void *uc_)
     if (is_writer) writer_emergency();
     else {
         ASTORE(&G.crash_state, 1);
-        for (int i = 0; i < 800 && ALOAD(&G.crash_state) != 2; i++) port_sleep_ms(10);
+        for (int i = 0; i < (ALOAD(&G.ready) ? 800 : 3000) && ALOAD(&G.crash_state) != 2; i++) port_sleep_ms(10);
     }
     _exit(99);
 }

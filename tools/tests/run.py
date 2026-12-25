@@ -65,6 +65,8 @@ def main():
     TMP.mkdir(parents=True)
     try:
         names = [n for n in dict.fromkeys(C_TESTS + list(python_tests())) if a.text in n]
+        slow = ("little_by_little", "rotate", "WithProgram", "Start")       # these first, so that nothing waits for them
+        names.sort(key=lambda n: next((i for i, x in enumerate(slow) if x in n), len(slow)))
         before, begun, bad, skip = sources(), time.monotonic(), 0, 0
         with futures.ThreadPoolExecutor(a.j) as pool:
             for name, failed, skipped, seconds, text in pool.map(run, enumerate(names * a.n)):

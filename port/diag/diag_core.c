@@ -1,5 +1,6 @@
 /* The game's side: every call packs a few words and publishes them. No locks, no allocation, no
  * formatting, no system calls except the clock. */
+#include <stdlib.h>
 #include <string.h>
 #include "diag_int.h"
 
@@ -257,12 +258,13 @@ void diag_report(const char *reason)
     if (!RLOAD(&G.on)) return;
     memset(w, 0, sizeof w);
     copy_text((char *)&w[2], 64, reason ? reason : "report");
-    push(w, 18, R_REPORT, 0, 1);
     RSTORE(&G.report_status, DIAG_REPORT_SAVING);
+    push(w, 18, R_REPORT, 0, 1);
     AADD(&G.report_seq, 1);
 }
 
 int diag_report_status(void) { return (int)RLOAD(&G.report_status); }
+int diag_ready(void) { uint32_t r = ALOAD(&G.ready); return r == 2 ? -1 : (int)r; }
 int diag_last_run_failed(void) { return (int)RLOAD(&G.last_run_failed); }
 void diag_pause(int on)
 {
@@ -272,18 +274,19 @@ void diag_pause(int on)
 
 /* ---- sessions: the only calls that may wait, and only if the previous one is still being written */
 
-static int session_claim(void)
+/* Only waits if the writer has fallen SESSIONS changes behind. */
+static struct session_slot *session_claim(void)
 {
-    for (int i = 0; i < 300; i++) {
-        if (acas(&G.session_busy, 0, 1)) return 1;
+    for (int k = 0; k < 300; k++) {
+        for (int i = 0; i < SESSIONS; i++)
+            if (acas(&G.session[i].busy, 0, 1)) { __atomic_fetch_add(&G.session_pending, 1, __ATOMIC_ACQ_REL); return &G.session[i]; }
         port_sleep_ms(10);
     }
     return 0;
 }
-
-static void session_send(void)
+static void session_send(struct session_slot *n)
 {
-    uint32_t w[2] = { HEAD(R_SESSION, 2, 0), stamp() };
+    uint32_t w[2] = { HEAD(R_SESSION, 2, n - G.session), stamp() };
     struct thread_slot *s = tls;
     for (int i = 0; i < 300; i++) {
         uint32_t lost = s->ring.drops[1];
@@ -291,30 +294,38 @@ static void session_send(void)
         RSTORE(&s->ring.drops[1], lost);        /* not lost: tried again */
         port_sleep_ms(10);
     }
-    ASTORE(&G.session_busy, 0);
+    __atomic_fetch_sub(&G.session_pending, 1, __ATOMIC_ACQ_REL);
+    ASTORE(&n->busy, 0);
 }
 
 void diag_session_start(const struct diag_session *in)
 {
-    if (!RLOAD(&G.on) || !in || !frame_self() || !session_claim()) return;
-    G.session.is_end = 0;
-    G.session.s = *in;
-    memset(G.session.rom_sha1, 0, 20);
-    if (in->rom_sha1) memcpy(G.session.rom_sha1, in->rom_sha1, 20);
-    if (!in->save || in->save_size > G.session.save_cap) G.session.s.save_size = 0;
-    if (G.session.s.save_size) memcpy(G.session.save, in->save, in->save_size);
-    if (!in->regions || in->region_count > MAX_REGIONS) G.session.s.region_count = 0;
-    for (uint32_t i = 0; i < G.session.s.region_count; i++)
-        copy_text(G.session.regions[i], sizeof G.session.regions[i], in->regions[i]);
-    copy_text(G.session.settings, sizeof G.session.settings, in->settings);
+    struct session_slot *n;
+    if (!RLOAD(&G.on) || !in || !frame_self() || !(n = session_claim())) return;
+    n->is_end = 0;
+    n->s = *in;
+    memset(n->rom_sha1, 0, 20);
+    if (in->rom_sha1) memcpy(n->rom_sha1, in->rom_sha1, 20);
+    if (!in->save || in->save_size > MAX_SAVE) n->s.save_size = 0;
+    if (n->s.save_size > n->save_cap) {
+        free(n->save);
+        n->save = malloc(n->s.save_size);
+        n->save_cap = n->save ? n->s.save_size : 0;
+        if (!n->save) n->s.save_size = 0;
+    }
+    if (n->s.save_size) memcpy(n->save, in->save, n->s.save_size);
+    if (!in->regions || in->region_count > MAX_REGIONS) n->s.region_count = 0;
+    for (uint32_t i = 0; i < n->s.region_count; i++) copy_text(n->regions[i], sizeof n->regions[i], in->regions[i]);
+    copy_text(n->settings, sizeof n->settings, in->settings);
     G.slot[0].has_last = 0;
-    session_send();
+    session_send(n);
 }
 
 void diag_session_end(const char *reason)
 {
-    if (!RLOAD(&G.on) || !frame_self() || !session_claim()) return;
-    G.session.is_end = 1;
-    copy_text(G.session.reason, sizeof G.session.reason, reason ? reason : "end");
-    session_send();
+    struct session_slot *n;
+    if (!RLOAD(&G.on) || !frame_self() || !(n = session_claim())) return;
+    n->is_end = 1;
+    copy_text(n->reason, sizeof n->reason, reason ? reason : "end");
+    session_send(n);
 }

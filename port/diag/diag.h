@@ -111,7 +111,10 @@ struct diag_build {             /* a build that arrived over the link */
 
 #ifndef DIAG_DISABLED
 /* Life cycle. Call these from the game thread, outside the frame loop. */
-int diag_init(const struct diag_config *config);    /* 0 = running */
+int diag_init(const struct diag_config *config);    /* 0 = running. Does not touch the card. */
+/* The folder is looked through on another thread. 0 = not finished, 1 = done, -1 = it cannot be used, nothing
+ * will be saved. What is recorded before that is kept in memory and written afterwards. */
+int diag_ready(void);
 void diag_session_start(const struct diag_session *session);
 void diag_session_end(const char *reason);
 void diag_shutdown(void);                           /* waits until everything is on the card */
@@ -127,7 +130,7 @@ void diag_thread_done(void);
 void diag_step(enum diag_step kind, uint32_t local_frame, uint32_t frame, int32_t value);
 
 int diag_report_status(void);
-int diag_last_run_failed(void);     /* 1: the previous run did not end cleanly; its log is kept */
+int diag_last_run_failed(void);     /* 1: the previous run did not end cleanly; its log is kept. 0 until diag_ready */
 
 /* Wireless link. start after socInit, stop before socExit. code as shown by tools/devlink.py. address
  * "a.b.c.d" or "a.b.c.d:port", or NULL: the 16-character code contains it. */

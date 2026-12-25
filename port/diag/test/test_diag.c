@@ -3,6 +3,7 @@
  *   test_diag unit DIR                    checks that need no reader
  *   test_diag session DIR FRAMES [BREAK]  a 2-player toy game through net/rollback.c; the state is
  *                                         disturbed once at frame BREAK
+ *   test_diag startup DIR [play|crash] [FRAMES]     with DIAG_TEST_DISK_MS for a slow card
  *   test_diag overflow|threads|crash|hang|hangcrash|boundary|torn|rotate|long|flood|slow DIR
  *   test_diag link DIR ADDRESS CODE|- SECONDS [install|decline|online]
  *   test_diag bench DIR
@@ -187,6 +188,7 @@ static void unit(void)
 
     /* a report reaches SAVED, and the files are where they should be */
     start(0, 0);
+    while (!diag_ready()) port_sleep_ms(1);
     CHECK(!diag_last_run_failed());
     struct diag_session ses = toy_session(0);
     diag_session_start(&ses);
@@ -211,7 +213,8 @@ static void unit(void)
     snprintf(p, sizeof p, "%s/00001-game-00000000.run", dir);
     fclose(fopen(p, "w"));
     start(0, 0);
-    CHECK(diag_last_run_failed());
+    while (!diag_ready()) port_sleep_ms(1);
+    CHECK(diag_ready() == 1 && diag_last_run_failed());
     diag_shutdown();
     CHECK(count_files(".rep", 0) == 2);
 
@@ -325,6 +328,45 @@ static uint32_t slow_state(void *user, void *dst, uint32_t cap, uint32_t *frame)
     return 0;
 }
 
+extern uint32_t port_disk_calls_elsewhere;
+static uint64_t longest;
+#define TIMED(call) do { uint64_t t_ = port_time(); call; t_ = port_time() - t_; if (t_ > longest) longest = t_; } while (0)
+
+/* Start and play while the folder is still being read. Prints what the game thread had to wait. */
+static void startup(const char *how, uint32_t frames)
+{
+    uint64_t t = port_time();
+    if (!strcmp(how, "crash")) setenv("DIAG_TEST_CRASH", "1", 1);
+    start(0, 0);
+    printf("init_us %llu\n", (unsigned long long)(port_time() - t) / 10);
+    int slow = getenv("DIAG_TEST_DISK_MS") && atoi(getenv("DIAG_TEST_DISK_MS")) > 0;
+    CHECK(!slow || !diag_ready());
+    TIMED(diag_event(DIAG_E_NOTE, 1, 0, "before any session"));
+    if (!strcmp(how, "crash")) { fflush(stdout); fault((volatile int *)0x10); }
+    struct diag_session a = toy_session(0), b = toy_session(0);
+    a.seed = 101;
+    b.seed = 102;
+    TIMED(diag_session_start(&a));
+    TIMED(diag_event(DIAG_E_NOTE, 101, 0, "first"));
+    TIMED(diag_session_end("quickly left"));
+    TIMED(diag_session_start(&b));
+    TIMED(diag_report("very early"));
+    CHECK(!slow || !diag_ready());
+    uint32_t f = 0;
+    for (; f < frames; f++) {
+        uint16_t k[4] = { pad(f, 1), 0, 0, 0 };
+        TIMED(diag_frame_begin(f); diag_input(f, k, 0));
+        if (f % 50 == 0) TIMED(diag_event(DIAG_E_NOTE, 102, (int32_t)f, "second"));
+        diag_frame_end();       /* copies the state and screens for the report */
+        port_sleep_ms(4);
+    }
+    TIMED(diag_session_end("done"));
+    CHECK(port_disk_calls_elsewhere == 0);
+    printf("longest_us %llu\n", (unsigned long long)longest / 10);
+    printf("ready %d failed %d\n", diag_ready(), diag_last_run_failed());
+    diag_shutdown();
+}
+
 /* The game crashes while the hang before it is still being saved. */
 static void hang_crash(void)
 {
@@ -417,6 +459,16 @@ int main(int argc, char **argv)
     else if (IS("threads")) threads();
     else if (IS("overflow")) overflow();
     else if (IS("hangcrash")) hang_crash();
+    else if (IS("startup")) startup(argc > 3 ? argv[3] : "", argc > 4 ? (uint32_t)atoi(argv[4]) : 1000);
+    else if (IS("menu")) {          /* MS [online]: nothing happens for a while */
+        start(0, 0);
+        diag_event(DIAG_E_NOTE, 0, 0, "menu");
+        ses = toy_session(1);
+        if (argc > 4) { diag_session_start(&ses); }
+        port_sleep_ms((uint32_t)atoi(argv[3]));
+        CHECK(port_disk_calls_elsewhere == 0);
+        diag_shutdown();
+    }
     else if (IS("boundary")) boundary();
     else if (IS("rotate")) rotate();
     else if (IS("bench")) bench();

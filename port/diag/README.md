@@ -93,7 +93,14 @@ diag_shutdown();
 The game thread only writes to memory. A writer thread on another core does the rest. A report copies the
 state and one screen per frame on the game thread, over three frames, so a frame may be late then.
 
-Memory: about 1.2 MB plus the state copy. Files: at most 64 MB in total, oldest unreported first to go.
+`diag_init` does not touch the SD card. The writer thread first looks through the folder; until then everything
+is kept in memory (the frame thread's ring lasts at least 13 s) and `diag_ready` returns 0. Ask it before
+showing what `diag_last_run_failed` says, and whether the folder can be used at all (-1).
+
+Memory: about 1.3 MB plus the state copy.
+
+Files: at most 64 MB. In the menus old logs are removed one at a time until fewer than 30 are left, 10 of
+them without a report; sent ones go before unsent ones. Offline play slows this down, online play stops it.
 
 ## Tests
 

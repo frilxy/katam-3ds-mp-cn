@@ -14,6 +14,7 @@ DIAG_OFF_ void diag_event(enum diag_event e, int32_t a, int32_t b, const char *t
 { (void)e; (void)a; (void)b; (void)t; }
 DIAG_OFF_ void diag_report(const char *r) { (void)r; }
 DIAG_OFF_ int diag_init(const struct diag_config *c) { (void)c; return 0; }
+DIAG_OFF_ int diag_ready(void) { return 1; }
 DIAG_OFF_ void diag_session_start(const struct diag_session *s) { (void)s; }
 DIAG_OFF_ void diag_session_end(const char *r) { (void)r; }
 DIAG_OFF_ void diag_shutdown(void) {}

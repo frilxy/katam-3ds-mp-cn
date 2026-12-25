@@ -35,7 +35,7 @@ enum { CODEC_RAW, CODEC_RLE16 };
 enum { R_FRAME = 1, R_INPUT, R_REMOTE, R_HASH, R_EVENT, R_STEP, R_REPORT, R_DROPS, R_SYS,
     R_SESSION = 15 };
 
-enum { THREADS = 8, RING_FRAME = 1 << 16, RING_OTHER = 1 << 12, MAX_REGIONS = 32, REC_MAX = 48 };
+enum { THREADS = 8, RING_FRAME = 1 << 16, RING_OTHER = 1 << 12, MAX_REGIONS = 32, MAX_SAVE = 131072, REC_MAX = 48 };
 
 struct ring {
     uint32_t *buf, size;            /* words, power of two */
@@ -68,6 +68,14 @@ struct crash_info {                 /* filled by the exception handler */
     uint8_t stack[8192];
 };
 
+enum { SESSIONS = 4 };              /* session changes that can wait for a slow card */
+struct session_slot {               /* a session start or end on its way to the writer */
+    uint32_t busy, is_end, save_cap;
+    struct diag_session s;
+    uint8_t rom_sha1[20], *save;
+    char settings[1024], regions[MAX_REGIONS][24], reason[64];
+};
+
 struct globals {
     uint32_t on;                    /* producers may write */
     uint32_t report_seq;            /* +1 per diag_report */
@@ -85,10 +93,10 @@ struct globals {
     uint8_t *staging;
     uint32_t staging_cap;
     struct diag_supplier supplier;
-    /* session handed to the writer: 0 free, 1 being filled or waiting */
-    uint32_t session_busy;
-    struct { struct diag_session s; uint8_t rom_sha1[20]; uint8_t *save; uint32_t save_cap;
-        char settings[1024]; char regions[MAX_REGIONS][24]; uint32_t is_end; char reason[64]; } session;
+    struct session_slot session[SESSIONS];
+    uint32_t session_pending;       /* markers not yet reached by the writer */
+    uint32_t ready;                 /* 0 the folder is being read, 1 done, 2 unusable */
+    uint32_t reported;              /* +1 when a file becomes ready to be sent */
     /* config copies */
     char dir[128], git_commit[48], settings[1024], app_path[256];
     uint8_t build_hash[16];
@@ -131,6 +139,15 @@ int port_net_allowed(uint32_t ip_host_order);   /* on our own local network? */
 uint32_t port_own_ip(void);                     /* host order, 0 = none */
 int port_install_build(const char *path, int is_cia, char *err, size_t cap);
 const char *port_default_dir(void);
+/* Calls fn for each file in the folder, in any order, with its size, from the listing alone where the system
+ * allows it: on the 3DS every look-up by name takes milliseconds. -1 = cannot be read. */
+int port_list(const char *dir, void (*fn)(void *user, const char *name, uint32_t size), void *user);
+#ifdef __3DS__
+#define DISK() ((void)0)
+#else
+void port_disk(void);               /* tests: before each file operation, to play a slow card */
+#define DISK() port_disk()
+#endif
 
 /* ---- diag_hash.c */
 struct sha256 { uint32_t h[8]; uint64_t len; uint8_t buf[64]; };

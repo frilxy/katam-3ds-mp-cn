@@ -30,7 +30,7 @@ int main(int argc, char **argv)
         .app_path = argc > 0 ? argv[0] : 0 };
     struct diag_session ses = { .rom_sha1 = rom, .save = save, .save_size = sizeof save, .seed = 1, .player_mask = 1,
         .regions = regions, .region_count = 2 };
-    volatile int *volatile bad = (volatile int *)4;
+    volatile int *volatile nowhere = (volatile int *)4;
     uint64_t spent = 0, worst = 0;
     char text[512];
     uint8_t random[8];
@@ -41,8 +41,14 @@ int main(int argc, char **argv)
     FILE *log = fopen("sdmc:/3ds/katam/diag-test.tmp", "w");
     if (!log) return 1;
     int crash = access("sdmc:/3ds/katam/diag-crash.txt", F_OK) == 0;
-    fprintf(log, "init %d\n", diag_init(&cfg));
-    fprintf(log, "last run failed %d\n", diag_last_run_failed());
+    uint64_t begun = svcGetSystemTick();
+    int bad = diag_init(&cfg);
+    uint64_t done = svcGetSystemTick();
+    fprintf(log, "init %d in %lu us\n", bad, (unsigned long)((done - begun) / 268));
+    diag_event(DIAG_E_NOTE, 7, 7, "before the folder was read");
+    while (!diag_ready()) svcSleepThread(1000000);
+    fprintf(log, "ready %d after %lu ms, last run failed %d\n", diag_ready(), (unsigned long)((svcGetSystemTick() - begun) / 268000),
+        diag_last_run_failed());
     port_describe(text, sizeof text);
     fprintf(log, "%srandom %d\n", text, port_random(random, sizeof random));
     soc = memalign(0x1000, 0x40000);
@@ -73,7 +79,7 @@ int main(int argc, char **argv)
         if (crash && f == 300) {
             fprintf(log, "crashing\n");
             fflush(log);
-            *bad = 1;
+            *nowhere = 1;
             fprintf(log, "still here: exceptions are not emulated\n");
         }
         uint64_t u = svcGetSystemTick();

@@ -107,7 +107,7 @@ static void on_exception(ERRF_ExceptionInfo *e, CpuRegisters *r)
         for (;;) svcSleepThread(1000000000LL);
     }
     ASTORE(&G.crash_state, 1);
-    for (int i = 0; i < 1000 && ALOAD(&G.crash_state) != 2; i++) svcSleepThread(10000000LL);
+    for (int i = 0; i < (ALOAD(&G.ready) ? 1000 : 3000) && ALOAD(&G.crash_state) != 2; i++) svcSleepThread(10000000LL);
     svcExitProcess();
     for (;;) svcSleepThread(1000000000LL);
 }
@@ -146,17 +146,16 @@ static void on_apt(APT_HookType t, void *arg)
     else __atomic_fetch_and(&G.paused, ~2u, __ATOMIC_RELAXED);
 }
 
-static int have_battery;
+static int have_battery;           /* 0 not tried, 1 yes, -1 no; writer thread */
 int port_init(void)
 {
     aptHook(&cookie, on_apt, 0);
-    have_battery = R_SUCCEEDED(ptmuInit());
     return 0;
 }
 void port_exit(void)
 {
     aptUnhook(&cookie);
-    if (have_battery) ptmuExit();
+    if (have_battery > 0) ptmuExit();
     have_battery = 0;
 }
 
@@ -204,8 +203,37 @@ void port_sample(int32_t *wifi, int32_t *battery, uint32_t *free_kb)
 {
     u8 level;
     *wifi = osGetWifiStrength();
-    if (have_battery && R_SUCCEEDED(PTMU_GetBatteryLevel(&level))) *battery = level;
+    if (!have_battery) have_battery = R_SUCCEEDED(ptmuInit()) ? 1 : -1;
+    if (have_battery > 0 && R_SUCCEEDED(PTMU_GetBatteryLevel(&level))) *battery = level;
     *free_kb = (uint32_t)mallinfo().fordblks / 1024 + (uint32_t)linearSpaceFree() / 1024;
+}
+
+int port_list(const char *dir, void (*fn)(void *, const char *, uint32_t), void *user)
+{
+    enum { AT_ONCE = 16 };
+    static FS_DirectoryEntry found[2][AT_ONCE];     /* writer, link */
+    FS_DirectoryEntry *e = found[own_thread == 2];
+    FS_Archive sd;
+    Handle h;
+    const char *p = strchr(dir, ':');
+    if (R_FAILED(FSUSER_OpenArchive(&sd, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) return -1;
+    Result r = FSUSER_OpenDirectory(&h, sd, fsMakePath(PATH_ASCII, p ? p + 1 : dir));
+    if (R_SUCCEEDED(r)) {
+        u32 n = 0;
+        while (R_SUCCEEDED(r = FSDIR_Read(h, &n, AT_ONCE, e)) && n)
+            for (u32 i = 0; i < n; i++) {
+                char name[48];
+                u32 k = 0;
+                if (e[i].attributes & FS_ATTRIBUTE_DIRECTORY) continue;
+                while (k < sizeof name - 1 && e[i].name[k] && e[i].name[k] < 128) { name[k] = (char)e[i].name[k]; k++; }
+                if (e[i].name[k]) continue;         /* too long or not ours */
+                name[k] = 0;
+                fn(user, name, (uint32_t)e[i].fileSize);
+            }
+        FSDIR_Close(h);
+    }
+    FSUSER_CloseArchive(sd);
+    return R_FAILED(r) ? -1 : 0;
 }
 
 const char *port_default_dir(void) { return "sdmc:/3ds/katam/diag"; }
