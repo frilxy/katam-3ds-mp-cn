@@ -1,0 +1,21 @@
+20 DOWN
+30 A
+40 A
+41 wait lobby
+42 wait players 2
+50 shot lobby lobby
+60 wait game
+600 shot game b_play
+610 hold LEFT
+800 mash B 3600
+1000 stats
+1400 hold RIGHT
+2200 hold LEFT+A
+3000 stats
+3700 hold -
+3710 stats
+3720 touch 250 205
+3760 touch 80 140
+3830 shot online b_left
+3840 B
+3860 START

@@ -1,0 +1,12 @@
+40 UP
+50 A
+60 shot settings settings
+70 UP
+80 UP
+90 A
+200 shot settings speed_running
+4000 shot settings speed_result
+4010 A
+4060 shot settings speed_back
+4070 B
+4090 START

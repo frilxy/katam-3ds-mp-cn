@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Sum up the speedtest.txt of a console: what is wrong, the verdicts, the main times.
+
+usage: read_speedtest.py <speedtest.txt>
+Exit status: 0 nothing wrong, 1 something is, 2 not a complete result of a console.
+"""
+import re, sys
+
+if len(sys.argv) != 2:
+    sys.exit(__doc__)
+lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+if not lines or not lines[0].startswith("Speed test"):
+    sys.exit("This is not a file of the speed test.")
+unusable = []
+if "END" not in (line.strip() for line in lines):
+    unusable.append("The test did not finish. It stopped after: " + lines[-1].strip())
+if any(line.startswith("EMULATOR") for line in lines):
+    unusable.append("Made in an emulator: the times say nothing about a console.")
+
+BAD = re.compile(r"\bFAIL\b|\bMISSING\b|\bABOVE\b|does not fit|over the limit|will stop the program|^Memory map: (?!good)")
+SHOW = re.compile(r"^(Host|Clock|Cores that run|Memory map:|Game memory:|Classic view|Wide view|Wide frames|Frame,|Busiest|Replayed frame|"
+                  r"Snapshot|Restore|Rollback \d+|Check of|\s*\d+ replayed frames)")
+bad = [line.strip() for line in lines if BAD.search(line) and not line.startswith("16 ")]  # 16 is over the target
+for title, part in (("NOT USABLE", unusable), ("WRONG OR TOO SLOW", bad),
+                    ("RESULTS", [line.strip() for line in lines if SHOW.search(line) and line.strip() not in bad])):
+    if part:
+        print(title + "\n  " + "\n  ".join(dict.fromkeys(part)))
+sys.exit(2 if unusable else 1 if bad else 0)

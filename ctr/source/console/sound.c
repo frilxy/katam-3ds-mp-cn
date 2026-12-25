@@ -42,7 +42,7 @@ const char *sound_init(void) {
     Result r = ndspInit();
     if (R_FAILED(r)) {
         if (R_SUMMARY(r) == RS_NOTFOUND)
-            return "No sound: the file sdmc:/3ds/dspfirm.cdc is missing. Run the DSP1 homebrew app once to create it.";
+            return "No sound: /3ds/dspfirm.cdc is missing. To make it: L + D-Pad Down + SELECT, Miscellaneous options, Dump DSP firmware.";
         return "No sound: the console's sound service did not start.";
     }
     mem = linearAlloc(BUFS * BUF_MAX * 4);

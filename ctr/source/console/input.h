@@ -10,10 +10,13 @@ u32 input_held(void);
 void input_touch(touchPosition *t);
 bool autotest_typed(char *out, size_t size); // answers the system keyboard
 void autotest_after_frame(void);             // takes the pictures the script asks for
+extern bool autotest_card_full; // every write fails
+void autotest_note(const char *s);
+void platform_test_event(APT_HookType type); // as if the system had sent it
 void autotest_end(void);
 void autotest_missed(uint32_t frames, uint32_t refreshes, float ms);
 void autotest_next(uint32_t game_frame); // before the buttons for that frame are read
-void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *picture); // Screen, or -1; every refresh
+void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *picture); // Screen, or -1 for a plain page; every refresh
 void autotest_sound(const int16_t *stereo, size_t n); // remembers the loudest sample
 void autotest_play_over(uint32_t frames, uint32_t gaps, uint32_t skips, uint32_t cpu_misses, uint32_t gpu_misses);                     // reached the normal end of main()
 #else

@@ -1,0 +1,8 @@
+0 trace 200
+5 wait page
+20 shot page wrong
+30 A
+31 wait main
+32 wait page
+50 shot page wrong_again
+60 START

@@ -21,14 +21,25 @@
 3970 stats
 3980 touch 60 225
 4010 shot game log_report
+4030 drag 100 60 6
+4055 shot game log_back
+4060 touch 270 225
+4070 shot game log_live
 4100 stats
 4110 hold START+ZL
 4114 hold START+ZL+ZR+SELECT
 4120 hold START
 4126 hold -
-4200 shot game default_view
-4260 stats
-4270 touch 250 205
+4200 shot game map
+4204 mash B 4300
+4210 drag 200 60 5
+4235 shot game map_dragged
+4240 touch 250 12
+4260 shot game map_button
+4300 stats
+4302 hold ZL+ZR+START+SELECT
+4306 hold -
+4312 touch 175 225
 4330 shot paused leave
 4340 touch 80 140
 4400 route route2.txt
@@ -38,7 +49,7 @@
 4800 shot game again_file
 5400 shot game again_play
 5500 stats
-5510 touch 250 205
-5560 touch 80 140
+5540 touch 175 225
+5580 touch 80 140
 5620 shot main menu3
 5630 START

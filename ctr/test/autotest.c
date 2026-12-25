@@ -7,6 +7,12 @@
 //   92 mash A 900   press it over and over until frame 900
 //   95 touch 30 200
 //   99 type 1.2.3.4       answer to the next keyboard; without one it is cancelled
+//   120 drag 100 60 6      a finger from there, 6 pixels down per frame, for 20 frames
+//   0 trace 900           first line only: brightness of the first 900 frames, in brightness.txt
+//   110 warp 144 4 4      real game: everybody to that room and place
+//   120 wait lobby         the script stops there until that screen is on
+//   110 event home         calls the handler for HOME; also back, lid, open. The program itself runs on
+//   120 wait players 2     ... until that many are in the lobby
 //   120 shot lobby name   both screens to sdmc:/3ds/katam/shots/name_{top,bottom}.bmp
 //
 // The first word after "shot" is the screen that must be on. On "game" the game
@@ -22,14 +28,19 @@
 #include <sys/stat.h>
 #include "../source/app.h"
 #include "../source/menu.h"
+#include "../source/net_if.h"
 #include "../source/console/sound.h"
 
 #define DIR "sdmc:/3ds/katam/"
-#define LINES 200
+
+extern u8 sub_080551FC(void *kirby, u16 room, u8 x, u8 y); // the game's own warp
+#pragma weak sub_080551FC
+#define LINES 1200
 
 static struct { u32 frame; char what[60]; } script[LINES];
 static int count = -1, at;
 static u32 frame, held, down, pulse, pulse_end, latched, mash, mash_end;
+bool autotest_card_full;
 static int loudest;
 static const char *on = "page"; // before the menu: a plain page
 static const char *const screens[] = {
@@ -38,9 +49,11 @@ static const char *const screens[] = {
 static u32 next_game_frame, route_left, route_keys;
 static FILE *route;
 static bool in_game;
+static u32 hashed; // the last frame whose state is in the log
 static u32 gaps_seen;
 static u32 play_frames, shot_frames, picture_hash, changes;
 static touchPosition touch;
+static int drag; // pixels down per frame, while a drag lasts
 static char typed[64], shot[40];
 
 // Kept in memory during play: writing to the card would disturb what is measured.
@@ -53,6 +66,44 @@ static void flush(void) {
     fwrite(waiting, 1, waiting_len, f);
     fclose(f);
     waiting_len = 0;
+}
+
+// The brightness of both screens for every frame shown: mean times ten, and the brightest.
+static u32 trace_left, traced;
+static char *trace;
+static size_t trace_len;
+#define TRACE_MAX 60000
+
+static void look(gfxScreen_t screen, unsigned *mean, unsigned *brightest) {
+    u16 h, w;
+    gfxScreenSwapBuffers(screen, false); // see save_screen()
+    const u8 *fb = gfxGetFramebuffer(screen, GFX_LEFT, &h, &w);
+    gfxScreenSwapBuffers(screen, false);
+    u32 size = (u32)w * h * 3, sum = 0, n = 0;
+    GSPGPU_InvalidateDataCache(fb, size);
+    *brightest = 0;
+    for (u32 i = 0; i < size; i += 31, n++) {
+        sum += fb[i];
+        if (fb[i] > *brightest) *brightest = fb[i];
+    }
+    *mean = sum * 10 / n;
+}
+
+static void trace_frame(void) {
+    unsigned a, b, c, d;
+    if (!trace_left) return;
+    if (!trace) trace = malloc(TRACE_MAX);
+    if (!trace) return;
+    look(GFX_TOP, &a, &b);
+    look(GFX_BOTTOM, &c, &d);
+    int n = snprintf(trace + trace_len, TRACE_MAX - trace_len, "%lu %s %u %u %u %u\n", ++traced, on, a, b, c, d);
+    if (n > 0 && trace_len + (size_t)n < TRACE_MAX) trace_len += (size_t)n;
+    trace_left--;
+}
+
+static void trace_write(void) {
+    FILE *f = trace ? fopen(DIR "brightness.txt", "w") : NULL;
+    if (f) fwrite(trace, 1, trace_len, f), fclose(f);
 }
 
 static void log_line(const char *s) {
@@ -69,6 +120,7 @@ static void load(void) {
     while (count < LINES && fgets(line, sizeof line, f))
         if (sscanf(line, "%lu %59[^\r\n]", &script[count].frame, script[count].what) == 2) count++;
     fclose(f);
+    if (count && sscanf(script[0].what, "trace %lu", &trace_left) != 1) trace_left = 0;
 }
 
 static u32 keys(const char *s) {
@@ -85,9 +137,15 @@ static u32 keys(const char *s) {
 }
 
 static void stats(void) {
-    char s[100];
+    char s[160];
     SoundStats a = sound_stats();
     snprintf(s, sizeof s, "stats: game frame %lu, sound gaps %lu, skips %lu, %.0f ms held", play_frames, a.gaps, a.skips, a.level_ms);
+    log_line(s);
+    if (nif_state() != NIF_PLAYING) return;
+    NifStats n;
+    nif_stats(&n);
+    snprintf(s, sizeof s, "net: frame %lu, confirmed %lu, rollbacks %lu, deepest %d, stalls %lu, ping %d ms, %+d ppm", n.frame, n.confirmed,
+             n.rollbacks, n.rollback_max, n.stalls, n.ping_ms, n.speed_ppm);
     log_line(s);
 }
 
@@ -110,7 +168,7 @@ static void check_screen(const char *want) {
 }
 
 void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *picture) {
-    on = paused ? "paused" : screens[screen];
+    on = screen < 0 ? "page" : paused ? "paused" : screens[screen];
     if (!picture) return;
     if (frames < shot_frames) shot_frames = 0;
     play_frames = frames;
@@ -125,11 +183,24 @@ void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *pi
         char s[60];
         snprintf(s, sizeof s, "hash %lu %016llx", frames, app_state_hash());
         log_line(s);
+        hashed = frames;
     }
     u32 h = 0;
     for (int i = 0; i < APP_FB_W * APP_FB_H; i += 7) h = h * 31 + picture[i];
     changes += h != picture_hash;
     picture_hash = h;
+}
+
+static char waited_for[20];
+
+static bool reached(void) {
+    int players, here = 0;
+    if (!waited_for[0]) return true;
+    if (sscanf(waited_for, "players %d", &players) != 1) return !strcmp(on, waited_for);
+    NifLobby l;
+    nif_lobby(&l);
+    for (int i = 0; i < APP_PLAYERS; i++) here += l.player[i].present;
+    return here >= players;
 }
 
 // "route NAME": from the next start of the game on, the buttons come from
@@ -142,6 +213,11 @@ static u32 route_step(void) {
     if (!route_left && fscanf(route, "%lu %lx", &route_left, &route_keys) != 2) {
         fclose(route);
         route = NULL;
+        if (done != hashed) {
+            char s[60];
+            snprintf(s, sizeof s, "hash %lu %016llx", done, app_state_hash());
+            log_line(s);
+        }
         log_line("route finished");
         return 0;
     }
@@ -155,27 +231,54 @@ void autotest_next(uint32_t game_frame) { next_game_frame = game_frame, in_game 
 void input_scan(void) {
     if (count < 0) load();
     hidScanInput(); // keep the real path running too
-    frame++;
+    if (reached()) frame++, waited_for[0] = 0;
     for (; at < count && script[at].frame <= frame; at++) {
         const char *w = script[at].what;
-        int x, y;
+        int x, y, room;
         char name[8], want[12];
-        if (sscanf(w, "touch %d %d", &x, &y) == 2) {
+        if (sscanf(w, "drag %d %d %d", &x, &y, &drag) == 3) {
+            touch = (touchPosition){(u16)x, (u16)y};
+            pulse = KEY_TOUCH, pulse_end = frame + 20;
+        } else if (sscanf(w, "touch %d %d", &x, &y) == 2) {
             touch = (touchPosition){(u16)x, (u16)y};
             pulse = KEY_TOUCH, pulse_end = frame + 4;
         } else if (sscanf(w, "mash %7s %lu", name, &mash_end) == 2) mash = keys(name);
-        else if (!strncmp(w, "route ", 6)) {
+        else if (sscanf(w, "warp %d %d %d", &room, &x, &y) == 3) {
+            for (u32 s = 0; s < 4; s++)
+                if (sub_080551FC) sub_080551FC((void *)(0x02020EE0 + s * 0x1A8), (u16)room, (u8)x, (u8)y);
+        } else if (!strncmp(w, "route ", 6)) {
             char path[80];
             snprintf(path, sizeof path, DIR "%s", w + 6);
             route = fopen(path, "r"), route_left = 0;
+            if (!route) {
+                log_line("FAILED: the route is not on the card. The end");
+                flush();
+                exit(1);
+            }
         }
         else if (!strcmp(w, "stats")) stats();
+        else if (!strcmp(w, "event home")) platform_test_event(APTHOOK_ONSUSPEND);
+        else if (!strcmp(w, "event back")) platform_test_event(APTHOOK_ONRESTORE);
+        else if (!strcmp(w, "event lid")) platform_test_event(APTHOOK_ONSLEEP);
+        else if (!strcmp(w, "event open")) platform_test_event(APTHOOK_ONWAKEUP);
+        else if (!strncmp(w, "wait ", 5)) {
+            snprintf(waited_for, sizeof waited_for, "%s", w + 5);
+            at++;
+            break;
+        }
+        else if (!strncmp(w, "cardfull ", 9)) autotest_card_full = w[9] == '1';
+        else if (!strcmp(w, "hang")) {
+            log_line("hanging on purpose");
+            flush();
+            for (;;) __asm__ volatile("");
+        }
         else if (!strncmp(w, "hold ", 5)) latched = keys(w + 5);
         else if (!strncmp(w, "type ", 5)) snprintf(typed, sizeof typed, "%s", w + 5);
         else if (sscanf(w, "shot %11s %39s", want, shot) == 2) check_screen(want);
         else pulse = keys(w), pulse_end = frame + 4;
     }
-    if (frame >= pulse_end) pulse = 0;
+    if (frame >= pulse_end) pulse = 0, drag = 0;
+    touch.py = (u16)(touch.py + drag);
     u32 now = pulse | latched | (frame < mash_end && frame % 12 < 6 ? mash : 0) | (in_game ? route_step() : 0);
     in_game = false;
     down = now & ~held;
@@ -222,6 +325,8 @@ static void save_screen(gfxScreen_t screen, const char *suffix) {
 }
 
 void autotest_after_frame(void) {
+    if (count < 0) load();
+    trace_frame();
     if (!shot[0]) return;
     mkdir(DIR "shots", 0777);
     flush();
@@ -232,7 +337,10 @@ void autotest_after_frame(void) {
     shot[0] = 0;
 }
 
-void autotest_end(void) { log_line("end"), flush(); }
+void autotest_note(const char *s) { log_line(s), flush(); }
+void autotest_end(void) {
+    trace_write();
+    log_line("end"), flush(); }
 
 void autotest_sound(const int16_t *stereo, size_t n) {
     for (size_t i = 0; i < n * 2; i++)

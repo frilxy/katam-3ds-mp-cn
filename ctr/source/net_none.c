@@ -2,9 +2,10 @@
 #include "net_if.h"
 #include <string.h>
 
-const char *nif_missing(void) { return "This build does not have multiplayer yet. Single Player works."; }
+const char *nif_missing(void) { return "Online play comes with a later version. Single Player works."; }
 bool nif_connect(const NifConnect *c, uint64_t now_ms) { return (void)c, (void)now_ms, false; }
 void nif_leave(void) {}
+bool nif_closing(void) { return false; }
 void nif_poll(uint64_t now_ms) { (void)now_ms; }
 NifState nif_state(void) { return NIF_OFF; }
 void nif_lobby(NifLobby *out) { memset(out, 0, sizeof *out); }

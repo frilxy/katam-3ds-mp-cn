@@ -22,10 +22,15 @@ void menu_game_over(Menu *m, bool online, const char *why) {
     else go(m, s);
 }
 
+bool menu_shows_link;
+
+// Which setting a row holds: 0 nametag, 1 picture, 2 debug link, 3 speed test.
+static int setting(int row) { return row >= 2 && !menu_shows_link ? row + 1 : row; }
+
 int menu_rows(const Menu *m) {
     switch (m->screen) {
     case SCR_MAIN: case SCR_ONLINE: case SCR_LINK: return 3;
-    case SCR_SETTINGS: return 4;
+    case SCR_SETTINGS: return menu_shows_link ? 5 : 4;
     default: return 0;
     }
 }
@@ -45,10 +50,12 @@ void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t 
     } else if (m->screen == SCR_LINK) {
         if (row == 0) snprintf(out, size, "Send logs to a Mac: %s", cfg->mac_link ? "on" : "off");
         else snprintf(out, size, "Pair with a Mac");
-    } else if (row == 0) {
+    } else if (setting(row) == 0) {
         snprintf(out, size, "Nametag: %s", cfg->tag[0] ? cfg->tag : "(not set)");
-    } else if (row == 1) {
-        snprintf(out, size, "Picture: %s", cfg->big_picture ? "large (1.5x)" : "sharp (1x)");
+    } else if (setting(row) == 1) {
+        snprintf(out, size, "Picture: %s", picture_name[cfg->picture]);
+    } else if (setting(row) == 3) {
+        snprintf(out, size, "Speed test");
     } else {
         snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
     }
@@ -80,9 +87,10 @@ static unsigned choose(Menu *m, Config *cfg) {
     case SCR_SETTINGS:
         if (row == 0) return ACT_ASK_TAG;
         if (row == 1) {
-            cfg->big_picture = !cfg->big_picture;
+            cfg->picture = picture_next(cfg->picture);
             return ACT_SAVE_CONFIG;
         }
+        if (!last && setting(row) == 3) return ACT_SPEED_TEST;
         go(m, last ? SCR_MAIN : SCR_LINK);
         return 0;
     case SCR_LINK:

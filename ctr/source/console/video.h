@@ -14,6 +14,7 @@
 // has always finished frame N before frame N+1 is built.
 #pragma once
 #include "../nametag.h"
+#include "../picture.h"
 #include <3ds.h>
 #include <citro2d.h>
 
@@ -39,14 +40,18 @@ void video_bottom_keep(void); // to draw over parts of the old picture
 void video_end(void);
 float video_gpu_ms(void); // last finished frame
 
-void video_upload(const uint16_t *bgr555); // 240x160
-Rect video_picture(bool big); // where the game picture goes on the top screen
-void video_draw_picture(bool big);
+// The game picture. A frame keeps its own size and place, so a change of size
+// arrives on the screen together with the first picture that has it.
+void video_forget_picture(void);         // a new game: nothing to draw until the first frame
+void video_upload_picture(const AppPicture *p); // between video_begin() and video_end()
+PicturePlace video_show_picture(PictureSize want); // draws the last upload on the top screen; w = 0: there is none
+const char *video_picture_label(PictureSize want); // what that looks like, for people
 
 // Text in the console's own font. Line height is 30 * scale.
 void text(float x, float y, float scale, u32 colour, const char *s);
 void text_center(float x, float y, float scale, u32 colour, const char *s);
 void text_wrap(float x, float y, float scale, u32 colour, float width, const char *s);
+void text_fit(float x, float y, float scale, u32 colour, float width, const char *s); // one line: narrower, then cut
 float text_width(float scale, const char *s);
 void box(float x, float y, float w, float h, u32 colour);
 u32 player_rgba(int slot);

@@ -1,0 +1,16 @@
+0 trace 1500
+10 event home
+11 shot main at_home
+200 event back
+260 event lid
+450 event open
+460 A
+461 wait game
+520 shot game after_events
+530 hold ZL+ZR+START+SELECT
+534 hold -
+550 touch 175 225
+590 touch 80 140
+600 wait main
+640 shot main events_end
+650 START

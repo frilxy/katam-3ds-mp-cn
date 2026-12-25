@@ -4,7 +4,7 @@
 
 void config_defaults(Config *c) {
     memset(c, 0, sizeof *c);
-    c->big_picture = true;
+    c->picture = CONFIG_PICTURE;
     c->late_input = true;
 }
 
@@ -30,7 +30,7 @@ void config_parse(Config *c, const char *text, size_t len) {
                 NetAddr a;
                 if (!strcmp(line, "nametag") && nametag_valid(v, &why)) strcpy(c->tag, v);
                 if (!strcmp(line, "server") && netaddr_parse(v, &a, &why)) netaddr_format(&a, c->server);
-                if (!strcmp(line, "big_picture")) flag(&c->big_picture, v);
+                if (!strcmp(line, "picture")) picture_parse(&c->picture, v);
                 if (!strcmp(line, "late_input")) flag(&c->late_input, v);
                 if (!strcmp(line, "mac_link")) flag(&c->mac_link, v);
                 if (!strcmp(line, "log_view")) flag(&c->log_view, v);
@@ -41,6 +41,6 @@ void config_parse(Config *c, const char *text, size_t len) {
 }
 
 size_t config_format(const Config *c, char out[CONFIG_TEXT_MAX]) {
-    return (size_t)snprintf(out, CONFIG_TEXT_MAX, "nametag=%s\nserver=%s\nbig_picture=%d\nlate_input=%d\nmac_link=%d\nlog_view=%d\n", c->tag,
-                            c->server, c->big_picture, c->late_input, c->mac_link, c->log_view);
+    return (size_t)snprintf(out, CONFIG_TEXT_MAX, "nametag=%s\nserver=%s\npicture=%s\nlate_input=%d\nmac_link=%d\nlog_view=%d\n", c->tag,
+                            c->server, picture_key[c->picture], c->late_input, c->mac_link, c->log_view);
 }

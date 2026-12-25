@@ -2,7 +2,9 @@
 40 shot main menu
 50 A
 3900 stats
-4000 touch 250 205
+3990 hold ZL+ZR+START+SELECT
+3994 hold -
+4010 touch 175 225
 4060 touch 80 140
 4120 shot main menu2
 4130 START

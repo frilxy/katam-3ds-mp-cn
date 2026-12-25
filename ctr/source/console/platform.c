@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "romload.h"
 #include "../files.h"
 #include "../link_if.h"
 #include "../nametag.h"
@@ -32,14 +33,21 @@ static void on_apt(APT_HookType type, void *arg) { // called inside aptMainLoop(
     }
     if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP) {
         resumed = true;
+        romload_pause(false);
         return;
     }
+    romload_pause(true);
     if (nif_state() != NIF_OFF) {
         cut_off = nif_state() != NIF_ERROR;
-        nif_leave(); // the network still works at this point, so the goodbye gets out
+        nif_leave();
     }
+    nif_leave(); // the network still works at this point: wait until the goodbye is out
     link_stop();
 }
+
+#ifdef AUTOTEST
+void platform_test_event(APT_HookType type) { on_apt(type, NULL); }
+#endif
 
 void platform_hooks_init(void) { aptHook(&cookie, on_apt, NULL); }
 void platform_hooks_exit(void) { aptUnhook(&cookie); }
@@ -144,8 +152,8 @@ bool ask_code(char *out, size_t size) {
 
 static Thread thread;
 static LightEvent wake;
-static bool busy, quit, failed; // atomic
-static const char *job_path;
+static bool busy, quit; // atomic
+static const char *job_path, *failed; // failed: atomic
 static void *job_data;
 static size_t job_len, job_cap;
 
@@ -155,9 +163,13 @@ static void writer(void *arg) {
         LightEvent_Wait(&wake);
         if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) {
             u64 start = platform_ms();
+#ifdef AUTOTEST
+            bool ok = !autotest_card_full && file_save(job_path, job_data, job_len);
+#else
             bool ok = file_save(job_path, job_data, job_len);
+#endif
             diag_event(DIAG_E_SAVE, ok ? (s32)job_len : -1, (s32)(platform_ms() - start), ok ? "written, bytes, ms" : "write failed");
-            if (!ok) __atomic_store_n(&failed, true, __ATOMIC_RELEASE);
+            if (!ok) __atomic_store_n(&failed, job_path, __ATOMIC_RELEASE);
             __atomic_store_n(&busy, false, __ATOMIC_RELEASE);
         }
         if (__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) return;
@@ -174,7 +186,7 @@ bool writer_init(void) {
 }
 
 bool writer_submit(const char *path, const void *data, size_t len) {
-    if (!thread || __atomic_load_n(&busy, __ATOMIC_ACQUIRE)) return false;
+    if (!thread || __atomic_load_n(&busy, __ATOMIC_ACQUIRE) || __atomic_load_n(&failed, __ATOMIC_ACQUIRE)) return false;
     if (len > job_cap) {
         void *p = realloc(job_data, len);
         if (!p) return false;
@@ -189,11 +201,13 @@ bool writer_submit(const char *path, const void *data, size_t len) {
     return true;
 }
 
+bool writer_idle(void) { return !__atomic_load_n(&busy, __ATOMIC_ACQUIRE); }
+
 void writer_flush(void) {
     while (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) svcSleepThread(1000000);
 }
 
-bool writer_failed(void) { return __atomic_exchange_n(&failed, false, __ATOMIC_ACQ_REL); }
+const char *writer_failed(void) { return __atomic_exchange_n(&failed, NULL, __ATOMIC_ACQ_REL); }
 
 void writer_exit(void) {
     if (!thread) return;
@@ -206,4 +220,19 @@ void writer_exit(void) {
     free(job_data);
     job_data = NULL;
     job_cap = 0;
+}
+
+float platform_l2_test(void) {
+    enum { SIZE = 256 * 1024, LINE = 32 };
+    volatile uint8_t *block = malloc(SIZE);
+    u64 best = ~0ull;
+    if (!block) return 0;
+    for (int pass = 0; pass < 5; pass++) { // the first one fills the cache
+        u64 t = svcGetSystemTick();
+        for (int i = 0; i < SIZE; i += LINE) (void)block[i];
+        t = svcGetSystemTick() - t;
+        if (pass && t < best) best = t;
+    }
+    free((void *)block);
+    return (float)best * 1e9f / (float)SYSCLOCK_ARM11 / (SIZE / LINE);
 }

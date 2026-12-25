@@ -20,3 +20,10 @@ void diag_step(enum diag_step kind, uint32_t local_frame, uint32_t frame, int32_
 }
 int diag_report_status(void) { return DIAG_REPORT_NONE; }
 void diag_report(const char *reason) { (void)reason, log_event(DIAG_E_REPORT, 0, 0, "asked for; this build cannot save one"); }
+int diag_init(const struct diag_config *config) { return (void)config, 0; }
+void diag_shutdown(void) {}
+void diag_session_start(const struct diag_session *session) { (void)session; }
+void diag_session_end(const char *reason) { (void)reason; }
+void diag_pause(int on) { (void)on; }
+int diag_ready(void) { return 1; }
+int diag_last_run_failed(void) { return 0; }

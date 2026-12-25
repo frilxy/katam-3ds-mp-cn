@@ -4,6 +4,7 @@
 //   save memory (shown as white squares, binary, along the bottom).
 #include "app.h"
 #include "nametag.h"
+#include "stub/app_wide_stub.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -115,7 +116,7 @@ void app_run_frame(const uint16_t keys[APP_PLAYERS], uint8_t cpu_mask, uint32_t 
     }
     st.frame++;
     sound(flags & APP_NO_AUDIO);
-    if (!(flags & APP_NO_VIDEO)) draw();
+    if (!(flags & APP_NO_VIDEO)) draw(), app_wide_stub_draw();
 }
 
 size_t app_audio(const int16_t **stereo) {

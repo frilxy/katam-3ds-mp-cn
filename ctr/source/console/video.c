@@ -1,13 +1,32 @@
 #include "video.h"
 #include "../app.h"
 #include "../video_conv.h"
+#include "diag.h"
 #include "input.h"
 
 static C3D_RenderTarget *top, *bottom;
-static C3D_Tex tex[2]; // two, so the GPU never reads one while the CPU writes it
+// Two of each, so the GPU never reads one while the CPU writes it.
+static C3D_Tex tex[2], wide_tex[2];
 static int shown;
+// The picture at twice its size, as a step to 1.5 times. In video memory.
+#define TWICE_W 1024
+#define TWICE_H 512
+static C3D_Tex twice_tex;
+static C3D_RenderTarget *twice; // NULL: no memory, then the plain filter has to do
+static bool twice_done;          // for the last upload
+static AppPicture picture; // the last upload; width 0: none
+static PicturePlace place;
 static C2D_TextBuf glyphs;
 static u32 last_refresh;
+
+static bool make_texture(C3D_Tex *t, u16 w, u16 h) {
+    if (!C3D_TexInit(t, w, h, GPU_RGBA5551)) return false;
+    u16 *p = t->data;
+    for (int k = 0; k < w * h; k++) p[k] = 1; // opaque black
+    C3D_TexFlush(t);
+    C3D_TexSetFilter(t, GPU_NEAREST, GPU_NEAREST);
+    return true;
+}
 
 bool video_init(void) {
     gfxInitDefault();
@@ -17,19 +36,23 @@ bool video_init(void) {
     bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     glyphs = C2D_TextBufNew(4096);
     if (!top || !bottom || !glyphs) return false;
-    for (int i = 0; i < 2; i++) {
-        if (!C3D_TexInit(&tex[i], VTEX_SIZE, VTEX_SIZE, GPU_RGBA5551)) return false;
-        u16 *p = tex[i].data;
-        for (int k = 0; k < VTEX_SIZE * VTEX_SIZE; k++) p[k] = 1; // opaque black
-        C3D_TexFlush(&tex[i]);
+    for (int i = 0; i < 2; i++)
+        if (!make_texture(&tex[i], VTEX_SIZE, VTEX_SIZE) || !make_texture(&wide_tex[i], VTEX_WIDE_W, VTEX_WIDE_H)) return false;
+    if (C3D_TexInitVRAM(&twice_tex, TWICE_W, TWICE_H, GPU_RGBA5551)) {
+        C3D_TexSetFilter(&twice_tex, GPU_LINEAR, GPU_LINEAR);
+        twice = C3D_RenderTargetCreateFromTex(&twice_tex, GPU_TEXFACE_2D, 0, -1);
     }
     video_forget_refreshes();
     return true;
 }
 
 void video_exit(void) {
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 2; i++) {
         if (tex[i].data) C3D_TexDelete(&tex[i]);
+        if (wide_tex[i].data) C3D_TexDelete(&wide_tex[i]);
+    }
+    if (twice) C3D_RenderTargetDelete(twice);
+    if (twice_tex.data) C3D_TexDelete(&twice_tex);
     if (glyphs) C2D_TextBufDelete(glyphs);
     C2D_Fini();
     C3D_Fini();
@@ -69,26 +92,75 @@ void video_end(void) {
 }
 float video_gpu_ms(void) { return C3D_GetDrawingTime(); }
 
-void video_upload(const uint16_t *bgr555) {
+void video_forget_picture(void) {
+    picture = (AppPicture){0};
+    place = (PicturePlace){0};
+}
+
+// Conversion and cache flush of each size on its own, for the log: after the
+// first second, then every ten seconds.
+static void log_cost(bool wide, u64 ticks) {
+    static struct { u32 frames, next; float sum, worst; } cost[2];
+    float us = (float)ticks * 1000000.0f / (float)SYSCLOCK_ARM11;
+    cost[wide].sum += us;
+    if (us > cost[wide].worst) cost[wide].worst = us;
+    if (++cost[wide].frames < (cost[wide].next ? cost[wide].next : 60)) return;
+    diag_event(DIAG_E_NOTE, (s32)(cost[wide].sum / (float)cost[wide].frames), (s32)cost[wide].worst,
+               wide ? "wide picture to texture: us, average and worst" : "classic picture to texture: us, average and worst");
+    cost[wide].frames = 0, cost[wide].next = 600, cost[wide].sum = cost[wide].worst = 0;
+}
+
+void video_upload_picture(const AppPicture *p) {
+    bool wide = p->width > APP_FB_W;
+    if (p->reason != picture.reason || !picture.width)
+        diag_event(DIAG_E_NOTE, picture.width ? (s32)picture.reason : -1, p->reason, "picture: from, to. 0 wide, 1 off, 2 small room, 3 other screen, 4 trouble");
+    u64 start = svcGetSystemTick();
     shown ^= 1;
-    video_tile(bgr555, tex[shown].data);
-    C3D_TexFlush(&tex[shown]);
+    twice_done = false;
+    picture = *p;
+    if (wide) {
+        // The renderer could write RGBA5551 itself (PPU_FORMAT 0). Then this only
+        // has to reorder pixels, for about half the time.
+        video_tile_wide(p->pixels, p->width, p->height, p->stride, wide_tex[shown].data);
+        GSPGPU_FlushDataCache(wide_tex[shown].data, VTEX_WIDE_BYTES);
+    } else {
+        video_tile(p->pixels, tex[shown].data);
+        C3D_TexFlush(&tex[shown]);
+    }
+    log_cost(wide, svcGetSystemTick() - start);
 }
 
-Rect video_picture(bool big) {
-    float s = big ? 1.5f : 1.0f, w = APP_FB_W * s, h = APP_FB_H * s;
-    return (Rect){(400 - w) / 2, (240 - h) / 2, w, h};
+static void draw_part(C3D_Tex *t, float x, float y, float w, float h, float scale) { // the top left w x h of it
+    Tex3DS_SubTexture part = {(u16)w, (u16)h, 0.0f, 1.0f, w / t->width, 1.0f - h / t->height};
+    C2D_DrawImageAt((C2D_Image){t, &part}, x, y, 0.5f, NULL, scale, scale);
 }
 
-void video_draw_picture(bool big) {
-    static const Tex3DS_SubTexture part = {
-        APP_FB_W, APP_FB_H, 0.0f, 1.0f, (float)APP_FB_W / VTEX_SIZE, 1.0f - (float)APP_FB_H / VTEX_SIZE};
-    Rect r = video_picture(big);
-    float s = r.w / APP_FB_W;
-    GPU_TEXTURE_FILTER_PARAM f = big ? GPU_LINEAR : GPU_NEAREST;
-    C3D_TexSetFilter(&tex[shown], f, f);
-    C2D_DrawImageAt((C2D_Image){&tex[shown], &part}, r.x, r.y, 0.5f, NULL, s, s);
+// Enlarged 1.5 times, two pixels A B become A, (A+B)/2, B in both directions: the
+// picture is drawn twice as large without a filter and that at 3/4 with one. The
+// middle of every third pixel then lies between A and B, those of the others inside
+// A or B. Both steps belong to the same frame.
+PicturePlace video_show_picture(PictureSize want) {
+    if (!picture.width) return place;
+    place = picture_place(&picture, want, &place);
+    C3D_Tex *t = picture.width > APP_FB_W ? &wide_tex[shown] : &tex[shown];
+    float w = (float)picture.width, h = (float)picture.height;
+    GPU_TEXTURE_FILTER_PARAM f = place.enlarged && !twice ? GPU_LINEAR : GPU_NEAREST;
+    C3D_TexSetFilter(t, f, f);
+    if (!place.enlarged || !twice) {
+        draw_part(t, place.drawn.x, place.drawn.y, w, h, place.enlarged ? 1.5f : 1.0f);
+        return place;
+    }
+    if (!twice_done) {
+        C2D_SceneBegin(twice);
+        draw_part(t, 0, 0, w, h, 2);
+        C2D_SceneBegin(top);
+        twice_done = true;
+    }
+    draw_part(&twice_tex, place.drawn.x, place.drawn.y, w * 2, h * 2, 0.75f);
+    return place;
 }
+
+const char *video_picture_label(PictureSize want) { return picture.width ? picture_label(&picture, want) : picture_name[want]; }
 
 static bool parse(C2D_Text *t, const char *s) {
     if (!*s || C2D_TextBufGetNumGlyphs(glyphs) > 3500) return false;
@@ -110,6 +182,19 @@ void text_center(float x, float y, float scale, u32 colour, const char *s) {
 void text_wrap(float x, float y, float scale, u32 colour, float width, const char *s) {
     C2D_Text t;
     if (parse(&t, s)) C2D_DrawText(&t, C2D_WithColor | C2D_WordWrap, x, y, 0.5f, scale, scale, colour, width);
+}
+
+void text_fit(float x, float y, float scale, u32 colour, float width, const char *s) {
+    char cut[160];
+    float w = text_width(scale, s), narrow = scale;
+    C2D_Text t;
+    snprintf(cut, sizeof cut, "%s", s);
+    if (w > width) narrow = scale * (width / w > 0.8f ? width / w : 0.8f);
+    for (size_t n = strlen(cut); n > 3 && w * narrow / scale > width; w = text_width(scale, cut)) {
+        n -= n > 60 ? 4 : 2;
+        snprintf(cut + n, 3, "..");
+    }
+    if (parse(&t, cut)) C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, narrow, scale, colour);
 }
 
 float text_width(float scale, const char *s) {

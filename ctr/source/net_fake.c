@@ -40,6 +40,7 @@ NifState nif_state(void) { return n.state; }
 const char *nif_last_error(void) { return n.error ? n.error : ""; }
 const char *nif_notice(void) { return NULL; }
 const char *nif_missing(void) { return NULL; }
+bool nif_closing(void) { return false; }
 
 void nif_leave(void) {
     free(n.save);

@@ -35,11 +35,25 @@ bool nametag_valid(const char *tag, const char **why) {
 
 static float clamp(float v, float lo, float hi) { return v > hi ? (hi < lo ? lo : hi) : v < lo ? lo : v; }
 
-Rect nametag_place(int px, int py, float w, float h, Rect pic) {
+// What the game shows on top of everything, in GBA pixels from the nearest
+// corner of the picture: phone and battery; lives and health; area name or boss.
+static const struct { bool right, bottom; float w, h; } status[] = {
+    {false, false, 34, 18}, {false, true, 134, 16}, {true, true, 84, 18}};
+
+Rect nametag_put(int px, int py, float w, float h, Rect view, Rect drawn) {
     const float gap = 2;
-    float sx = pic.w / APP_FB_W, sy = pic.h / APP_FB_H;
-    Rect r = {pic.x + ((float)px + 0.5f) * sx - w / 2, pic.y + (float)py * sy - gap - h, w, h};
-    r.x = clamp(r.x, pic.x, pic.x + pic.w - w);
-    r.y = clamp(r.y, pic.y, pic.y + pic.h - h);
+    float sx = view.w / APP_FB_W, sy = view.h / APP_FB_H;
+    Rect r = {view.x + ((float)px + 0.5f) * sx - w / 2, view.y + (float)py * sy - gap - h, w, h};
+    float right = drawn.x + drawn.w, low = drawn.y + drawn.h;
+    r.x = clamp(r.x, drawn.x, right - w);
+    r.y = clamp(r.y, drawn.y, low - h);
+    for (size_t i = 0; i < sizeof status / sizeof *status; i++) {
+        float sw = status[i].w * sx, sh = status[i].h * sy;
+        if (status[i].right ? r.x + w <= right - sw : r.x >= drawn.x + sw) continue;
+        if (status[i].bottom) r.y = clamp(r.y, drawn.y, low - sh - h);
+        else r.y = clamp(r.y, drawn.y + sh, low - h);
+    }
     return r;
 }
+
+Rect nametag_place(int px, int py, float w, float h, Rect pic) { return nametag_put(px, py, w, h, pic, pic); }

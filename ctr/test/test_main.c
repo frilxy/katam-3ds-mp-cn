@@ -4,21 +4,25 @@
 #include "../source/app.h"
 #include "../source/audio_ring.h"
 #include "../source/config.h"
+#include "../source/fade.h"
 #include "../source/files.h"
 #include "../source/combo.h"
 #include "../source/logring.h"
 #include "../source/keys.h"
 #include "../source/menu.h"
 #include "../source/pacing.h"
-#include "../source/roms.h"
+#include "../source/romread.h"
 #include "../source/savetrack.h"
 #include "../source/sha1.h"
 #include "../source/video_conv.h"
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -199,17 +203,132 @@ static void test_nametag(void) {
     }
 }
 
+static uint64_t fake_us;
+static RomRead *reading;
+static int naps, wake_after, cancel_after;
+static uint64_t fake_clock(void) { return fake_us += 10; }
+static void fake_nap(unsigned ms) {
+    fake_us += ms * 1000;
+    if (++naps == wake_after) reading->paused = false;
+    if (naps == cancel_after) reading->cancelled = true;
+}
+
+static void test_romread(const char *dir) {
+    char path[600];
+    const size_t size = 3 * ROM_PIECE + 12345;
+    uint8_t *data = malloc(size), *to = malloc(size), want[20];
+    snprintf(path, sizeof path, "%s/rom.bin", dir);
+    for (size_t i = 0; i < size; i++) data[i] = (uint8_t)rnd(256);
+    Sha1 sha;
+    sha1_init(&sha), sha1_update(&sha, data, size), sha1_final(&sha, want);
+    RomRead r = {.fd = -1};
+    remove(path);
+    CHECK(rom_open(path, &r) == ROM_MISSING && r.fd == -1);
+    CHECK(rom_open(dir, &r) != ROM_OK && r.fd == -1);
+    FILE *f = fopen(path, "wb");
+    CHECK(f && fwrite(data, 1, 10, f) == 10 && !fclose(f));
+    CHECK(rom_open(path, &r) == ROM_UNKNOWN && r.fd == -1); // far too small
+    f = fopen(path, "wb");
+    CHECK(f && fwrite(data, 1, size, f) == size && !fclose(f));
+    for (int mode = 0; mode < 6; mode++) {
+        r = (RomRead){.to = to, .clock_us = fake_clock, .nap = fake_nap};
+        memset(to, 0, size);
+        reading = &r, naps = wake_after = cancel_after = 0;
+        CHECK(rom_open(path, &r) == ROM_OK && r.size == size);
+        if (mode == 1) r.paused = true, wake_after = 7;               // HOME and back
+        if (mode == 2) r.slow_ms = 50, cancel_after = 2;              // closed while loading
+        if (mode == 3) CHECK(truncate(path, 2 * ROM_PIECE + 5) == 0); // ends early
+        if (mode == 4) close(r.fd), r.fd = open("/dev/null", O_WRONLY); // every read fails
+        if (mode == 5) r.paused = r.cancelled = true;                 // closed while paused
+        rom_read(&r);
+        CHECK(r.fd == -1 && r.status != ROM_OK && !r.info); // random data is never a game
+        if (mode < 2) CHECK(r.status == ROM_UNKNOWN && !memcmp(to, data, size) && !memcmp(r.sha1, want, 20));
+        else CHECK(r.status == ROM_UNREADABLE);
+        if (mode == 1) CHECK(naps == 7);
+        if (mode == 2) CHECK(naps == 2);
+        if (mode == 4) CHECK(r.retries == 4);
+        if (mode == 3) CHECK((f = fopen(path, "wb")) && fwrite(data, 1, size, f) == size && !fclose(f));
+    }
+    remove(path);
+    free(data);
+    free(to);
+}
+
+static void test_fade(void) {
+    for (int out = 0; out < 2; out++) {
+        Fade f;
+        fade_begin(&f, out);
+        float last = fade_shade(&f, 5000); // the clock starts here, however late
+        CHECK(last == (out ? 0.0f : 1.0f));
+        for (uint64_t t = 5000; t < 5000 + FADE_MS; t += 16) {
+            float s = fade_shade(&f, t);
+            CHECK(out ? s >= last && s < 1 : s <= last && s > 0);
+            last = s;
+        }
+        Fade back; // turned round in the middle: no jump
+        if (!out) {
+            fade_begin(&back, false), fade_shade(&back, 0), last = fade_shade(&back, 100);
+            Fade o;
+            fade_out_from(&o, &back);
+            float first = fade_shade(&o, 7000);
+            CHECK(first <= last && first > last - 0.01f && fade_shade(&o, 7016) > first && fade_shade(&o, 7000 + FADE_MS) == 1);
+        }
+        CHECK(fade_shade(&f, 5000 + FADE_MS) == (out ? 1.0f : 0.0f) && fade_shade(&f, 999999) == (out ? 1.0f : 0.0f));
+    }
+}
+
+// Plays with guesses that turn out wrong. Whatever is offered for writing must have
+// been the real save memory after some confirmed frame.
+static void test_savetrack_rollback(void) {
+    enum { FRAMES = 400, BYTES = 4 };
+    int writes = 0;
+    for (int game = 0; game < 3000; game++) {
+        uint8_t real[FRAMES + 1][BYTES] = {{0}}, now[BYTES] = {0}, saved[BYTES], copy[BYTES];
+        SaveTrack t;
+        for (int i = 1; i <= FRAMES; i++) {
+            memcpy(real[i], real[i - 1], BYTES);
+            if (rnd(40) == 0) real[i][rnd(BYTES)] = (uint8_t)rnd(4);
+        }
+        savetrack_init(&t, saved, copy, BYTES, now);
+        uint32_t frame = 0, sure = 0;
+        bool wrong = false;
+        while (frame < FRAMES) {
+            frame++;
+            if (!wrong) {
+                memcpy(now, real[frame], BYTES);
+                if (rnd(6) == 0) now[rnd(BYTES)] = (uint8_t)(100 + rnd(100)), wrong = true; // a guess
+            }
+            if (frame - sure >= 16 || rnd(5) == 0) { // the truth arrives
+                if (wrong) {
+                    memcpy(now, real[frame], BYTES);
+                    savetrack_rolled_back(&t, sure);
+                    wrong = false;
+                }
+                sure = frame;
+            }
+            bool write = frame == FRAMES ? savetrack_finish(&t, frame, sure, now) : savetrack_poll(&t, frame, sure, now);
+            if (!write) continue;
+            bool found = false;
+            for (uint32_t i = 0; i <= sure && !found; i++) found = !memcmp(real[i], copy, BYTES);
+            CHECK(found);
+            savetrack_written(&t);
+            writes++;
+        }
+    }
+    CHECK(writes > 3000);
+}
+
 static void test_config(void) {
     Config c, d;
     char text[CONFIG_TEXT_MAX];
-    const char *why, *s = "nametag=Bob\r\nserver=1.2.3.4:5\nbig_picture=0\nfuture=1\n\n=\nlate_input=2";
+    const char *why, *s = "nametag=Bob\r\nserver=1.2.3.4:5\npicture=classic_1x\nfuture=1\n\n=\nlate_input=2";
     config_parse(&c, s, strlen(s));
-    CHECK(!strcmp(c.tag, "Bob") && !strcmp(c.server, "1.2.3.4:5") && !c.big_picture && c.late_input);
-    s = "nametag= Bob\nserver=nowhere\nbig_picture=yes\n";
+    CHECK(!strcmp(c.tag, "Bob") && !strcmp(c.server, "1.2.3.4:5") && c.picture == PICTURE_SMALL && c.late_input);
+    s = "nametag= Bob\nserver=nowhere\npicture=yes\nbig_picture=0\n";
     config_parse(&c, s, strlen(s));
     config_defaults(&d);
     CHECK(!memcmp(&c, &d, sizeof c));
-    static const char *const bits[] = {"nametag=", "server=", "big_picture=", "late_input=", "mac_link=", "\n", "\r\n", "=", "1.2.3.4", ":99",
+    static const char *const bits[] = {"nametag=", "server=", "picture=", "classic_1.5x", "classic_1x", "late_input=", "mac_link=", "\n", "\r\n", "=", "1.2.3.4", ":99",
                                        "Kirby Fan", "0", "1", " ", "\xff"};
     for (int i = 0; i < 300000; i++) {
         char raw[200];
@@ -231,7 +350,7 @@ static void test_config(void) {
         size_t n = config_format(&c, text);
         CHECK(n < CONFIG_TEXT_MAX);
         config_parse(&d, text, n);
-        CHECK(!strcmp(c.tag, d.tag) && !strcmp(c.server, d.server) && c.big_picture == d.big_picture &&
+        CHECK(!strcmp(c.tag, d.tag) && !strcmp(c.server, d.server) && c.picture == d.picture &&
               c.late_input == d.late_input && c.mac_link == d.mac_link);
     }
 }
@@ -535,6 +654,23 @@ static void test_savetrack(void) {
     CHECK(!savetrack_finish(&t, 25, 20, mem));
     mem[5] ^= 3;
     CHECK(savetrack_finish(&t, 25, 20, mem));
+
+    // A write that fails is offered again, even if the memory is as it was before, until one works.
+    savetrack_init(&t, saved, copy, N, mem);
+    mem[9] ^= 1;
+    int offers = 0, last_offer = 0;
+    for (int f = 1; f < 5000; f++) {
+        if (!savetrack_poll(&t, (uint32_t)f, (uint32_t)f, mem)) continue;
+        CHECK(!offers || f - last_offer >= SAVETRACK_RETRY);
+        last_offer = f, offers++;
+        CHECK(!memcmp(copy, mem, N));
+        savetrack_written(&t); // accepted ...
+        if (offers < 5) savetrack_failed(&t, (uint32_t)f + 2); // ... but it came to nothing
+        else CHECK(offers == 5);
+    }
+    CHECK(offers == 5 && !savetrack_finish(&t, 5000, 5000, mem));
+    savetrack_failed(&t, 5000);
+    CHECK(savetrack_finish(&t, 5001, 5001, mem)); // leaving does not wait
 }
 
 static void test_files(const char *dir) {
@@ -572,6 +708,23 @@ static void test_files(const char *dir) {
             CHECK(access(other, F_OK) != 0);
         }
     CHECK(seen_old && seen_new);
+
+    // A full card: the system refuses to write more than 1000 bytes of a file.
+    static uint8_t old[4000], new[4000], back[4001];
+    memset(old, 1, sizeof old), memset(new, 2, sizeof new);
+    WIPE();
+    CHECK(file_save(path, old, sizeof old));
+    struct rlimit before, full;
+    getrlimit(RLIMIT_FSIZE, &before);
+    full = before, full.rlim_cur = 1000;
+    signal(SIGXFSZ, SIG_IGN);
+    setrlimit(RLIMIT_FSIZE, &full);
+    bool wrote = file_save(path, new, sizeof new);
+    setrlimit(RLIMIT_FSIZE, &before);
+    CHECK(!wrote && file_load(path, back, sizeof back, &n) == FILE_OK && n == sizeof old && !memcmp(back, old, n));
+    snprintf(other, sizeof other, "%s.new", path);
+    CHECK(access(other, F_OK) != 0); // the half-written one is gone
+    CHECK(file_save(path, new, sizeof new) && file_load(path, back, sizeof back, &n) == FILE_OK && !memcmp(back, new, sizeof new));
     WIPE();
 }
 
@@ -669,7 +822,18 @@ static void test_menu(void) {
     CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_CONNECT && UP(MK_B, NIF_LOBBY) == ACT_LEAVE);
     CHECK(m.screen == SCR_ONLINE);
 
+    menu_init(&m); // without the debug link
+    m.screen = SCR_SETTINGS, m.cursor = 2;
+    menu_row_text(&m, &c, 2, row, sizeof row);
+    CHECK(!strcmp(row, "Speed test") && menu_rows(&m) == 4 && UP(MK_A, NIF_OFF) == ACT_SPEED_TEST);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN);
+    menu_shows_link = true;
     menu_init(&m);
+    m.screen = SCR_SETTINGS, m.cursor = 3;
+    menu_row_text(&m, &c, 3, row, sizeof row);
+    CHECK(!strcmp(row, "Speed test") && menu_rows(&m) == 5);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 3);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN); // "Back" is still the last
     m.screen = SCR_SETTINGS, m.cursor = 2;
     CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link);
     CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && c.mac_link);
@@ -724,6 +888,8 @@ int main(int argc, char **argv) {
     RUN(test_roms)();
     RUN(test_netaddr)();
     RUN(test_nametag)();
+    RUN(test_romread)(argv[1]);
+    RUN(test_fade)();
     RUN(test_config)();
     RUN(test_keys)();
     RUN(test_combo)();
@@ -732,6 +898,7 @@ int main(int argc, char **argv) {
     RUN(test_audio)();
     RUN(test_video)();
     RUN(test_savetrack)();
+    RUN(test_savetrack_rollback)();
     RUN(test_files)(argv[1]);
     RUN(test_stub_and_net)();
     RUN(test_menu)();

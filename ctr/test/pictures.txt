@@ -1,0 +1,32 @@
+35 route route2.txt
+40 shot main menu
+50 DOWN
+58 A
+100 shot message no_online
+110 A
+140 A
+141 wait game
+760 warp 101 3 7
+900 shot game p_large
+905 X
+915 shot game p_small
+990 X
+995 warp 144 4 4
+1080 X
+1095 X
+1110 X
+1122 shot game p_wide
+1250 shot game p_wide_later
+1300 hold ZL+ZR+START+SELECT
+1304 hold -
+1320 touch 175 225
+1360 touch 80 140
+1370 wait main
+1380 DOWN
+1386 DOWN
+1392 A
+1393 wait settings
+1400 shot settings settings
+1410 B
+1411 wait main
+1420 START

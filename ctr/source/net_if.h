@@ -1,6 +1,6 @@
 // The seam between the console shell and multiplayer. net_fake.c implements it
 // offline for tests, net_real.c connects it to ../../net. Nothing here blocks,
-// except that nif_leave() may take 40 ms to say goodbye.
+// except a second nif_leave(), see there.
 #pragma once
 #include "app.h"
 
@@ -68,10 +68,13 @@ typedef struct {
 } NifGame;
 
 // The shell brings the console's socket service up before nif_connect() and
-// takes it down after nif_leave().
+// takes it down after nif_leave(), once nif_closing() is false.
 const char *nif_missing(void); // NULL, or why this build cannot play online
 bool nif_connect(const NifConnect *c, uint64_t now_ms); // false: NIF_ERROR is set
-void nif_leave(void); // says goodbye; safe in any state
+// Safe in any state. The goodbye goes out during nif_poll(), within 40 ms, or 640 ms if
+// the server never answered. A second call waits for it.
+void nif_leave(void);
+bool nif_closing(void); // a goodbye is still on its way: keep polling, and keep the network up
 void nif_poll(uint64_t now_ms); // receive and send; every frame, including menus
 NifState nif_state(void);
 void nif_lobby(NifLobby *out);

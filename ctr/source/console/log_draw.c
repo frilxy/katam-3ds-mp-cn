@@ -1,5 +1,7 @@
 #include "log_draw.h"
 #include "video.h"
+#include <stdio.h>
+#include <string.h>
 
 #define ROWS_PER_REFRESH 3
 
@@ -22,7 +24,7 @@ static void row(int i, uint32_t number) {
     box(0, y, 320, LOG_ROW_H, C2D_Color32(10, 10, 20, 255));
     if (!log_get(number, &l)) return;
     log_format(&l, s, sizeof s);
-    text(2, y, 0.38f, colours[log_level(&l)], s);
+    text_fit(2, y, 0.38f, colours[log_level(&l)], 316, s);
 }
 
 void log_draw(const LogScroll *s, const char *header, const char *report) {
@@ -35,7 +37,11 @@ void log_draw(const LogScroll *s, const char *header, const char *report) {
     if (header) {
         if (!begun) video_bottom_keep(), begun = true;
         box(0, 0, 320, LOG_TOP - 1, PANEL);
-        text(3, 1, 0.4f, WHITE, header);
+        const char *second = strchr(header, '\n');
+        char line[160];
+        snprintf(line, sizeof line, "%.*s", second ? (int)(second - header) : 159, header);
+        text_fit(3, 1, 0.4f, WHITE, 314, line);
+        if (second) text_fit(3, 13, 0.4f, WHITE, 314, second + 1);
     }
     if (fresh || s->live != live_shown || report != report_shown) {
         if (!begun) video_bottom_keep(), begun = true;

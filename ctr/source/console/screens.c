@@ -8,6 +8,22 @@ static void title(const char *s) {
     text_center(200, 8, 0.85f, WHITE, s);
 }
 
+static float shade;
+
+void screens_shade(float black) { shade = black; }
+
+void draw_shade(float width, float black) {
+    if (black > 0) box(0, 0, width, 240, C2D_Color32f(0, 0, 0, black));
+}
+
+void draw_black(int busy) {
+    video_begin();
+    video_top(C2D_Color32(0, 0, 0, 255));
+    for (int i = 0; busy && i < 3; i++) box((float)(188 + i * 10), 118, 4, 4, i == busy % 3 ? GREY : C2D_Color32(60, 60, 60, 255));
+    video_bottom(C2D_Color32(0, 0, 0, 255));
+    video_end();
+}
+
 void draw_notice(float y, const char *notice) {
     if (!notice || !*notice) return;
     box(0, y, 320, 48, C2D_Color32(110, 50, 40, 255));
@@ -72,7 +88,7 @@ void draw_menu(const Menu *m, const Config *cfg, const NifLobby *lobby, NifState
     if (m->screen == SCR_LOBBY) draw_lobby(lobby, net);
     else title(titles[m->screen]);
     for (int i = 0; i < menu_rows(m); i++) {
-        float y = (float)(62 + i * 42);
+        float y = (float)(menu_rows(m) > 4 ? 54 + i * 36 : 62 + i * 42);
         menu_row_text(m, cfg, i, s, sizeof s);
         if (i == m->cursor) box(40, y - 5, 320, 34, PANEL);
         text(56, y, 0.72f, i == m->cursor ? YELLOW : WHITE, s);
@@ -84,6 +100,7 @@ void draw_menu(const Menu *m, const Config *cfg, const NifLobby *lobby, NifState
         text_center(200, 105, 0.65f, WHITE, s);
     }
 
+    draw_shade(400, shade);
     video_bottom(NAVY);
     const char *keys = "A: choose     B: back";
     if (m->screen == SCR_MAIN) keys = "A: choose     START: quit";
@@ -94,6 +111,10 @@ void draw_menu(const Menu *m, const Config *cfg, const NifLobby *lobby, NifState
         text_wrap(14, 48, 0.45f, GREY, 292, about);
         snprintf(s, sizeof s, "%s\nBuild %s", app_name, BUILD_ID_TEXT);
         text_wrap(14, 128, 0.45f, GREY, 292, s);
+    } else if (m->screen == SCR_SETTINGS) {
+        if (APP_VERSION) snprintf(s, sizeof s, "Version %d\nBuild %s", APP_VERSION, BUILD_ID_TEXT);
+        else snprintf(s, sizeof s, "Test version\nBuild %s", BUILD_ID_TEXT);
+        text_center(160, 90, 0.6f, GREY, s);
     } else if (m->screen == SCR_LOBBY) {
         snprintf(s, sizeof s, "Server: %s", cfg->server);
         text_center(160, 60, 0.6f, GREY, s);
@@ -107,6 +128,7 @@ void draw_menu(const Menu *m, const Config *cfg, const NifLobby *lobby, NifState
                   "the internet. Start devlink on the Mac, choose Pair, and type the code it shows. Off: logs stay on the SD card.");
     }
     draw_notice(192, notice);
+    draw_shade(320, shade);
 }
 
 void draw_plain(const char *heading, const char *body, const char *keys) {
@@ -116,15 +138,5 @@ void draw_plain(const char *heading, const char *body, const char *keys) {
     text_wrap(24, 60, 0.55f, WHITE, 352, body);
     video_bottom(NAVY);
     text_wrap(20, 60, 0.6f, WHITE, 280, keys);
-    video_end();
-}
-
-void draw_progress(const char *what, float done) {
-    video_begin();
-    video_top(NAVY);
-    title(what);
-    box(60, 120, 280, 16, PANEL);
-    box(60, 120, 280 * done, 16, YELLOW);
-    video_bottom(NAVY);
     video_end();
 }

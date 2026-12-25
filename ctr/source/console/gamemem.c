@@ -35,3 +35,6 @@ const char *gamemem_init(void) {
 
 uint8_t *gamemem_rom(size_t size) { return size <= 0x1000000 ? (uint8_t *)GBAMAP_ROM : NULL; }
 void gamemem_rom_free(uint8_t *rom) { (void)rom; } // stays mapped until the program ends
+bool gamemem_has_mirrors(void) { return gbamap_has_mirrors(); }
+bool gamemem_has_zero_page(void) { return gbamap_has_zero_page(); }
+const char *gamemem_warning(void) { return gbamap_warning(); }

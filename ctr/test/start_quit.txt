@@ -1,0 +1,3 @@
+0 trace 60
+30 shot main loading
+40 START

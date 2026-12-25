@@ -2,6 +2,7 @@
 #pragma once
 #include <3ds.h>
 
+float platform_l2_test(void); // ns per cache line from a block that fits only the L2 cache; far lower when that is on
 bool platform_is_new3ds(void);
 u64 platform_ms(void); // steady clock for the network code; never enters the simulation
 
@@ -28,6 +29,7 @@ bool ask_code(char *out, size_t size);
 // Saves are written by a separate thread, so a slow card never costs a frame.
 bool writer_init(void);
 void writer_exit(void); // finishes what is queued
-bool writer_submit(const char *path, const void *data, size_t len); // copied; false while busy
+bool writer_submit(const char *path, const void *data, size_t len); // copied; false while busy or while a failure was not asked about
 void writer_flush(void);
-bool writer_failed(void); // true once after a failed write
+bool writer_idle(void);
+const char *writer_failed(void); // the path of a write that failed, once; else NULL

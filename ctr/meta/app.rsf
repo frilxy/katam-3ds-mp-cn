@@ -41,7 +41,8 @@ AccessControlInfo:
   IdealProcessor          : 0
   AffinityMask            : 1
   Priority                : 16
-  MaxCpu                  : 0x9E
+  # 0: core 1 takes a thread only after APT_SetAppCpuTimeLimit.
+  MaxCpu                  : 0
   HandleTableSize         : 0x200
   DisableDebug            : false
   EnableForceDebug        : false
@@ -61,73 +62,60 @@ AccessControlInfo:
   MemoryMapping:
     - 1f000000-1f5fffff:r # video memory
 
-  # The kernel calls an ordinary application may make, then those of Luma3DS
-  # that put memory at the GBA's addresses. tools/check_cia.py wants the latter.
+  # Only the calls of an ordinary application. Those of Luma3DS need no entry:
+  # its own handler takes them without a check.
   SystemCallAccess:
-    ControlMemory: 1
-    QueryMemory: 2
-    ExitProcess: 3
-    GetProcessAffinityMask: 4
-    SetProcessAffinityMask: 5
-    GetProcessIdealProcessor: 6
-    SetProcessIdealProcessor: 7
-    CreateThread: 8
-    ExitThread: 9
-    SleepThread: 10
-    GetThreadPriority: 11
-    SetThreadPriority: 12
-    GetThreadAffinityMask: 13
-    SetThreadAffinityMask: 14
-    GetThreadIdealProcessor: 15
-    SetThreadIdealProcessor: 16
-    GetCurrentProcessorNumber: 17
-    Run: 18
-    CreateMutex: 19
-    ReleaseMutex: 20
-    CreateSemaphore: 21
-    ReleaseSemaphore: 22
-    CreateEvent: 23
-    SignalEvent: 24
-    ClearEvent: 25
-    CreateTimer: 26
-    SetTimer: 27
-    CancelTimer: 28
-    ClearTimer: 29
-    CreateMemoryBlock: 30
-    MapMemoryBlock: 31
-    UnmapMemoryBlock: 32
-    CreateAddressArbiter: 33
     ArbitrateAddress: 34
+    Break: 60
+    CancelTimer: 28
+    ClearEvent: 25
+    ClearTimer: 29
     CloseHandle: 35
-    WaitSynchronization1: 36
-    WaitSynchronizationN: 37
-    SignalAndWait: 38
-    DuplicateHandle: 39
-    GetSystemTick: 40
-    GetHandleInfo: 41
-    GetSystemInfo: 42
-    GetProcessInfo: 43
-    GetThreadInfo: 44
     ConnectToPort: 45
+    ControlMemory: 1
+    CreateAddressArbiter: 33
+    CreateEvent: 23
+    CreateMemoryBlock: 30
+    CreateMutex: 19
+    CreateSemaphore: 21
+    CreateThread: 8
+    CreateTimer: 26
+    DuplicateHandle: 39
+    ExitProcess: 3
+    ExitThread: 9
+    GetCurrentProcessorNumber: 17
+    GetHandleInfo: 41
+    GetProcessId: 53
+    GetProcessIdOfThread: 54
+    GetProcessIdealProcessor: 6
+    GetProcessInfo: 43
+    GetResourceLimit: 56
+    GetResourceLimitCurrentValues: 58
+    GetResourceLimitLimitValues: 57
+    GetSystemInfo: 42
+    GetSystemTick: 40
+    GetThreadContext: 59
+    GetThreadId: 55
+    GetThreadIdealProcessor: 15
+    GetThreadInfo: 44
+    GetThreadPriority: 11
+    MapMemoryBlock: 31
+    OutputDebugString: 61
+    QueryMemory: 2
+    ReleaseMutex: 20
+    ReleaseSemaphore: 22
     SendSyncRequest1: 46
     SendSyncRequest2: 47
     SendSyncRequest3: 48
     SendSyncRequest4: 49
     SendSyncRequest: 50
-    OpenProcess: 51
-    OpenThread: 52
-    GetProcessId: 53
-    GetProcessIdOfThread: 54
-    GetThreadId: 55
-    GetResourceLimit: 56
-    GetResourceLimitLimitValues: 57
-    GetResourceLimitCurrentValues: 58
-    GetThreadContext: 59
-    Break: 60
-    OutputDebugString: 61
-    MapProcessMemoryEx: 160
-    UnmapProcessMemoryEx: 161
-    ControlMemoryUnsafe: 163
+    SetThreadPriority: 12
+    SetTimer: 27
+    SignalEvent: 24
+    SleepThread: 10
+    UnmapMemoryBlock: 32
+    WaitSynchronization1: 36
+    WaitSynchronizationN: 37
 
   # ptm:sysm is only for asking for the New 3DS clock, as the .3dsx must.
   ServiceAccessControl:
@@ -140,14 +128,15 @@ AccessControlInfo:
     - hid:USER
     - ir:rst
     - ndm:u
+    - ps:ps
     - ptm:sysm
+    - ptm:u
     - soc:U
 
 SystemControlInfo:
   SaveDataSize            : 0KB
   RemasterVersion         : 0
   StackSize               : 0x40000
-  JumpId                  : 0
 
   # System modules that must be running.
   Dependency:
@@ -163,9 +152,9 @@ SystemControlInfo:
     ir: 0x0004013000003302
     mcu: 0x0004013000001f02
     ndm: 0x0004013000002b02
-    ns: 0x0004013000008002
     nwm: 0x0004013000002d02
     pdn: 0x0004013000002102
+    ps: 0x0004013000003102
     ptm: 0x0004013000002202
     socket: 0x0004013000002e02
     spi: 0x0004013000002302

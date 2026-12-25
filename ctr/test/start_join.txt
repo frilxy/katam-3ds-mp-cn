@@ -1,0 +1,9 @@
+0 trace 1000
+3 DOWN
+9 A
+15 A
+16 wait lobby
+60 shot lobby joined
+70 B
+90 B
+110 START

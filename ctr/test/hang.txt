@@ -1,0 +1,4 @@
+40 shot main menu
+50 A
+400 shot game playing
+500 hang

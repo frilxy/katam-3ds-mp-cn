@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail if a .cia is not what it must be.
 
-usage: check_cia.py <ciainfo.py> <file.cia> <banner.bnr> release|test <title> <about> <author>
+usage: check_cia.py <ciainfo.py> <file.cia> <banner.bnr> release|test <title> <about> <author> <version>
  - It must ask the console for what the game needs. A missing permission would
    otherwise only show as a crash on a console.
  - A release must keep its title ID for ever: the console sees another ID as
@@ -9,7 +9,7 @@ usage: check_cia.py <ciainfo.py> <file.cia> <banner.bnr> release|test <title> <a
  - The names in the HOME Menu must be the given ones, the settings those of a
    normal game, and the banner the finished one.
 """
-import re, subprocess, sys
+import re, struct, subprocess, sys
 
 RELEASE_ID = "000400000fb5e300"
 WANTED = [
@@ -17,11 +17,8 @@ WANTED = [
     (r"^804 MHz +True$", "804 MHz"),
     (r"^New 3DS memory +124 MB$", "124 MB of memory"),
     (r"^kernel flags .*core 2 True", "the third core"),
-    (r"^system calls .*'0xa0'", "MapProcessMemoryEx (Luma3DS)"),
-    (r"^system calls .*'0xa1'", "UnmapProcessMemoryEx (Luma3DS)"),
-    (r"^system calls .*'0xa3'", "ControlMemoryUnsafe (Luma3DS)"),
 ]
-tool, cia, banner, kind, *names = sys.argv[1:]
+tool, cia, banner, kind, *names, version = sys.argv[1:]
 info = subprocess.run([sys.executable, tool, cia], capture_output=True, text=True)
 if info.returncode:
     sys.exit(info.stderr or "check_cia.py: ciainfo.py failed")
@@ -31,6 +28,11 @@ if (title == RELEASE_ID) != (kind == "release"):
     wrong.append("title ID %s in a %s build" % (title, kind))
 
 data = open(cia, "rb").read()
+header, _, _, certs, ticket = struct.unpack_from("<IHHII", data)  # each part starts at a multiple of 64
+tmd = sum((n + 63) & ~63 for n in (header, certs, ticket))
+found = struct.unpack_from(">H", data, tmd + 0x140 + 0x9C)[0]  # after the signature
+if found != int(version):
+    wrong.append("version %d, not %s" % (found, version))
 at = data.find(b"SMDH")
 if at < 0:
     wrong.append("no icon and names")
@@ -46,4 +48,4 @@ if open(banner, "rb").read() not in data:
     wrong.append("another banner")
 if wrong:
     sys.exit("%s\n%s: %s." % (info.stdout, cia, "; ".join(wrong)))
-print("%s: %s, title ID %s, permissions, names, flags and banner ok" % (cia, kind, title))
+print("%s: %s, title ID %s, version %s, permissions, names, flags and banner ok" % (cia, kind, title, version))

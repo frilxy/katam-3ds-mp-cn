@@ -20,6 +20,7 @@ enum { // actions, may be combined; carry out in this order
     ACT_ASK_CODE = 512,
     ACT_LINK = 1024, // cfg->mac_link may have changed: start or stop the link
     ACT_PAIR = 2048, // with the code just typed
+    ACT_SPEED_TEST = 4096,
 };
 
 typedef enum { TEXT_SERVER, TEXT_TAG, TEXT_CODE } TextKind;
@@ -30,6 +31,8 @@ typedef struct {
     bool connect_after_tag;
     char message[200];
 } Menu;
+
+extern bool menu_shows_link; // the row "Debug link" in the settings; off for now
 
 void menu_init(Menu *m);
 int menu_rows(const Menu *m); // selectable rows on this screen

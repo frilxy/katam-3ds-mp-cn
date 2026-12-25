@@ -1,0 +1,21 @@
+40 shot main menu
+50 A
+100 cardfull 1
+110 START
+112 X
+260 shot game full1
+300 cardfull 0
+700 shot game full_over
+710 cardfull 1
+714 hold ZL+ZR+START+SELECT
+718 hold -
+720 START
+725 touch 175 225
+760 touch 80 140
+840 shot page not_saved
+850 A
+900 shot page not_saved_again
+905 cardfull 0
+910 A
+960 shot main menu2
+970 START
