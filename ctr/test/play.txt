@@ -1,0 +1,41 @@
+40 shot main
+50 DOWN
+58 A
+62 type 203.0.113.5:4
+66 A
+72 type Me
+78 A
+170 shot session_full
+175 A
+185 DOWN
+190 type 203.0.113.5
+195 A
+205 A
+290 shot lobby_alone
+295 B
+310 shot lobby_left
+315 A
+660 START
+780 ZL+ZR
+800 START
+810 hold A
+1500 shot online_sound
+1510 touch 60 205
+1520 shot reported
+1570 shot still_saved
+1600 touch 250 205
+1620 touch 80 140
+1630 hold -
+1640 B
+1655 A
+1700 START
+1720 hold A
+2700 shot single_sound
+2705 touch 250 205
+2770 shot paused
+2775 touch 235 140
+2800 touch 250 205
+2820 touch 80 140
+2825 hold -
+2840 shot main_again
+2850 START

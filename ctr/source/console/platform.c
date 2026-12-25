@@ -1,0 +1,209 @@
+#include "platform.h"
+#include "../files.h"
+#include "../link_if.h"
+#include "../nametag.h"
+#include "../net_if.h"
+#include "diag.h"
+#include "input.h"
+#include <malloc.h>
+#include <stdlib.h>
+#include <string.h>
+
+bool platform_is_new3ds(void) {
+    bool is_new = false;
+    return R_SUCCEEDED(APT_CheckNew3DS(&is_new)) && is_new;
+}
+
+u64 platform_ms(void) { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000); }
+
+// --- HOME and sleep ---------------------------------------------------------
+
+static aptHookCookie cookie;
+static bool resumed, cut_off;
+
+static void on_apt(APT_HookType type, void *arg) { // called inside aptMainLoop(), on the main thread
+    (void)arg;
+    switch (type) {
+    case APTHOOK_ONSUSPEND: diag_event(DIAG_E_HOME, 1, 0, "suspended"); break;
+    case APTHOOK_ONRESTORE: diag_event(DIAG_E_HOME, 0, 0, "resumed"); break;
+    case APTHOOK_ONSLEEP: diag_event(DIAG_E_SLEEP, 1, 0, "sleep"); break;
+    case APTHOOK_ONWAKEUP: diag_event(DIAG_E_SLEEP, 0, 0, "wake"); break;
+    default: diag_event(DIAG_E_HOME, 2, 0, "closing"); break;
+    }
+    if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP) {
+        resumed = true;
+        return;
+    }
+    if (nif_state() != NIF_OFF) {
+        cut_off = nif_state() != NIF_ERROR;
+        nif_leave(); // the network still works at this point, so the goodbye gets out
+    }
+    link_stop();
+}
+
+void platform_hooks_init(void) { aptHook(&cookie, on_apt, NULL); }
+void platform_hooks_exit(void) { aptUnhook(&cookie); }
+
+void platform_set_online(bool session, bool in_game) {
+    aptSetSleepAllowed(!session);
+    aptSetHomeAllowed(!in_game);
+}
+
+static bool take(bool *flag) {
+    bool v = *flag;
+    *flag = false;
+    return v;
+}
+
+bool platform_resumed(void) { return take(&resumed); }
+bool platform_cut_off(void) { return take(&cut_off); }
+
+// --- Network ----------------------------------------------------------------
+
+#define SOC_MEM 0x100000
+static u32 *soc_mem;
+static unsigned users;
+static bool ndm_on;
+
+const char *network_up(unsigned user) {
+    if (!users) {
+        u32 wifi = 0;
+        if (R_SUCCEEDED(acInit())) {
+            ACU_GetWifiStatus(&wifi);
+            acExit();
+        }
+        if (!wifi) return "The console is not connected to the internet. Check that wireless is on and set up.";
+        if (!soc_mem) soc_mem = memalign(0x1000, SOC_MEM);
+        if (!soc_mem) return "Not enough memory for the network.";
+        if (R_FAILED(socInit(soc_mem, SOC_MEM))) return "The console's network service did not start. Restart the console.";
+        // Keep StreetPass and SpotPass off the radio meanwhile. Only a help, so
+        // failure does not matter.
+        if (R_SUCCEEDED(ndmuInit())) {
+            ndm_on = R_SUCCEEDED(NDMU_EnterExclusiveState(NDM_EXCLUSIVE_STATE_INFRASTRUCTURE));
+            if (!ndm_on) ndmuExit();
+        }
+    }
+    users |= user;
+    return NULL;
+}
+
+void network_down(unsigned user) {
+    if (!users) return;
+    users &= ~user;
+    if (users) return;
+    if (ndm_on) {
+        NDMU_LeaveExclusiveState();
+        ndmuExit();
+        ndm_on = false;
+    }
+    socExit();
+}
+
+// --- Keyboard ---------------------------------------------------------------
+
+static SwkbdCallbackResult check_tag(void *user, const char **message, const char *typed, size_t len) {
+    (void)user, (void)len;
+    return nametag_valid(typed, message) ? SWKBD_CALLBACK_OK : SWKBD_CALLBACK_CONTINUE;
+}
+
+static bool ask(SwkbdState *kb, char *out, size_t size, const char *current, const char *hint) {
+    swkbdSetInitialText(kb, current);
+    swkbdSetHintText(kb, hint);
+#ifdef AUTOTEST
+    return autotest_typed(out, size);
+#endif
+    return swkbdInputText(kb, out, size) == SWKBD_BUTTON_CONFIRM;
+}
+
+bool ask_server(char *out, size_t size, const char *current) {
+    SwkbdState kb;
+    swkbdInit(&kb, SWKBD_TYPE_NUMPAD, 2, (int)size - 1);
+    swkbdSetNumpadKeys(&kb, '.', ':');
+    swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    return ask(&kb, out, size, current, "Server address, like 203.0.113.5");
+}
+
+bool ask_nametag(char *out, size_t size, const char *current) {
+    SwkbdState kb;
+    swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, NAMETAG_MAX);
+    swkbdSetFeatures(&kb, SWKBD_DEFAULT_QWERTY);
+    swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, SWKBD_FILTER_CALLBACK, 0);
+    swkbdSetFilterCallback(&kb, check_tag, NULL);
+    return ask(&kb, out, size, current, "Nametag, 1 to 12 letters");
+}
+
+bool ask_code(char *out, size_t size) {
+    SwkbdState kb;
+    swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, LINK_CODE_MAX);
+    swkbdSetFeatures(&kb, SWKBD_DEFAULT_QWERTY);
+    swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    return ask(&kb, out, size, "", "Code shown on the Mac");
+}
+
+// --- SD writes --------------------------------------------------------------
+
+static Thread thread;
+static LightEvent wake;
+static bool busy, quit, failed; // atomic
+static const char *job_path;
+static void *job_data;
+static size_t job_len, job_cap;
+
+static void writer(void *arg) {
+    (void)arg;
+    for (;;) {
+        LightEvent_Wait(&wake);
+        if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) {
+            u64 start = platform_ms();
+            bool ok = file_save(job_path, job_data, job_len);
+            diag_event(DIAG_E_SAVE, ok ? (s32)job_len : -1, (s32)(platform_ms() - start), ok ? "written, bytes, ms" : "write failed");
+            if (!ok) __atomic_store_n(&failed, true, __ATOMIC_RELEASE);
+            __atomic_store_n(&busy, false, __ATOMIC_RELEASE);
+        }
+        if (__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) return;
+    }
+}
+
+bool writer_init(void) {
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    LightEvent_Init(&wake, RESET_ONESHOT);
+    thread = threadCreate(writer, NULL, 0x4000, prio, 2, false); // New 3DS extra core, if allowed
+    if (!thread) thread = threadCreate(writer, NULL, 0x4000, prio + 1, -2, false); // else behind the game
+    return thread != NULL;
+}
+
+bool writer_submit(const char *path, const void *data, size_t len) {
+    if (!thread || __atomic_load_n(&busy, __ATOMIC_ACQUIRE)) return false;
+    if (len > job_cap) {
+        void *p = realloc(job_data, len);
+        if (!p) return false;
+        job_data = p;
+        job_cap = len;
+    }
+    memcpy(job_data, data, len);
+    job_path = path;
+    job_len = len;
+    __atomic_store_n(&busy, true, __ATOMIC_RELEASE);
+    LightEvent_Signal(&wake);
+    return true;
+}
+
+void writer_flush(void) {
+    while (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) svcSleepThread(1000000);
+}
+
+bool writer_failed(void) { return __atomic_exchange_n(&failed, false, __ATOMIC_ACQ_REL); }
+
+void writer_exit(void) {
+    if (!thread) return;
+    writer_flush();
+    __atomic_store_n(&quit, true, __ATOMIC_RELEASE);
+    LightEvent_Signal(&wake);
+    threadJoin(thread, U64_MAX);
+    threadFree(thread);
+    thread = NULL;
+    free(job_data);
+    job_data = NULL;
+    job_cap = 0;
+}

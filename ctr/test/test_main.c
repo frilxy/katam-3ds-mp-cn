@@ -1,0 +1,663 @@
+// Host tests for everything in source/ that needs no console.
+//   test_main <scratch dir>          run all tests
+//   test_main --tile <in> <out>      tile a raw 240x160 BGR555 picture (check_tiles.py)
+#include "../source/app.h"
+#include "../source/audio_ring.h"
+#include "../source/config.h"
+#include "../source/files.h"
+#include "../source/graph.h"
+#include "../source/keys.h"
+#include "../source/menu.h"
+#include "../source/pacing.h"
+#include "../source/roms.h"
+#include "../source/savetrack.h"
+#include "../source/sha1.h"
+#include "../source/video_conv.h"
+#include <arpa/inet.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static unsigned long checks;
+#define CHECK(c)                                                                                                       \
+    do {                                                                                                               \
+        checks++;                                                                                                      \
+        if (!(c)) {                                                                                                    \
+            printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #c);                                                      \
+            exit(1);                                                                                                   \
+        }                                                                                                              \
+    } while (0)
+
+static uint32_t seed = 20240601;
+static uint32_t rnd(uint32_t below) {
+    seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+    return seed % below;
+}
+
+static void test_sha1(void) {
+    static const struct { const char *text; int repeat; const char *hex; } v[] = { // FIPS 180 examples
+        {"", 1, "da39a3ee5e6b4b0d3255bfef95601890afd80709"},
+        {"abc", 1, "a9993e364706816aba3e25717850c26c9cd0d89d"},
+        {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 1, "84983e441c3bd26ebaae4aa1f95129e5e54670f1"},
+        {"a", 1000000, "34aa973cd4c4daa4f61eeb2bdbad27316534016f"},
+    };
+    uint8_t d[20], e[20], buf[1000];
+    for (size_t i = 0; i < sizeof v / sizeof *v; i++) {
+        Sha1 s;
+        char hex[41];
+        sha1_init(&s);
+        for (int r = 0; r < v[i].repeat; r++) sha1_update(&s, v[i].text, strlen(v[i].text));
+        sha1_final(&s, d);
+        for (int b = 0; b < 20; b++) snprintf(hex + b * 2, 3, "%02x", d[b]);
+        CHECK(!strcmp(hex, v[i].hex));
+    }
+    for (int round = 0; round < 3000; round++) { // any split gives the same digest
+        size_t len = rnd(sizeof buf + 1);
+        for (size_t i = 0; i < len; i++) buf[i] = (uint8_t)rnd(256);
+        Sha1 a, b;
+        sha1_init(&a), sha1_init(&b);
+        sha1_update(&a, buf, len);
+        for (size_t at = 0; at < len;) {
+            size_t n = rnd(150);
+            if (n > len - at) n = len - at;
+            sha1_update(&b, buf + at, n);
+            at += n;
+        }
+        sha1_final(&a, d), sha1_final(&b, e);
+        CHECK(!memcmp(d, e, 20));
+    }
+}
+
+static void unhex(const char *hex, uint8_t out[20]) {
+    for (int i = 0; i < 20; i++) {
+        unsigned v;
+        CHECK(sscanf(hex + i * 2, "%2x", &v) == 1);
+        out[i] = (uint8_t)v;
+    }
+}
+
+static void test_roms(void) {
+    const RomInfo *info;
+    uint8_t h[20], none[20] = {0};
+    char msg[256];
+    int supported = 0;
+    for (int i = 0; i < rom_table_count; i++) {
+        const RomInfo *r = &rom_table[i];
+        CHECK(strlen(r->sha1) == 40 && strspn(r->sha1, "0123456789abcdef") == 40);
+        CHECK(strlen(r->code) == 4 && r->size <= ROM_SIZE_MAX);
+        supported += r->supported;
+        unhex(r->sha1, h);
+        CHECK(rom_identify(r->size, h, (const uint8_t *)r->code, &info) == (r->supported ? ROM_OK : ROM_UNSUPPORTED));
+        CHECK(info == r);
+        CHECK(rom_identify(r->size, none, (const uint8_t *)r->code, &info) == ROM_ALTERED && info == r);
+        CHECK(rom_identify(r->size - 1, none, (const uint8_t *)r->code, &info) == ROM_WRONG_SIZE && info == r);
+        if (!r->supported) {
+            rom_message(ROM_UNSUPPORTED, r, msg, sizeof msg);
+            CHECK(strstr(msg, r->name) && strstr(msg, r->code));
+        }
+    }
+    CHECK(supported >= 1);
+    CHECK(rom_identify(16777216, none, (const uint8_t *)"\xff\0zz", &info) == ROM_UNKNOWN && !info);
+    for (int s = ROM_OK; s <= ROM_UNKNOWN; s++)
+        for (int i = -1; i < rom_table_count; i++) {
+            rom_message((RomStatus)s, i < 0 ? NULL : &rom_table[i], msg, sizeof msg);
+            CHECK(msg[0] && strlen(msg) < sizeof msg - 1 && msg[strlen(msg) - 1] == '.');
+        }
+}
+
+static void test_netaddr(void) {
+    static const char *const good[][2] = {
+        {"1.2.3.4", "1.2.3.4"}, {"  203.0.113.5:27885 ", "203.0.113.5"}, {"223.255.255.255:65535", "223.255.255.255:65535"},
+        {"127.0.0.1:1", "127.0.0.1:1"}, {"10.0.0.0", "10.0.0.0"}};
+    static const char *const bad[] = {"", " ", "1", "1.2.3", "1.2.3.", "1.2.3.4.", "1.2.3.4.5", "256.1.1.1", "1.2.3.256",
+        "01.2.3.4", "1.2.3.00", "1.2.3.4:", "1.2.3.4:0", "1.2.3.4:65536", "1.2.3.4:080", "1.2.3.4:123456", "-1.2.3.4", "1..2.3",
+        "1.2.3.4 5", "1. 2.3.4", "a.b.c.d", "0.0.0.0", "224.0.0.1", "255.255.255.255", "1.2.3.4:1:2", "1.2.3.4294967300", "::1"};
+    const char *why;
+    char text[NETADDR_TEXT_MAX];
+    NetAddr a, b;
+    for (size_t i = 0; i < sizeof good / sizeof *good; i++) {
+        CHECK(netaddr_parse(good[i][0], &a, &why));
+        netaddr_format(&a, text);
+        CHECK(!strcmp(text, good[i][1]));
+    }
+    CHECK(netaddr_parse("1.2.3.4", &a, &why) && a.port == 27885);
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        b = a;
+        CHECK(!netaddr_parse(bad[i], &a, &why) && *why && !memcmp(&a, &b, sizeof a));
+    }
+    static const char alphabet[] = "0123456789012345678901234567890123456789......:: -a\xff";
+    unsigned accepted = 0;
+    for (int i = 0; i < 2000000; i++) { // against inet_pton, from a buffer of exactly the right size
+        char s[32];
+        size_t len;
+        if (rnd(2)) {
+            len = (size_t)snprintf(s, sizeof s, "%u.%u.%u.%u:%u", rnd(300), rnd(300), rnd(300), rnd(300), rnd(70000));
+            if (rnd(2)) *strchr(s, ':') = 0, len = strlen(s);
+            for (uint32_t m = rnd(3); m && len; m--) s[rnd((uint32_t)len)] = alphabet[rnd(sizeof alphabet - 1)];
+        } else {
+            len = rnd(24);
+            for (size_t k = 0; k < len; k++) s[k] = alphabet[rnd(sizeof alphabet - 1)];
+            s[len] = 0;
+        }
+        char *exact = malloc(len + 1);
+        memcpy(exact, s, len + 1);
+        bool ok = netaddr_parse(exact, &a, &why);
+        free(exact);
+
+        char *p = s;
+        while (*p == ' ') p++;
+        for (size_t e = strlen(p); e && p[e - 1] == ' ';) p[--e] = 0;
+        unsigned long port = NETADDR_DEFAULT_PORT;
+        bool want = true;
+        char *colon = strchr(p, ':');
+        if (colon) {
+            *colon++ = 0;
+            size_t d = strspn(colon, "0123456789");
+            port = strtoul(colon, NULL, 10);
+            want = d && d <= 5 && !colon[d] && *colon != '0' && port <= 65535;
+        }
+        uint8_t ip[4];
+        want = want && inet_pton(AF_INET, p, ip) == 1 && ip[0] != 0 && ip[0] < 224;
+        for (char *q = p; want && *q; q++) // some inet_pton versions allow leading zeros
+            if (*q == '0' && (q == p || q[-1] == '.') && q[1] >= '0' && q[1] <= '9') want = false;
+        CHECK(ok == want);
+        if (ok) {
+            accepted++;
+            CHECK(!memcmp(a.ip, ip, 4) && a.port == port);
+            netaddr_format(&a, text);
+            CHECK(netaddr_parse(text, &b, &why) && !memcmp(&a, &b, sizeof a));
+        }
+    }
+    CHECK(accepted > 10000);
+}
+
+static void test_nametag(void) {
+    const char *why;
+    CHECK(nametag_valid("A", &why) && nametag_valid("a-Z_0. 9", &why) && nametag_valid("123456789012", &why));
+    CHECK(!nametag_valid("", &why) && !nametag_valid("1234567890123", &why));
+    CHECK(!nametag_valid(" a", &why) && !nametag_valid("a ", &why) && !nametag_valid(" ", &why));
+    for (int c = 1; c < 256; c++) {
+        char s[4] = {'x', (char)c, 'y', 0};
+        bool want = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr(" -_.", c);
+        CHECK(nametag_valid(s, &why) == want && (want || *why));
+    }
+    const Rect pics[] = {{80, 40, 240, 160}, {20, 0, 360, 240}};
+    for (int k = 0; k < 2; k++) {
+        Rect p = pics[k], r = nametag_place(120, 80, 40, 12, p);
+        float s = p.w / 240;
+        CHECK(fabsf(r.x + 20 - (p.x + 120.5f * s)) < 0.01f && fabsf(r.y + 14 - (p.y + 80 * s)) < 0.01f);
+        for (int i = 0; i < 200000; i++) {
+            float w = (float)rnd(200), h = (float)rnd(20);
+            r = nametag_place((int)rnd(65536) - 32768, (int)rnd(65536) - 32768, w, h, p);
+            CHECK(r.x >= p.x && r.y >= p.y && r.x + w <= p.x + p.w + 0.01f && r.y + h <= p.y + p.h + 0.01f);
+        }
+        CHECK(nametag_place(0, 0, 1000, 12, p).x == p.x);
+    }
+}
+
+static void test_config(void) {
+    Config c, d;
+    char text[CONFIG_TEXT_MAX];
+    const char *why, *s = "nametag=Bob\r\nserver=1.2.3.4:5\nbig_picture=0\nfuture=1\n\n=\nlate_input=2";
+    config_parse(&c, s, strlen(s));
+    CHECK(!strcmp(c.tag, "Bob") && !strcmp(c.server, "1.2.3.4:5") && !c.big_picture && c.late_input);
+    s = "nametag= Bob\nserver=nowhere\nbig_picture=yes\n";
+    config_parse(&c, s, strlen(s));
+    config_defaults(&d);
+    CHECK(!memcmp(&c, &d, sizeof c));
+    static const char *const bits[] = {"nametag=", "server=", "big_picture=", "late_input=", "mac_link=", "\n", "\r\n", "=", "1.2.3.4", ":99",
+                                       "Kirby Fan", "0", "1", " ", "\xff"};
+    for (int i = 0; i < 300000; i++) {
+        char raw[200];
+        size_t len = 0;
+        for (uint32_t parts = rnd(12); parts; parts--) {
+            const char *b = bits[rnd(sizeof bits / sizeof *bits)];
+            size_t n = strlen(b);
+            if (rnd(6) == 0) raw[len++] = (char)rnd(256);
+            memcpy(raw + len, b, n);
+            len += n;
+        }
+        char *exact = malloc(len ? len : 1); // not terminated: reading past the end is caught
+        memcpy(exact, raw, len);
+        config_parse(&c, exact, len);
+        free(exact);
+        CHECK(!c.tag[0] || nametag_valid(c.tag, &why));
+        NetAddr a;
+        CHECK(!c.server[0] || netaddr_parse(c.server, &a, &why));
+        size_t n = config_format(&c, text);
+        CHECK(n < CONFIG_TEXT_MAX);
+        config_parse(&d, text, n);
+        CHECK(!strcmp(c.tag, d.tag) && !strcmp(c.server, d.server) && c.big_picture == d.big_picture &&
+              c.late_input == d.late_input && c.mac_link == d.mac_link);
+    }
+}
+
+static void test_keys(void) {
+    CHECK(keys_to_gba(0x3FF & ~0xF0u) == 0x30F);
+    CHECK(keys_to_gba(1u << 28) == 0x10 && keys_to_gba(1u << 29) == 0x20 && keys_to_gba(1u << 30) == 0x40 &&
+          keys_to_gba(1u << 31) == 0x80);
+    CHECK(keys_to_gba(1u << 28 | 0x20) == 0 && keys_to_gba(0x50) == 0x50);
+    CHECK(keys_to_gba(0x0F00FC00u) == 0); // X Y ZL ZR touch C-stick never reach the game
+}
+
+static void test_graph(void) {
+    static Graph g;
+    CHECK(graph_bar(&g, 0, 16, 32) == 0);
+    for (int i = 0; i < 1000; i++) graph_add(&g, (float)i);
+    CHECK(graph_bar(&g, GRAPH_LEN - 1, 2000, 2000) == 999 && graph_bar(&g, 0, 2000, 2000) == 1000 - GRAPH_LEN);
+    CHECK(graph_bar(&g, 5, 10, 32) == 32);
+    graph_add(&g, -3);
+    CHECK(graph_bar(&g, GRAPH_LEN - 1, 10, 32) == 0);
+}
+
+static void test_pacing(void) {
+    const uint64_t gain = 2224816128ull, cost = 2228679803ull; // as in pacing.c
+    CHECK((unsigned __int128)PACE_VBLANK_TICKS * (1u << 24) * cost == (unsigned __int128)280896 * PACE_ARM_HZ * gain);
+    Pacer p;
+    pacer_reset(&p);
+    uint64_t frames = 0, vblanks = 3600 * 60 * 10;
+    int skips = 0, last_skip = -1, gap_min = 1 << 30, gap_max = 0;
+    for (uint64_t i = 0; i < vblanks; i++) {
+        int n = pacer_step(&p, 1);
+        CHECK(n == 0 || n == 1);
+        frames += (uint64_t)n;
+        if (!n) {
+            if (last_skip >= 0) {
+                int gap = (int)i - last_skip;
+                gap_min = gap < gap_min ? gap : gap_min, gap_max = gap > gap_max ? gap : gap_max;
+            }
+            last_skip = (int)i, skips++;
+        }
+    }
+    double secs = (double)vblanks * PACE_VBLANK_TICKS / PACE_ARM_HZ;
+    CHECK(fabs((double)frames - secs * 16777216 / 280896) < 2);
+    CHECK(gap_max - gap_min <= 1);
+    printf("  pacing: %.4f Hz over %.0f s, one repeated picture every %.2f s\n", (double)frames / secs, secs,
+           gap_max / 59.8311);
+    pacer_reset(&p);
+    pacer_step(&p, 1);
+    CHECK(pacer_step(&p, 2) == 2); // one missed refresh is made up
+    CHECK(pacer_step(&p, 4000000000u) == PACE_MAX_FRAMES && pacer_step(&p, 1) <= 1); // a long stop is not
+    for (int ppm = -5000; ppm <= 5000; ppm += 2500) {
+        pacer_reset(&p);
+        pacer_set_speed(&p, ppm);
+        frames = 0;
+        for (int i = 0; i < 1000000; i++) frames += (uint64_t)pacer_step(&p, 1);
+        CHECK(fabs((double)frames - 1e6 * (double)gain / (double)cost * (1 + ppm / 1e6)) < 2);
+    }
+
+    LateStart l;
+    late_reset(&l);
+    for (int i = 0; i < LATE_HISTORY; i++) {
+        CHECK(late_delay_us(&l) == 0);
+        late_record(&l, 6000, false);
+    }
+    CHECK(late_delay_us(&l) == PACE_VBLANK_US - 6000 - LATE_MARGIN_US);
+    late_record(&l, 9000, true);
+    CHECK(late_delay_us(&l) == PACE_VBLANK_US - 9000 - LATE_MARGIN_US - 1000);
+    for (int i = 0; i < 700; i++) late_record(&l, 100, false);
+    CHECK(late_delay_us(&l) == LATE_MAX_US);
+    for (int i = 0; i < 100000; i++) {
+        uint32_t w = rnd(50) ? rnd(12000) : rnd(0x7FFFFFFF);
+        late_record(&l, w, rnd(30) == 0);
+        uint32_t d = late_delay_us(&l);
+        CHECK(d <= LATE_MAX_US && (d == 0 || d + w + LATE_MARGIN_US <= PACE_VBLANK_US));
+    }
+}
+
+// Refreshes, late game frames, and an ndsp that takes 160 output samples at a
+// time from three small buffers, all on one virtual clock.
+static void audio_run(double minutes, double dsp_skew, int speed_ppm, bool hiccup) {
+    enum { RATE = 32768, BUFS = 3 };
+    static AudioRing a;
+    static int16_t in[2048], out[1024];
+    uint32_t n = RATE / 200 + 1;
+    audio_ring_init(&a, RATE);
+    Pacer p;
+    pacer_reset(&p);
+    const double vbl = (double)PACE_VBLANK_TICKS / PACE_ARM_HZ, dsp = 160 / (67027964.0 / 512) * dsp_skew;
+    double end = minutes * 60, next_vbl = 0, next_dsp = 0.001, push_at = -1, queued = n * BUFS;
+    uint64_t made = 0, given = 0;
+    int push_frames = 0;
+    uint32_t lo = 1u << 30, hi = 0, settled_underruns = 0, settled_skips = 0;
+    bool settled = false;
+    pacer_set_speed(&p, speed_ppm);
+    for (double t = 0; t < end;) {
+        if (push_at >= 0 && push_at <= next_vbl && push_at <= next_dsp) {
+            t = push_at;
+            for (; push_frames; push_frames--) {
+                made += 548 * 8 + 5; // eighths
+                size_t c = (size_t)(made / 8 - given);
+                given += audio_ring_write(&a, in, c);
+            }
+            push_at = -1;
+        } else if (next_vbl <= next_dsp) {
+            t = next_vbl;
+            next_vbl += vbl;
+            push_frames += pacer_step(&p, 1);
+            bool stop = hiccup && fmod(t, 30) > 29.7; // 300 ms with no frames, as when a room loads
+            if (stop) push_frames = 0;
+            if (push_frames) push_at = t + 0.001 + rnd(13000) / 1e6;
+        } else {
+            t = next_dsp;
+            next_dsp += dsp;
+            queued -= 160 / (67027964.0 / 512) * RATE * (1 + audio_ring_ppm(&a) / 1e6);
+            while (queued <= n * (BUFS - 1)) {
+                audio_ring_read(&a, out, n);
+                queued += n;
+            }
+            if (!settled && t > 20) settled = true, settled_underruns = a.underruns, settled_skips = a.skips;
+            uint32_t level = audio_ring_level(&a);
+            CHECK(level <= AUDIO_RING_LEN);
+            if (settled && !hiccup) lo = level < lo ? level : lo, hi = level > hi ? level : hi;
+        }
+    }
+    if (hiccup) {
+        CHECK(a.underruns >= 1 && a.underruns <= (uint32_t)(end / 30) + 2 && a.overflows == 0);
+        printf("  audio: a 300 ms stop every 30 s: %u gaps, none in between\n", a.underruns);
+        return;
+    }
+    CHECK(a.underruns == settled_underruns && a.skips == settled_skips && a.overflows == 0);
+    printf("  audio: %3.0f min, clock %+5.0f ppm, speed %+5d ppm: no gaps, ring held %.1f-%.1f ms\n", minutes,
+           (dsp_skew - 1) * 1e6, speed_ppm, lo * 1000.0 / RATE, hi * 1000.0 / RATE);
+}
+
+static void test_audio(void) {
+    static AudioRing a;
+    int16_t s[4096 * 2], o[64];
+    for (int i = 0; i < 4096; i++) s[i * 2] = (int16_t)i, s[i * 2 + 1] = (int16_t)-i;
+    audio_ring_init(&a, 32768);
+    audio_ring_read(&a, o, 32);
+    for (int i = 0; i < 64; i++) CHECK(o[i] == 0);
+    CHECK(audio_ring_write(&a, s, 1500) == 1500);
+    audio_ring_read(&a, o, 32); // in order
+    for (int i = 0; i < 32; i++) CHECK(o[i * 2] == i && o[i * 2 + 1] == -i);
+    CHECK(audio_ring_write(&a, s, 4096) == 4096);
+    CHECK(audio_ring_write(&a, s, 4096) == AUDIO_RING_LEN - 1500 - 4096 + 32 && a.overflows == 1); // bounded, no wait
+    audio_ring_read(&a, o, 32);
+    CHECK(a.skips == 1 && audio_ring_level(&a) == a.target - 32);
+    audio_ring_init(&a, 32768);
+    a.w = a.r = 0xFFFFFF00u; // counters wrap
+    CHECK(audio_ring_write(&a, s, 1500) == 1500 && audio_ring_level(&a) == 1500);
+    audio_ring_read(&a, o, 32);
+    CHECK(o[62] == 31 && audio_ring_level(&a) == 1468);
+    audio_run(20, 1, 0, false);
+    audio_run(5, 1.0005, 0, false);
+    audio_run(5, 0.9995, 0, false);
+    audio_run(5, 1, 2000, false);
+    audio_run(5, 1, -2000, false);
+    audio_run(5, 1, 0, true);
+}
+
+static void test_video(void) {
+    static uint16_t src[240 * 160] __attribute__((aligned(4))), dst[256 * 256];
+    for (int i = 0; i < 240 * 160; i++) src[i] = (uint16_t)rnd(0x10000); // bit 15 may be junk
+    memset(dst, 0xAA, sizeof dst);
+    video_tile(src, dst);
+    for (int y = 0; y < 256; y++)
+        for (int x = 0; x < 256; x++) {
+            uint32_t z = 0;
+            for (int b = 0; b < 3; b++) z |= (uint32_t)(x >> b & 1) << (2 * b) | (uint32_t)(y >> b & 1) << (2 * b + 1);
+            uint16_t got = dst[(y / 8 * 32 + x / 8) * 64 + (int)z];
+            if (x > 240 || y > 160) {
+                CHECK(got == 0xAAAA);
+                continue;
+            }
+            uint16_t c = src[(y < 160 ? y : 159) * 240 + (x < 240 ? x : 239)];
+            CHECK(got == ((c & 31) << 11 | (c >> 5 & 31) << 6 | (c >> 10 & 31) << 1 | 1));
+        }
+}
+
+static void test_savetrack(void) {
+    enum { N = 64 };
+    uint8_t mem[N] = {0}, saved[N], copy[N], disk[N] = {0};
+    SaveTrack t;
+    savetrack_init(&t, saved, copy, N, mem);
+    uint32_t wrote_at = 0;
+    for (uint32_t f = 1; f < 400; f++) { // offline: written once, after the burst has settled
+        if (f >= 100 && f < 120) mem[f % N] ^= 0x5A;
+        if (savetrack_poll(&t, f, f, mem)) {
+            CHECK(wrote_at == 0 && !memcmp(copy, mem, N));
+            memcpy(disk, copy, N);
+            savetrack_written(&t);
+            wrote_at = f;
+        }
+    }
+    CHECK(wrote_at >= 120 + SAVETRACK_SETTLE && wrote_at < 200 && !memcmp(disk, mem, N));
+
+    // Online: a true history of save memory, and a view whose last few frames
+    // may be mispredicted. Whatever is written must have existed in the truth.
+    for (int round = 0; round < 300; round++) {
+        uint32_t truth[2001] = {0};
+        for (int f = 1; f <= 2000; f++) truth[f] = truth[f - 1] + (rnd(150) == 0);
+        memset(mem, 0, N);
+        savetrack_init(&t, saved, copy, N, mem);
+        uint32_t wrong_until = 0, wrong = 0, f;
+        for (f = 1; f <= 2000; f++) {
+            uint32_t lag = f > 1900 ? 5000 : 1 + rnd(12), confirmed = f > lag ? f - lag : 0;
+            if (f > 1900) confirmed = 1888;
+            if (f > wrong_until && rnd(60) == 0) wrong_until = f + 1 + rnd(10), wrong = 1000 + rnd(1000);
+            uint32_t v = f <= wrong_until ? wrong : truth[f], got;
+            memcpy(mem, &v, 4);
+            bool w = savetrack_poll(&t, f, confirmed, mem);
+            if (f == 2000 && !w) w = savetrack_finish(&t, f, confirmed, mem);
+            if (w) {
+                memcpy(&got, copy, 4);
+                CHECK(got < 1000);
+                savetrack_written(&t);
+            }
+        }
+    }
+    memset(mem, 0, N);
+    savetrack_init(&t, saved, copy, N, mem);
+    mem[3] = 1;
+    CHECK(savetrack_finish(&t, 5, 5, mem) && copy[3] == 1); // leaving offline right after a save
+    savetrack_written(&t);
+    CHECK(!savetrack_finish(&t, 6, 6, mem));
+    mem[3] = 2;
+    CHECK(!savetrack_finish(&t, 7, 6, mem)); // online, unconfirmed: not written
+}
+
+static void test_files(const char *dir) {
+    char path[200], other[220], buf[64];
+    static const char *const suffix[] = {"", ".new", ".bak", ".bad"};
+    size_t n;
+    snprintf(path, sizeof path, "%s/save_test", dir);
+#define WIPE() for (int q = 0; q < 4; q++) snprintf(other, sizeof other, "%s%s", path, suffix[q]), remove(other)
+    WIPE();
+    CHECK(file_load(path, buf, sizeof buf, &n) == FILE_MISSING);
+    CHECK(file_save(path, "first", 5) && file_load(path, buf, sizeof buf, &n) == FILE_OK && n == 5 && !memcmp(buf, "first", 5));
+    CHECK(file_save(path, "", 0) && file_load(path, buf, sizeof buf, &n) == FILE_OK && n == 0);
+    CHECK(file_save(path, "exact", 5) && file_load(path, buf, 5, &n) == FILE_OK && n == 5);
+    CHECK(file_load(path, buf, 4, &n) == FILE_BAD_SIZE);
+    CHECK(file_set_aside(path) && file_load(path, buf, sizeof buf, &n) == FILE_MISSING);
+    CHECK(!file_save("/nonexistent-dir/x", "a", 1));
+    // Cut the power at every step, twice in a row, for all combinations.
+    int seen_old = 0, seen_new = 0;
+    for (int first = 0; first <= 6; first++)
+        for (int second = 0; second <= 6; second++) {
+            WIPE();
+            CHECK(file_save(path, "AAAA", 4));
+            files_fault_after = first;
+            bool b = file_save(path, "BBBB", 4);
+            files_fault_after = second;
+            bool c = file_save(path, "CCCC", 4);
+            files_fault_after = 0;
+            CHECK(file_load(path, buf, sizeof buf, &n) == FILE_OK && n == 4);
+            CHECK(!memcmp(buf, "AAAA", 4) || !memcmp(buf, "BBBB", 4) || !memcmp(buf, "CCCC", 4));
+            if (b) CHECK(memcmp(buf, "AAAA", 4)); // a reported save is never lost
+            if (c) CHECK(!memcmp(buf, "CCCC", 4));
+            seen_old += !memcmp(buf, "AAAA", 4), seen_new += !memcmp(buf, "CCCC", 4);
+            CHECK(file_save(path, "DD", 2) && file_load(path, buf, sizeof buf, &n) == FILE_OK && n == 2);
+            snprintf(other, sizeof other, "%s.new", path);
+            CHECK(access(other, F_OK) != 0);
+        }
+    CHECK(seen_old && seen_new);
+    WIPE();
+}
+
+static NifState poll_until(uint64_t *now, NifState want) {
+    for (int i = 0; i < 1000 && nif_state() != want; i++) nif_poll(*now += 16);
+    return nif_state();
+}
+
+static const NifGame game = {app_run_frame, app_state_size, app_state_save, app_state_load, app_state_hash};
+
+static void test_stub_and_net(void) {
+    char err[100];
+    const int16_t *pcm;
+    AppInit in = {.seed = 7, .player_mask = 1};
+    // Same inputs, same result; replays without outputs change nothing.
+    uint64_t hash[2];
+    for (int pass = 0; pass < 2; pass++) {
+        CHECK(app_init(&in, err, sizeof err));
+        size_t samples = 0;
+        for (int f = 0; f < 1000; f++) {
+            uint16_t k[4] = {(uint16_t)(f * 7 & 0x3FF), 0, 0, 0};
+            app_run_frame(k, 0xE, pass ? APP_NO_VIDEO | APP_NO_AUDIO : 0);
+            samples += app_audio(&pcm);
+        }
+        CHECK(samples == (pass ? 0 : 548625));
+        hash[pass] = app_state_hash();
+    }
+    CHECK(hash[0] == hash[1]);
+
+    NifConnect c = {.ip = {1, 2, 3, 4}, .port = 27885, .tag = "Me"};
+    uint64_t now = 5000;
+    NifLobby l;
+    NifStart st;
+    for (uint16_t port = 1; port <= 7; port++) {
+        c.port = port;
+        CHECK(nif_connect(&c, now) && poll_until(&now, NIF_ERROR) == NIF_ERROR && *nif_last_error());
+        nif_leave();
+        CHECK(nif_state() == NIF_OFF);
+    }
+    c.port = 27885;
+    uint8_t *save = calloc(1, app_sram_size());
+    save[0] = 9;
+    CHECK(nif_connect(&c, now) && poll_until(&now, NIF_LOBBY) == NIF_LOBBY);
+    nif_lobby(&l);
+    CHECK(l.player[0].present && !strcmp(l.player[0].tag, "Me") && !l.can_start && !nif_request_start(save, 1));
+    for (int i = 0; i < 400; i++) nif_poll(now += 16);
+    nif_lobby(&l);
+    CHECK(l.can_start && l.player[3].present && nif_request_start(save, app_sram_size()));
+    CHECK(poll_until(&now, NIF_PLAYING) == NIF_PLAYING && nif_start_info(&st) && st.save_len == app_sram_size());
+    in = (AppInit){.seed = st.seed, .player_mask = st.player_mask, .online = true, .sram = st.save, .sram_size = st.save_len};
+    CHECK(app_init(&in, err, sizeof err) && app_sram()[0] == 9);
+    free(save);
+    int waits = 0;
+    for (int f = 0; f < 5000; f++) {
+        nif_poll(now += 16);
+        if (!nif_advance((uint16_t)rnd(1024), 0, &game)) waits++;
+        else CHECK(app_audio(&pcm) > 0);
+    }
+    NifStats s;
+    nif_stats(&s);
+    CHECK(s.desyncs == 0 && s.rollbacks > 100 && s.rollback_max == 12 && waits > 0 && s.stalls == (uint32_t)waits);
+    CHECK(s.frame + s.stalls == 5000 && s.confirmed <= s.frame);
+    nif_leave();
+}
+
+static void test_menu(void) {
+    Menu m;
+    Config c;
+    char row[80];
+    config_defaults(&c);
+    menu_init(&m);
+#define UP(k, net) menu_update(&m, &c, k, net, true, "Bad news.")
+    CHECK(UP(MK_START, NIF_OFF) == ACT_EXIT);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_PLAY_SINGLE && m.screen == SCR_GAME && UP(MK_A, NIF_OFF) == 0);
+    menu_game_over(&m, false, NULL);
+    CHECK(m.screen == SCR_MAIN);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_SERVER);
+    CHECK(menu_text(&m, &c, TEXT_SERVER, "nope") == 0 && m.screen == SCR_MESSAGE);
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
+    CHECK(menu_text(&m, &c, TEXT_SERVER, NULL) == 0 && m.screen == SCR_ONLINE);
+    CHECK(menu_text(&m, &c, TEXT_SERVER, "9.8.7.6:27885") == ACT_SAVE_CONFIG && !strcmp(c.server, "9.8.7.6"));
+    menu_row_text(&m, &c, 0, row, sizeof row);
+    CHECK(!strcmp(row, "Connect to 9.8.7.6"));
+    CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_TAG); // first time: a tag is needed
+    CHECK(menu_text(&m, &c, TEXT_TAG, "Me") == (ACT_SAVE_CONFIG | ACT_CONNECT) && m.screen == SCR_CONNECTING);
+    CHECK(UP(0, NIF_CONNECTING) == 0 && UP(MK_START, NIF_CONNECTING) == 0);
+    CHECK(UP(0, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
+    CHECK(menu_update(&m, &c, MK_START, NIF_LOBBY, false, "") == 0);
+    CHECK(UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START && UP(MK_START, NIF_STARTING) == 0);
+    CHECK(UP(0, NIF_PLAYING) == ACT_PLAY_ONLINE && m.screen == SCR_GAME);
+    menu_game_over(&m, true, "Lost.");
+    CHECK(m.screen == SCR_MESSAGE && !strcmp(m.message, "Lost.") && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_CONNECT && UP(0, NIF_ERROR) == ACT_LEAVE && !strcmp(m.message, "Bad news."));
+    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_CONNECT && UP(MK_B, NIF_LOBBY) == ACT_LEAVE);
+    CHECK(m.screen == SCR_ONLINE);
+
+    menu_init(&m);
+    m.screen = SCR_SETTINGS, m.cursor = 2;
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link);
+    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && c.mac_link);
+    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && !c.mac_link);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_ASK_CODE);
+    CHECK(menu_text(&m, &c, TEXT_CODE, "abc") == 0 && m.screen == SCR_MESSAGE && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK);
+    CHECK(menu_text(&m, &c, TEXT_CODE, "12345678901234567") == 0 && UP(MK_A, NIF_OFF) == 0 && !c.mac_link);
+    CHECK(menu_text(&m, &c, TEXT_CODE, "AB12-9") == (ACT_SAVE_CONFIG | ACT_LINK | ACT_PAIR) && c.mac_link);
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN);
+
+    bool session = false; // random use: the session never outlives its screens
+    for (int i = 0; i < 1000000; i++) {
+        unsigned act = menu_update(&m, &c, rnd(3) ? 1u << rnd(5) : rnd(32),
+                                   session ? (NifState)rnd(NIF_ERROR + 1) : NIF_OFF, rnd(2), "Oh no.");
+        if (act & (ACT_ASK_SERVER | ACT_ASK_TAG | ACT_ASK_CODE)) {
+            static const char *const texts[] = {NULL, "", "1.2.3.4", "x", " x", "1.2.3.4:99", "a b", "1234567890123"};
+            CHECK(!session);
+            act |= menu_text(&m, &c, act & ACT_ASK_TAG ? TEXT_TAG : act & ACT_ASK_CODE ? TEXT_CODE : TEXT_SERVER, texts[rnd(8)]);
+            CHECK(!(act & ACT_PAIR) || c.mac_link);
+        }
+        CHECK(!(act & ACT_LEAVE) || session);
+        if (act & ACT_LEAVE) session = false;
+        CHECK(!(act & ACT_CONNECT) || (!session && c.server[0] && c.tag[0]));
+        if (act & ACT_CONNECT) session = true;
+        if (act & ACT_PLAY_SINGLE) CHECK(!session);
+        if (act & ACT_PLAY_ONLINE) CHECK(session);
+        if (m.screen == SCR_GAME) {
+            CHECK(act & (ACT_PLAY_SINGLE | ACT_PLAY_ONLINE));
+            menu_game_over(&m, session, rnd(2) ? "Over." : NULL);
+            session = false;
+        }
+        CHECK(session == (m.screen == SCR_CONNECTING || m.screen == SCR_LOBBY));
+        CHECK(m.cursor >= 0 && (m.cursor == 0 || m.cursor < menu_rows(&m)));
+        CHECK(m.screen != SCR_MESSAGE || m.message[0]);
+    }
+}
+
+static int tile_file(const char *in, const char *out) {
+    static uint16_t src[240 * 160] __attribute__((aligned(4))), dst[256 * 256];
+    FILE *f = fopen(in, "rb"), *g = fopen(out, "wb");
+    if (!f || !g || fread(src, 2, 240 * 160, f) != 240 * 160) return 1;
+    video_tile(src, dst);
+    fwrite(dst, 2, 256 * 256, g);
+    return fclose(f) || fclose(g);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "--tile")) return tile_file(argv[2], argv[3]);
+    if (argc != 2) return 2;
+#define RUN(t) printf("%s\n", #t), t
+    RUN(test_sha1)();
+    RUN(test_roms)();
+    RUN(test_netaddr)();
+    RUN(test_nametag)();
+    RUN(test_config)();
+    RUN(test_keys)();
+    RUN(test_graph)();
+    RUN(test_pacing)();
+    RUN(test_audio)();
+    RUN(test_video)();
+    RUN(test_savetrack)();
+    RUN(test_files)(argv[1]);
+    RUN(test_stub_and_net)();
+    RUN(test_menu)();
+    printf("all passed, %lu checks\n", checks);
+    return 0;
+}

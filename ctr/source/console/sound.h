@@ -1,0 +1,20 @@
+// Sound through ndsp. The game thread only writes to a ring and never waits;
+// the ndsp thread refills three 5 ms buffers from it (audio_ring.h).
+#pragma once
+#include "../audio_ring.h"
+#include <3ds.h>
+
+const char *sound_init(void); // NULL, or a readable notice: the program runs on in silence
+void sound_exit(void);
+void sound_start(uint32_t rate);
+void sound_stop(void);
+void sound_write(const int16_t *stereo, size_t n);
+
+typedef struct {
+    bool on;
+    uint32_t level; // samples waiting
+    float level_ms;
+    int ppm;
+    uint32_t gaps, skips;
+} SoundStats;
+SoundStats sound_stats(void);

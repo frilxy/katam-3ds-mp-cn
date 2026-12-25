@@ -1,0 +1,4 @@
+Unofficial fan project. Contains no game data:
+bring your own ROM dump. Not affiliated with
+Nintendo or HAL Laboratory.
+Built with devkitARM, libctru and citro2d.
