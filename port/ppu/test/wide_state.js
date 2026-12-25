@@ -1,0 +1,185 @@
+// The wide view may not touch the game or delay the picture.
+//   node wide_state.js state [seed] [frames]     state after every frame: wide on, wide off, not drawn
+//   node wide_state.js rollback [seed] [frames]  a console that rolls back all the time against one that
+//                                                never does: same state, same wide picture
+//   node wide_state.js latency [seed] [presses]  a button shows in the wide picture in the same frame as
+//                                                in the classic one
+//   node wide_state.js jump [seed] [frames]      states loaded in random order, as after a rollback over a
+//                                                change of rooms: the same wide picture as the first time
+//   node wide_state.js empty [seed] [frames]     frames without any sprite, also drawn afterwards
+'use strict';
+const { Wide, players, doors, tourist } = require('./wide.js');
+const [mode, seed = 1, count = 3000] = [process.argv[2], ...process.argv.slice(3).map(Number)];
+const NO_VIDEO = 1, REPLAY = 2;
+const fail = (...a) => { console.log('FAIL', ...a); process.exit(1); };
+
+function image(c) { // of the last drawn frame, as bytes, and its description
+    const p = c.picture();
+    return { ...p, bytes: Buffer.from(c.m.HEAPU8.buffer, p.pixels, p.stride * p.height * 2) };
+}
+const same = (a, b) => a.width === b.width && a.left === b.left && a.top === b.top && a.bytes.equals(b.bytes);
+
+async function state() {
+    const c = [await Wide.open(1), await Wide.open(0), await Wide.open(1)];
+    for (const x of c) x.start(15, seed % 4, seed);
+    const next = players(seed), tour = tourist(seed, doors(c[0])), size = c[0].m._KatamStateSize();
+    const p = c.map((x) => x.save()), bytes = (i) => Buffer.from(c[i].m.HEAPU8.buffer, p[i], size);
+    let wide = 0;
+    for (let f = 1; f <= count; f++) {
+        const k = next();
+        tour(c);
+        c.forEach((x, i) => { x.frame(k, 0, i === 2 ? NO_VIDEO : 0); x.save(p[i]); });
+        wide += c[0].picture().reason === 'ok';
+        if (!bytes(0).equals(bytes(1))) fail('seed', seed, 'frame', f, 'the wide view changed the state');
+        if (!bytes(0).equals(bytes(2))) fail('seed', seed, 'frame', f, 'drawing changed the state');
+    }
+    console.log(`ok state: seed ${seed}, ${count} frames, ${wide} of them wide, ${size} bytes equal after each`);
+}
+
+async function rollback() {
+    const a = await Wide.open(1), b = await Wide.open(1), next = players(seed), wrong = players(seed + 1000);
+    const slot = seed % 4;
+    a.start(15, slot, seed);
+    b.start(15, slot, seed);
+    const tour = tourist(seed, doors(a)), size = a.m._KatamStateSize(), depth = 8;
+    const ring = [], keys = [], pa = a.save(), pb = b.save();
+    for (let i = 0; i < depth; i++) ring.push(a.save());
+    let wide = 0, frames = 0, late = 0, warped = 0, now = 0;
+    const warp = a.m._NodeWarp;
+    a.m._NodeWarp = (...x) => { const ok = warp(...x); if (ok) warped = now; return ok; };
+    for (let f = 0; f < count; f++) {
+        // Warps change the state from outside, so they go to both before the frame is saved, and
+        // the rollback does not reach back over one.
+        now = f;
+        tour([a, b]);
+        a.save(ring[f % depth]);
+        keys[f] = next();
+        const back = Math.min(f - warped, f % depth);
+        if (back) {
+            // Play on with guesses, find out that they were wrong, go back, and play it again.
+            a.frame(wrong(), 0, 0);
+            a.load(ring[(f - back) % depth]);
+            for (let g = f - back; g < f; g++) { a.frame(keys[g], 0, NO_VIDEO | REPLAY); frames++; }
+        }
+        if (f % 5 === 3) { // drawn after it was simulated
+            a.frame(keys[f], 0, NO_VIDEO);
+            a.save(pa);
+            a.m._WideTestRedraw();
+            late++;
+        } else {
+            a.frame(keys[f], 0, 0);
+            a.save(pa);
+        }
+        b.frame(keys[f], 0, 0);
+        b.save(pb);
+        const x = image(a), y = image(b);
+        if (!Buffer.from(a.m.HEAPU8.buffer, pa, size).equals(Buffer.from(b.m.HEAPU8.buffer, pb, size)))
+            fail('seed', seed, 'frame', f, 'state after a rollback of', back);
+        if (!same(x, y)) fail('seed', seed, 'frame', f, 'picture after a rollback of', back, x.reason, y.reason);
+        wide += x.reason === 'ok';
+    }
+    console.log(`ok rollback: seed ${seed}, ${count} frames, ${wide} wide, ${frames} replayed, ${late} drawn afterwards; state and picture equal`);
+}
+
+async function latency() {
+    const a = await Wide.open(1), b = await Wide.open(1), next = players(seed), slot = seed % 4;
+    const classic = (c) => { const p = c.m._WideTestClassic(); return Buffer.from(c.m.HEAPU8.buffer, p, 240 * 160 * 2); };
+    a.start(15, slot, seed);
+    b.start(15, slot, seed);
+    const tour = tourist(seed, doors(a)), at = a.save(), delay = {};
+    let done = 0, cameraOnly = 0;
+    for (let f = 0; done < count && f < 200000; f++) {
+        const k = next();
+        tour([a]);
+        a.frame(k, 0, 0);
+        if (f % 97 || a.picture().reason !== 'ok') continue;
+        a.save(at);
+        b.m.HEAPU8.set(a.m.HEAPU8.subarray(at, at + a.m._KatamStateSize()), b.back = b.back || b.save());
+        b.load(b.back);
+        a.frame(k, 0, 0); // so that both have drawn the same
+        b.frame(k, 0, 0);
+        let c1 = -1, w1 = -1;
+        for (let n = 1; n <= 12 && (c1 < 0 || w1 < 0); n++) {
+            const p = k.slice();
+            p[slot] = k[slot] ^ 0x31; // another direction, and A
+            a.frame(k, 0, 0);
+            b.frame(p, 0, 0);
+            const x = image(a), y = image(b);
+            if (x.reason !== 'ok' || y.reason !== 'ok') break;
+            const differs = !classic(a).equals(classic(b)), camera = (c) => c.u32(0x02023530 + slot * 0x668 + 12) + ',' + c.u32(0x02023530 + slot * 0x668 + 16);
+            // Near the end of a room the original camera can move while the wide one has stopped.
+            if (c1 < 0 && differs && same(x, y) && camera(a) !== camera(b)) { cameraOnly++; break; }
+            if (c1 < 0 && differs) c1 = n;
+            if (w1 < 0 && !same(x, y)) w1 = n;
+        }
+        a.load(at);
+        if (c1 < 0) continue;
+        if (w1 < 0 || w1 > c1) fail('seed', seed, 'frame', f, 'seen in classic frame', c1, 'and wide frame', w1);
+        delay[c1 + '/' + w1] = (delay[c1 + '/' + w1] || 0) + 1;
+        done++;
+    }
+    console.log(`ok latency: seed ${seed}, ${done} presses; first frame that shows it, classic/wide:`, JSON.stringify(delay),
+        `; ${cameraOnly} times only the original camera moved`);
+}
+async function jump() {
+    const a = await Wide.open(1), b = await Wide.open(1), next = players(seed), slot = seed % 4, list = [];
+    a.start(15, slot, seed);
+    b.start(15, slot, seed);
+    const tour = tourist(seed, doors(a)), size = a.m._KatamStateSize(), at = a.save(), to = b.save();
+    for (let f = 0; f < count; f++) {
+        const k = next();
+        tour([a]);
+        const keep = f % 37 === 0;
+        if (keep) a.save(at);
+        // While the game keeps the last sprites on the screen, their list is from an earlier frame.
+        const frozen = a.u32(0x03002440) & 0x800;
+        const state = keep && !frozen && Buffer.from(a.m.HEAPU8.subarray(at, at + size));
+        a.frame(k, 0, 0);
+        if (state) { const x = image(a); list.push({ f, k, state, picture: { ...x, bytes: Buffer.from(x.bytes) } }); }
+    }
+    let x = seed, wide = 0, other = 0, last;
+    for (let n = 0; n < 6 * list.length; n++) {
+        x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
+        const l = list[(x >> 8) % list.length];
+        b.m.HEAPU8.set(l.state, to);
+        b.load(to);
+        b.frame(l.k, 0, 0);
+        const p = image(b);
+        if (!same(p, l.picture)) fail('seed', seed, 'frame', l.f, 'first', l.picture.reason, 'now', p.reason, 'after', last);
+        wide += p.reason === 'ok';
+        other += last !== p.reason;
+        last = p.reason;
+    }
+    console.log(`ok jump: seed ${seed}, ${6 * list.length} jumps between ${list.length} frames, ${wide} to wide ones, ${other} changes; same pictures`);
+}
+
+// A frame in which the game displays no sprite, simulated without drawing and drawn afterwards.
+// Such frames are rare, so make them: hide everything in the state before the frame.
+async function empty() {
+    const a = await Wide.open(1), next = players(seed), slot = seed % 4;
+    a.start(15, slot, seed);
+    const tour = tourist(seed, doors(a)), at = a.save();
+    let done = 0, undrawn = 0;
+    for (let f = 0; f < count; f++) {
+        const k = next();
+        tour([a]);
+        a.frame(k, 0, 0);
+        if (f % 53 || a.picture().reason !== 'ok' || a.u32(0x03002440) & 0xC00) continue;
+        a.save(at);
+        for (const way of [0, 1]) {
+            a.load(at);
+            a.m._WideTestNoSprites(1); // the game's two display functions do nothing
+            if (way) { a.frame(k, 0, NO_VIDEO); a.m._WideTestRedraw(); undrawn++; } else a.frame(k, 0, 0);
+            a.m._WideTestNoSprites(0);
+            const p = a.picture();
+            if (p.reason === 'ok') { if (a.m._WideTestSprites() !== 0) fail('seed', seed, 'frame', f, 'sprites of an earlier frame'); done++; }
+            // The frame can also go through a door or open a menu.
+            else if (p.reason !== 'screen' && p.reason !== 'room') fail('seed', seed, 'frame', f, way, p.reason, a.stats().wrong);
+        }
+        a.load(at);
+        a.frame(k, 0, 0); // and the next one is right again
+        if (a.picture().reason === 'trouble') fail('seed', seed, 'frame', f, 'the frame after it');
+    }
+    console.log(`ok empty: seed ${seed}, ${done} wide frames without a sprite, ${undrawn} drawn afterwards`);
+}
+({ state, rollback, latency, jump, empty })[mode]();

@@ -10,3 +10,8 @@
 #define SIM_OUT   0x02040000u
 #define SIM_STACK 0x0207F000u
 #define SIM_END   0x02080000u
+// For the wide renderer: its own memory, the address of the scene in the first word.
+#define SIM_WIDE       0x0F000000u
+#define SIM_WIDE_FRAME (SIM_WIDE + 0x100u)
+#define SIM_WIDE_WORK  (SIM_WIDE + 0x8000u)
+#define SIM_WIDE_OUT   (SIM_WIDE + 0x10000u)

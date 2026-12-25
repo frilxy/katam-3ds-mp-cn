@@ -13,8 +13,15 @@
 extern "C" {
 #endif
 
+#ifndef PPU_WIDE // ppu_wide.c sets its own
 #define PPU_W 240
 #define PPU_H 160
+#define PPU_SPRITES 128
+#define PPU_SPARE 8 // spare pixels after a line
+#define PPU_EDGE 0 // spare pixels at each end of a deep line
+#else
+#define PPU_EDGE 8
+#endif
 #define PPU_VRAM_SIZE 0x18000
 #define PPU_PAL_SIZE 0x400
 #define PPU_OAM_SIZE 0x400
@@ -55,6 +62,10 @@ typedef struct {
     uint16_t tile;
     uint8_t mode, affine, is256, flip; // flip: 1 = horizontal, 2 = vertical
     int16_t pa, pb, pc, pd;
+#ifdef PPU_WIDE
+    const uint8_t *tiles; // tile 0 of this sprite's numbering
+    uint32_t tile_count;
+#endif
 } PpuSprite;
 
 // Built once per picture, then only read, so several cores can share it.
@@ -62,21 +73,39 @@ typedef struct {
     const uint8_t *vram; // 4-byte aligned. Must not change until the last line is drawn
     uint32_t fix;
     uint16_t pal[512];   // output format, marker bit clear
-    uint32_t line_sprites[PPU_H][4]; // bit i = sprite i covers this line
-    PpuSprite sprite[128];
+    uint32_t line_sprites[PPU_H][PPU_SPRITES / 32]; // bit i = sprite i covers this line
+    PpuSprite sprite[PPU_SPRITES];
+#ifdef PPU_WIDE
+    uint32_t layers; // backgrounds that can be drawn
+    const struct PpuWideScene *scene;
+    int keeps;               // the next three are in use
+    uint16_t kept[31][51];   // slot of each cell in scene->tiles
+    int16_t open[31][2 * PPU_WIDE_SPANS]; // where the room does not hide the background
+    uint8_t opens[31];
+#endif
 } PpuFrame;
 
 // Scratch memory for one line at a time. One per core.
 typedef struct {
     // Lines have room for a tile past each edge.
-    uint16_t line[2][8 + PPU_W + 8];
-    uint32_t deep[2][PPU_W];
+    uint16_t line[2][8 + PPU_W + PPU_SPARE];
+    uint32_t deep[2][PPU_EDGE + PPU_W + PPU_EDGE];
     uint16_t obj[8 + PPU_W + 8];
     uint8_t obj_window[8 + PPU_W + 8];
     uint16_t fade_pal[2][512];
     uint16_t mark_pal[512];
     const PpuFrame *pal_owner;
     uint32_t fade_key;
+#ifdef PPU_WIDE
+    uint16_t far_line[8 + PPU_W + PPU_SPARE]; // the background, without fade or marker
+    uint16_t far_row[2][656];         // two rows of it, enlarged sideways
+    uint16_t far_mix[648];
+    uint32_t far_key[2], far_from[2];
+    int far_count[2];
+    uint16_t far_filled[256];         // its palette, transparent colours replaced
+    uint32_t far_filled_key;
+    int between;                      // the lines before and after are drawn by the same core
+#endif
 } PpuWork;
 
 // vram: 96 KB. pal, oam: 512 half-words each. pal and oam are not needed after this returns.

@@ -12,6 +12,9 @@
 //
 // Windows cut the line into at most five pieces with one layer mask each. Where the object
 // window matters, the piece is painted twice and picked per pixel.
+//
+// ppu_wide.c includes this file with PPU_WIDE set: a larger picture, its own backgrounds and
+// sprite list, no windows. Everything else is the same code.
 #include "ppu_fast.h"
 
 #include <string.h>
@@ -37,6 +40,20 @@ enum { R_DISPCNT = 0, R_BGCNT = 4, R_HOFS = 8, R_VOFS = 9, R_PA = 16, R_PC = 18,
 
 enum { PLAIN, MIX, DEEP };
 
+// A set of 8-pixel blocks of a line, and the lowest one in it.
+#ifdef PPU_WIDE
+typedef uint64_t Blocks;
+#define FIRST_BLOCK(b) __builtin_ctzll(b)
+#define OBJ_TILES(f, s) ((s)->tiles)
+#define OBJ_TILE_COUNT(s) ((s)->tile_count)
+#else
+typedef uint32_t Blocks;
+#define FIRST_BLOCK(b) __builtin_ctz(b)
+#define OBJ_TILES(f, s) ((f)->vram + 0x10000)
+#define OBJ_TILE_COUNT(s) 0x400u
+#endif
+_Static_assert(PPU_W / 8 < sizeof(Blocks) * 8, "a line has more blocks than Blocks has bits");
+
 // Sprite line pixel: palette index in bits 0-7, then:
 #define OBJ_PRIO_SHIFT 8
 #define OBJ_SEMI 0x0400u
@@ -55,6 +72,7 @@ INLINE uint32_t encode(uint32_t c) {
     return (c & 0x1F) << 11 | (c & 0x3E0) << 1 | (c & 0x7C00) >> 9;
 }
 INLINE uint32_t pack5(uint32_t r, uint32_t g, uint32_t b) { return r << 11 | g << 6 | b << 1; }
+#define HALVES 0xF7BCu           // all but the lowest bit of each channel
 #define CH_R(c) ((c) >> 11 & 31)
 #define CH_G(c) ((c) >> 6 & 31)
 #define CH_B(c) ((c) >> 1 & 31)
@@ -66,6 +84,7 @@ INLINE uint32_t pack5(uint32_t r, uint32_t g, uint32_t b) { return r << 11 | g <
 #define FINAL(w) ((w) & 0x7FFF7FFFu)
 INLINE uint32_t encode(uint32_t c) { return c & 0x7FFF; }
 INLINE uint32_t pack5(uint32_t r, uint32_t g, uint32_t b) { return r | g << 5 | b << 10; }
+#define HALVES 0x7BDEu           // all but the lowest bit of each channel
 #define CH_R(c) ((c) & 31)
 #define CH_G(c) ((c) >> 5 & 31)
 #define CH_B(c) ((c) >> 10 & 31)
@@ -108,6 +127,7 @@ static void add_lines(PpuFrame *f, int i, int y0, int y1) {
     for (int y = y0; y < y1; y++) f->line_sprites[y][i >> 5] |= 1u << (i & 31);
 }
 
+#ifndef PPU_WIDE
 void ppu_begin(PpuFrame *f, const void *vram, const uint16_t *pal, const uint16_t *oam, uint32_t fix) {
     f->vram = vram;
     f->fix = fix;
@@ -147,6 +167,7 @@ void ppu_begin(PpuFrame *f, const void *vram, const uint16_t *pal, const uint16_
         if ((fix & PPU_FIX_OBJ_Y_WRAP) && s->y + s->box_h > 256) add_lines(f, i, 0, s->y + s->box_h - 256);
     }
 }
+#endif
 
 void ppu_work_begin(PpuWork *w, const PpuFrame *f) {
     for (int i = 0; i < 512; i++) w->mark_pal[i] = (uint16_t)(f->pal[i] | MARK);
@@ -264,6 +285,7 @@ INLINE void text_tile(int kind, int is256, const Paint *p, const TextLine *t, in
     }
 }
 
+#ifndef PPU_WIDE
 INLINE void text_bg(int kind, int is256, const PpuFrame *f, const PpuLine *l, int bg, int y,
                     int x0, int x1, const Paint *p) {
     uint32_t cnt = l->io[R_BGCNT + bg];
@@ -363,6 +385,9 @@ static BgFn *const bg_fn[3][3] = { // [text 4 bit, text 8 bit, affine][kind]
     {text8_plain, text8_mix, text8_deep},
     {affine_plain, affine_mix, affine_deep},
 };
+#else
+#include "ppu_wide_bg.h"
+#endif
 
 // --- sprites --------------------------------------------------------------
 //
@@ -375,19 +400,19 @@ static BgFn *const bg_fn[3][3] = { // [text 4 bit, text 8 bit, affine][kind]
 enum { OWN, SHAPE, DIRECT }; // SHAPE: the object window, which has no colours
 
 typedef struct {
-    uint8_t order[128];   // sprites on this line, back to front
+    uint8_t order[PPU_SPRITES]; // sprites on this line, back to front
     int count, window;    // window: some of them are for the object window
-    uint32_t blocks[4];   // 8-pixel blocks that may hold pixels of each priority
-    uint32_t semi_blocks; // blocks that may hold semi-transparent pixels
+    Blocks blocks[4];     // 8-pixel blocks that may hold pixels of each priority
+    Blocks semi_blocks;   // blocks that may hold semi-transparent pixels
     int clash;            // DIRECT would be wrong
     int drawn;            // the sprites' own line has been filled
 } ObjLine;
 
-INLINE uint32_t blocks_of(int x0, int x1) { // blocks touched by pixels x0 to x1 - 1, on screen
+INLINE Blocks blocks_of(int x0, int x1) { // blocks touched by pixels x0 to x1 - 1, on screen
     if (x0 < 0) x0 = 0;
     if (x1 > PPU_W) x1 = PPU_W;
     if (x0 >= x1) return 0;
-    return (2u << ((x1 - 1) >> 3)) - (1u << (x0 >> 3));
+    return ((Blocks)2 << ((x1 - 1) >> 3)) - ((Blocks)1 << (x0 >> 3));
 }
 
 INLINE void obj_px(int to, void *at, int i, uint32_t index, uint32_t attr) {
@@ -396,7 +421,8 @@ INLINE void obj_px(int to, void *at, int i, uint32_t index, uint32_t attr) {
 }
 
 INLINE void obj_plain(int to, void *line, const uint16_t *pal, const PpuFrame *f, const PpuSprite *s, int row, int one_d) {
-    const uint8_t *vram = f->vram + 0x10000;
+    const uint8_t *vram = OBJ_TILES(f, s);
+    uint32_t count = OBJ_TILE_COUNT(s);
     int ty = s->flip & 2 ? s->h - 1 - row : row;
     uint32_t wide = s->is256;
     uint32_t tile = s->tile + (uint32_t)(ty >> 3) * (one_d ? (uint32_t)(s->w >> 3) << wide : 32);
@@ -414,7 +440,7 @@ INLINE void obj_plain(int to, void *line, const uint16_t *pal, const PpuFrame *f
         if (x >= PPU_W) break;
         uint32_t t = tile & wrap;
         if (wide) t &= ~1u;
-        if (t >= 0x400) continue;
+        if (t + wide >= count) continue;
         Spot colours = {to == DIRECT ? (uint16_t *)line + x : NULL, NULL};
         void *at = to == SHAPE ? (void *)((uint8_t *)line + x) : (void *)((uint16_t *)line + x);
         const Word *r = (const Word *)(const void *)(vram + t * 32 + (uint32_t)(ty & 7) * (wide ? 8 : 4));
@@ -454,7 +480,8 @@ INLINE void obj_plain(int to, void *line, const uint16_t *pal, const PpuFrame *f
 }
 
 INLINE void obj_affine(int to, void *line, const uint16_t *pal, const PpuFrame *f, const PpuSprite *s, int row, int one_d) {
-    const uint8_t *vram = f->vram + 0x10000;
+    const uint8_t *vram = OBJ_TILES(f, s);
+    uint32_t count = OBJ_TILE_COUNT(s);
     uint32_t wide = s->is256, attr = s->attr, tile = s->tile;
     uint32_t w8 = (uint32_t)s->w << 8, h8 = (uint32_t)s->h << 8;
     uint32_t wrap = f->fix & PPU_FIX_OBJ_TILE_WRAP ? 0x3FF : ~0u;
@@ -474,7 +501,7 @@ INLINE void obj_affine(int to, void *line, const uint16_t *pal, const PpuFrame *
         uint32_t t = (tile + (v >> 11) * pitch + (u >> 11 << wide)) & wrap;
         uint32_t i;
         if (wide) t &= ~1u;
-        if (t >= 0x400) continue;
+        if (t + wide >= count) continue;
         const uint8_t *in = vram + t * 32;
         if (wide) {
             i = in[(v >> 8 & 7) * 8 + (u >> 8 & 7)];
@@ -499,7 +526,7 @@ INLINE void obj_draw(int to, void *line, const uint16_t *pal, const PpuFrame *f,
 
 // Which sprites are on this line, and where.
 static void obj_scan(const PpuFrame *f, int y, int want_window, ObjLine *o) {
-    for (int k = 3; k >= 0; k--) {
+    for (int k = PPU_SPRITES / 32 - 1; k >= 0; k--) {
         uint32_t bits = f->line_sprites[y][k];
         while (bits) {
             int i = 31 - __builtin_clz(bits);
@@ -510,7 +537,7 @@ static void obj_scan(const PpuFrame *f, int y, int want_window, ObjLine *o) {
                 if (!want_window) continue;
                 o->window = 1;
             } else {
-                uint32_t blocks = blocks_of(s->x, s->x + s->box_w), better = 0;
+                Blocks blocks = blocks_of(s->x, s->x + s->box_w), better = 0;
                 int prio = s->attr >> OBJ_PRIO_SHIFT & 3;
                 for (int q = 0; q < prio; q++) better |= o->blocks[q];
                 if (blocks & better) o->clash = 1;
@@ -542,7 +569,7 @@ static __attribute__((noinline)) void obj_direct(uint16_t *line, const uint16_t 
 }
 
 // Move the sprite pixels of one priority into the picture.
-INLINE void obj_merge(int kind, const PpuWork *w, uint32_t blocks, uint32_t prio, int x0, int x1,
+INLINE void obj_merge(int kind, const PpuWork *w, Blocks blocks, uint32_t prio, int x0, int x1,
                       const Paint *p) {
     const uint16_t *obj = w->obj + 8, *pal = p->pal;
     uint16_t *line = p->line;
@@ -552,7 +579,7 @@ INLINE void obj_merge(int kind, const PpuWork *w, uint32_t blocks, uint32_t prio
     const uint32_t care = (OBJ_SOLID | 3u << OBJ_PRIO_SHIFT) >> OBJ_PRIO_SHIFT;
     blocks &= blocks_of(x0, x1);
     while (blocks) {
-        int b = __builtin_ctz(blocks);
+        int b = FIRST_BLOCK(blocks);
         blocks &= blocks - 1;
         int x = b * 8, end = x + 8;
         if (x < x0) x = x0;
@@ -576,13 +603,13 @@ INLINE void obj_merge(int kind, const PpuWork *w, uint32_t blocks, uint32_t prio
     }
 }
 
-static __attribute__((noinline)) void obj_merge_plain(const PpuWork *w, uint32_t b, uint32_t pr, int x0, int x1, const Paint *p) {
+static __attribute__((noinline)) void obj_merge_plain(const PpuWork *w, Blocks b, uint32_t pr, int x0, int x1, const Paint *p) {
     obj_merge(PLAIN, w, b, pr, x0, x1, p);
 }
-static __attribute__((noinline)) void obj_merge_mix(const PpuWork *w, uint32_t b, uint32_t pr, int x0, int x1, const Paint *p) {
+static __attribute__((noinline)) void obj_merge_mix(const PpuWork *w, Blocks b, uint32_t pr, int x0, int x1, const Paint *p) {
     obj_merge(MIX, w, b, pr, x0, x1, p);
 }
-static __attribute__((noinline)) void obj_merge_deep(const PpuWork *w, uint32_t b, uint32_t pr, int x0, int x1, const Paint *p) {
+static __attribute__((noinline)) void obj_merge_deep(const PpuWork *w, Blocks b, uint32_t pr, int x0, int x1, const Paint *p) {
     obj_merge(DEEP, w, b, pr, x0, x1, p);
 }
 
@@ -599,6 +626,8 @@ typedef struct {
     int direct;                // sprites may go straight into the picture
     ObjLine o;
     uint32_t bldcnt, effect, eva, evb, evy;
+    int kind;                  // of the last piece
+    uint16_t *line;            // where to paint if no marker bits are needed, or NULL
 } LinePlan;
 
 static void fill(uint16_t *line, int x0, int x1, uint32_t c) {
@@ -612,6 +641,14 @@ static void fill(uint16_t *line, int x0, int x1, uint32_t c) {
     if (x < x1 && (x1 & 1)) line[x1 - 1] = (uint16_t)c;
 }
 
+// The colour of a deep pixel. Index 0 is what lies behind all layers.
+#ifdef PPU_WIDE
+#define COLOUR(e) ((e) & 0x1FF ? pal[(e) & 0x1FF] : w->far_line[8 + x])
+#define FADED(e) ((e) & 0x1FF ? faded[(e) & 0x1FF] : fade(w->far_line[8 + x], lp->evy, effect == 2))
+#else
+#define COLOUR(e) pal[(e) & 0x1FF]
+#define FADED(e) faded[(e) & 0x1FF]
+#endif
 static __attribute__((noinline)) void deep_finish(const PpuWork *w, const LinePlan *lp, uint32_t *deep,
                                                   uint16_t *line, int x0, int x1) {
     const uint16_t *pal = lp->f->pal, *faded = w->fade_pal[0];
@@ -619,18 +656,24 @@ static __attribute__((noinline)) void deep_finish(const PpuWork *w, const LinePl
     uint32_t alpha_flags = DEEP_SEMI | (effect == 1 ? DEEP_T1 : 0);
     for (int x = x0; x < x1; x++) {
         uint32_t e = deep[x], c;
-        if ((e & alpha_flags) && (e & DEEP_T2 << 16)) c = mix(pal[e & 0x1FF], pal[e >> 16 & 0x1FF], eva, evb);
-        else if (effect >= 2 && (e & DEEP_T1)) c = faded[e & 0x1FF];
-        else c = pal[e & 0x1FF];
+        if ((e & alpha_flags) && (e & DEEP_T2 << 16)) c = mix(COLOUR(e), COLOUR(e >> 16), eva, evb);
+        else if (effect >= 2 && (e & DEEP_T1)) c = FADED(e);
+        else c = COLOUR(e);
         line[x] = (uint16_t)c;
     }
 }
 
+#ifdef PPU_WIDE
+#define LINE(own) (kind != MIX && lp->line ? lp->line : (own))
+#else
+#define LINE(own) (own)
+#endif
 // Paint pixels x0 to x1 - 1 with the given layers (window mask, bit 5 = effects allowed).
 static void piece(PpuWork *w, LinePlan *lp, int which, uint32_t control, int x0, int x1) {
     const PpuFrame *f = lp->f;
     uint32_t layers = lp->layers & control;
-    uint32_t t1 = 0, t2 = 0, semi = 0;
+    uint32_t t1 = 0, t2 = 0;
+    Blocks semi = 0;
     int fading = 0, kind = PLAIN;
 
     if (control & 0x20) {
@@ -647,11 +690,19 @@ static void piece(PpuWork *w, LinePlan *lp, int which, uint32_t control, int x0,
         if (kind == PLAIN) t2 = 0;
     }
     if (fading) need_fade(w, lp->effect, lp->evy);
+    lp->kind = kind;
 
-    Paint p = {.kind = kind, .eva = lp->eva, .evb = lp->evb, .line = w->line[which] + 8, .deep_line = w->deep[which]};
+    Paint p = {.kind = kind, .eva = lp->eva, .evb = lp->evb, .line = LINE(w->line[which] + 8), .deep_line = w->deep[which] + PPU_EDGE};
+#ifdef PPU_WIDE
+    if (layers & FAR_LAYER) far_begin(w, f, &p, lp->y, layers, t1 & FAR_LAYER, t2 & FAR_LAYER, fading);
+    else
+#endif
     if (kind == DEEP) {
         uint32_t v = t2 & 0x20 ? DEEP_T2 : 0;
         if (t1 & 0x20) v |= DEEP_T1;
+#ifdef PPU_WIDE
+        fill(w->far_line + 8, x0, x1, f->pal[0]); // COLOUR reads it
+#endif
         for (int x = x0; x < x1; x++) p.deep_line[x] = v;
     } else {
         fill(p.line, x0, x1, (fading && (t1 & 0x20) ? w->fade_pal[0] : f->pal)[0] | (t2 & 0x20 ? MARK : 0));
@@ -694,6 +745,7 @@ static void piece(PpuWork *w, LinePlan *lp, int which, uint32_t control, int x0,
     if (kind == DEEP) deep_finish(w, lp, p.deep_line, p.line, x0, x1);
 }
 
+#ifndef PPU_WIDE
 // --- windows --------------------------------------------------------------
 
 typedef struct { int left, right; uint32_t control; } Window;
@@ -736,6 +788,7 @@ static void below_win0(PpuWork *w, LinePlan *lp, const Window *w1, int x0, int x
     outside(w, lp, b, x1);
 }
 
+#endif
 // --- one line -------------------------------------------------------------
 
 int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *out) {
@@ -753,10 +806,26 @@ int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *o
     lp.l = l;
     lp.y = y;
     lp.layers = dispcnt >> 8 & mode_layers[mode];
+#ifdef PPU_WIDE
+    lp.layers &= f->layers;
+    // Straight into the picture. That spills over both ends of the line: the line before gets its
+    // pixels back, and the next one is painted later.
+    lp.line = NULL;
+#if PPU_FORMAT != PPU_FMT_RGBA5551
+    uint32_t before[4] = {0};
+    if (w->between) {
+        lp.line = out;
+        for (int i = 0; i < 4; i++) before[i] = q[i - 4];
+    }
+#endif
+#endif
 
     int n[4] = {0, 0, 0, 0};
     for (int bg = 3; bg >= 0; bg--) {
         if (!(lp.layers >> bg & 1)) continue;
+#ifdef PPU_WIDE
+        if (1 << bg == FAR_LAYER) continue; // always behind the others
+#endif
         uint32_t cnt = l->io[R_BGCNT + bg];
         lp.order[cnt & 3][n[cnt & 3]++] = (uint8_t)bg;
         lp.fn[bg] = mode != 0 && bg >= 2 ? 2 : cnt >> 7 & 1;
@@ -777,7 +846,9 @@ int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *o
     lp.o.semi_blocks = 0;
     for (int p = 0; p < 4; p++) lp.o.blocks[p] = 0;
     const uint32_t *ls = f->line_sprites[y];
-    if ((dispcnt & 0x1000) && (ls[0] | ls[1] | ls[2] | ls[3])) {
+    uint32_t any = 0;
+    for (int k = 0; k < PPU_SPRITES / 32; k++) any |= ls[k];
+    if ((dispcnt & 0x1000) && any) {
         obj_scan(f, y, dispcnt >> 15 & 1, &lp.o);
         if (lp.o.window) obj_shapes(w, f, &lp.o, y, lp.one_d);
         if (lp.o.blocks[0] | lp.o.blocks[1] | lp.o.blocks[2] | lp.o.blocks[3]) lp.layers |= 16;
@@ -786,7 +857,9 @@ int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *o
     lp.direct = !lp.o.clash && !(dispcnt & 0xE000);
     if (!(dispcnt & 0xE000)) {
         piece(w, &lp, 0, 63, 0, PPU_W);
-    } else {
+    }
+#ifndef PPU_WIDE
+    else {
         Window w0, w1;
         int on0 = window_on(l, 0, y, &w0), on1 = window_on(l, 1, y, &w1);
         if (!on0) {
@@ -797,11 +870,12 @@ int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *o
             below_win0(w, &lp, on1 ? &w1 : NULL, w0.right, PPU_W);
         }
     }
+#endif
 
     // Leave the sprite line empty for the next line.
-    uint32_t used = !lp.o.drawn ? 0 : lp.o.blocks[0] | lp.o.blocks[1] | lp.o.blocks[2] | lp.o.blocks[3];
+    Blocks used = !lp.o.drawn ? 0 : lp.o.blocks[0] | lp.o.blocks[1] | lp.o.blocks[2] | lp.o.blocks[3];
     while (used) {
-        int b = __builtin_ctz(used);
+        int b = FIRST_BLOCK(used);
         used &= used - 1;
         Word *z = (Word *)(void *)(w->obj + 8 + b * 8);
         z[0] = z[1] = z[2] = z[3] = 0;
@@ -809,6 +883,16 @@ int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *o
     if (lp.o.window) memset(w->obj_window, 0, sizeof w->obj_window);
 
     const Word *s = (const Word *)(const void *)(w->line[0] + 8);
+#if defined PPU_WIDE && PPU_FORMAT != PPU_FMT_RGBA5551
+    if (lp.kind != MIX && lp.line) {
+        for (int i = 0; i < 4; i++) q[i - 4] = before[i];
+        return 0;
+    }
+    if (lp.kind != MIX) { // no marker bits to clear
+        copy_words(q, w->line[0] + 8, PPU_W / 2);
+        return 0;
+    }
+#endif
     for (int i = 0; i < PPU_W / 2; i += 4) {
         uint32_t a = s[i], b = s[i + 1], c = s[i + 2], d = s[i + 3];
         q[i] = FINAL(a);

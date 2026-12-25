@@ -44,6 +44,7 @@ static uint16_t *sOut = (uint16_t *)(void *)sPicture32;
 static size_t sStride = PORT_SCREEN_W;
 static PpuPortDraw *sDraw;
 static void *sDrawUser;
+static void (*sEnd)(void);
 static uint32_t sFix, sCaptured, sImmediate;
 
 void PpuPortSetOutput(uint16_t *out, size_t stride)
@@ -60,6 +61,7 @@ const uint16_t *PpuPortPicture(size_t *stride)
 }
 
 void PpuPortSetDraw(PpuPortDraw *draw, void *user) { sDraw = draw; sDrawUser = user; }
+void PpuPortSetEnd(void (*end)(void)) { sEnd = end; }
 void PpuPortSetFixes(uint32_t fix) { sFix = fix; }
 const PpuCapture *PpuPortCapture(void) { return sCapture.vram ? &sCapture : NULL; }
 
@@ -169,7 +171,7 @@ static void EndLine(int y)
         PortDispatchInterrupt(INTR_FLAG_VCOUNT);
 }
 
-void PortRenderFrame(void)
+static void RenderFrame(void)
 {
     enum { SKIP, LATER, NOW } draw = SKIP;
     int bitmap = 0;
@@ -214,6 +216,13 @@ void PortRenderFrame(void)
 #if PPU_PORT_RGBA32
     ExpandToRgba32();
 #endif
+}
+
+void PortRenderFrame(void)
+{
+    RenderFrame();
+    if (sEnd)
+        sEnd();
 }
 
 #ifdef __cplusplus

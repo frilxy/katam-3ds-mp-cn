@@ -1,12 +1,16 @@
 // Runs the ARM build of ppu_fast.c on this machine, one instruction at a time.
 //
-//   armsim ELF [FILE...]    the made-up scenes, then every recorded frame in the files
+//   armsim ELF [FILE...]           the made-up scenes, then every recorded frame in the files
+//   armsim -wide ELF ROM FILE...   ppu_wide.c, on scenes recorded by wide_record.js; the pointers
+//                                  in them are used as they are, at the addresses of the game
+//   armsim -frame ELF ROM FILE...  the same frames with everything around the renderer, in parts
 //
 // It checks that the ARM code draws exactly what the native build draws, counts executed
 // instructions for each function, and gives a rough cycle estimate: one cycle an instruction,
 // plus load-use and multiply waits, wrong branch guesses, and L1 misses (16 KB, 4 ways, 32-byte
 // lines, assumed to hit in L2). That is a model, not a measurement; only the console can measure.
 // Covers the integer ARM instructions gcc makes for this file and stops at any other.
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +22,7 @@
 #define L2_CYCLES 20
 #define WRONG_BRANCH 6
 
-static uint8_t code[0x20000], ram[SIM_END - SIM_LINES];
+static uint8_t code[0x200000], ram[SIM_END - SIM_LINES];
 static uint32_t r[16], ge;
 static int N, Z, C, V;
 static uint64_t count, cycles, ready[17], misses, wrong;
@@ -28,7 +32,13 @@ static void die(const char *what, uint32_t pc, uint32_t op) {
     exit(2);
 }
 
+// For -wide: memory at the game's addresses.
+static struct { uint32_t start, size; uint8_t *p; } region[10];
+
 static uint8_t *at(uint32_t a, uint32_t n) {
+    for (int i = 0; i < 10 && region[i].size; i++)
+        if (a >= region[i].start && a - region[i].start + n <= region[i].size) return region[i].p + (a - region[i].start);
+    if (region[0].size && a < SIM_CODE) die("bad address", r[15], a);
     if (a >= SIM_LINES && a + n <= SIM_END) return ram + (a - SIM_LINES);
     if (a >= SIM_CODE && a + n <= SIM_CODE + sizeof code) return code + (a - SIM_CODE);
     die("bad address", r[15], a);
@@ -279,15 +289,27 @@ static void step(void) {
         }
         if (s && !arithmetic) { N = v >> 31; Z = !v; C = c; }
         if (write) SET(rd, v, 0);
+    } else if ((op & 0x0F600F00) == 0x0D000B00) { // vldr, vstr of a double, which gcc uses to copy 8 bytes
+        static uint32_t d[16][2];
+        uint32_t a = reg(rn) + (op & 0x00800000 ? 1u : ~0u) * ((op & 255) * 4), k = op >> 12 & 15;
+        for (int i = 0; i < 2; i++) {
+            if (op & 0x00100000) d[k][i] = load(a + (uint32_t)i * 4, 4);
+            else store(a + (uint32_t)i * 4, d[k][i], 4);
+        }
+        cycles++;
     } else die("unknown instruction", pc, op);
     r[15] = next;
 }
 
 // --- running --------------------------------------------------------------
 
-static struct { uint32_t start, end; char name[40]; uint64_t n, c; } fn[128];
+static struct { uint32_t start, end; char name[40]; uint64_t n, c; } fn[256];
 static int fns;
 static uint32_t entry;
+// Functions whose cycles are counted with everything that they call.
+static struct { const char *name; uint32_t start, back, stack; int inside; uint64_t from, c; } watch[6];
+static struct { char name[24]; uint32_t at; } object[8]; // variables called sim_...
+static int objects;
 
 static void load_elf(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -314,12 +336,60 @@ static void load_elf(const char *path) {
         for (uint32_t o = 0; o < s[5]; o += 16) {
             uint32_t y[4];
             memcpy(y, b + s[4] + o, 16);
-            if ((y[3] & 15) != 2 || !y[2] || fns == 128) continue;
+            const char *symbol = (char *)b + t[4] + y[0];
+            if ((y[3] & 15) == 1 && !strncmp(symbol, "sim_", 4) && objects < 8) {
+                snprintf(object[objects].name, sizeof object[0].name, "%s", symbol);
+                object[objects++].at = y[1];
+            }
+            if ((y[3] & 15) != 2 || !y[2] || fns == 256) continue;
+            for (int k = 0; k < 6; k++)
+                if (watch[k].name && !strcmp(watch[k].name, symbol)) watch[k].start = y[1];
             fn[fns].start = y[1];
             fn[fns].end = y[1] + y[2];
             snprintf(fn[fns++].name, 40, "%s", (char *)b + t[4] + y[0]);
         }
     }
+}
+
+static uint64_t *heat; // cycles of each instruction, for HEAT=file
+
+static void execute(uint32_t stack) {
+    for (int i = 0; i < 6; i++) watch[i].inside = 0, watch[i].c = 0;
+    memset(ready, 0, sizeof ready);
+    memset(l1, 0, sizeof l1);
+    for (int i = 0; i < 128; i++) for (uint8_t k = 0; k < 4; k++) l1[i].age[k] = k;
+    count = cycles = misses = wrong = 0;
+    for (int i = 0; i < fns; i++) fn[i].n = fn[i].c = 0;
+    r[13] = stack;
+    r[14] = 0xFFFFFFF0;
+    r[15] = entry;
+    int k = 0;
+    while (r[15] != 0xFFFFFFF0) {
+        uint64_t before = cycles;
+        uint32_t was = r[15];
+        for (int i = 0; i < 6 && watch[i].name; i++) {
+            if (!watch[i].inside && r[15] == watch[i].start)
+                watch[i].inside = 1, watch[i].back = r[14], watch[i].stack = r[13], watch[i].from = cycles;
+            else if (watch[i].inside && r[15] == watch[i].back && r[13] == watch[i].stack)
+                watch[i].inside = 0, watch[i].c += cycles - watch[i].from;
+        }
+        if (r[15] < fn[k].start || r[15] >= fn[k].end)
+            for (k = 0; k < fns - 1 && (r[15] < fn[k].start || r[15] >= fn[k].end); k++) {}
+        step();
+        fn[k].n++;
+        if (heat) heat[(was - SIM_CODE) / 4 & 0x7FFFF] += cycles - before;
+        fn[k].c += cycles - before;
+    }
+}
+
+static void report(const char *name, int same) {
+    printf("%-42s %5.2f M instr  model %5.2f M cycles = %4.2f ms at 804 MHz  %5.1f K L1 misses  %s\n", name,
+           (double)count / 1e6, (double)cycles / 1e6, (double)cycles / 804e3, (double)misses / 1e3,
+           same ? "same picture" : "WRONG PICTURE");
+    for (int i = 0; i < fns; i++)
+        if (fn[i].n * 100 > count)
+            printf("      %-16s %4.0f%% of cycles, %6.0f K instr\n", fn[i].name, 100.0 * (double)fn[i].c / (double)cycles,
+                   (double)fn[i].n / 1e3);
 }
 
 static int run(const char *name, const PpuCapture *c, int detail) {
@@ -333,37 +403,185 @@ static int run(const char *name, const PpuCapture *c, int detail) {
     memcpy(at(SIM_PAL, 1024), c->pal, 1024);
     memcpy(at(SIM_OAM, 1024), c->oam, 1024);
     memcpy(at(SIM_VRAM, PPU_VRAM_SIZE), c->vram, PPU_VRAM_SIZE);
-    memset(ready, 0, sizeof ready);
-    memset(l1, 0, sizeof l1);
-    for (int i = 0; i < 128; i++) for (uint8_t k = 0; k < 4; k++) l1[i].age[k] = k;
-    count = cycles = misses = wrong = 0;
-    for (int i = 0; i < fns; i++) fn[i].n = fn[i].c = 0;
-    r[13] = SIM_STACK;
-    r[14] = 0xFFFFFFF0;
-    r[15] = entry;
-    int k = 0;
-    while (r[15] != 0xFFFFFFF0) {
-        uint64_t before = cycles;
-        if (r[15] < fn[k].start || r[15] >= fn[k].end)
-            for (k = 0; k < fns - 1 && (r[15] < fn[k].start || r[15] >= fn[k].end); k++) {}
-        step();
-        fn[k].n++;
-        fn[k].c += cycles - before;
-    }
+    execute(SIM_STACK);
     int same = !memcmp(want, at(SIM_OUT, sizeof want), sizeof want);
-    if (detail) {
-        printf("%-42s %5.2f M instr  model %5.2f M cycles = %4.2f ms at 804 MHz  %5.1f K L1 misses  %s\n", name,
-               (double)count / 1e6, (double)cycles / 1e6, (double)cycles / 804e3, (double)misses / 1e3,
-               same ? "same picture" : "WRONG PICTURE");
-        for (int i = 0; i < fns; i++)
-            if (fn[i].n * 25 > count)
-                printf("      %-16s %4.0f%% of cycles, %6.0f K instr\n", fn[i].name, 100.0 * (double)fn[i].c / (double)cycles,
-                       (double)fn[i].n / 1e3);
-    }
+    if (detail) report(name, same);
     return !same;
 }
 
+// One recorded frame: a header, the scene, VRAM, the game's work RAM and the right picture.
+typedef struct { uint32_t scene, size, frame, room, note, notes, kept, number; } WideHead;
+typedef struct { uint8_t iwram[0x8000], io[0x400], pal[0x400], oam[0x400], notes[200 * 64]; } WideRest;
+enum { WIDE_RAM = 0x40000, WIDE_W = 400, WIDE_H = 240 };
+
+static uint8_t *variable(const char *name, uint32_t n) {
+    for (int i = 0; i < objects; i++)
+        if (!strcmp(object[i].name, name)) return at(object[i].at, n);
+    die(name, 0, 0);
+    return NULL;
+}
+
+static uint32_t call(uint32_t a, uint32_t b, uint32_t c) {
+    r[0] = a, r[1] = b, r[2] = c;
+    execute(SIM_WIDE + 0x80000 - 64);
+    return r[0];
+}
+
+// The parts of one frame, in cycles.
+enum { NOTING, SKIPPED, CLASSIC, WIDE_ALL, WIDE_CHECK, WIDE_DRAW, WIDE_FIRST, WIDE_FILL, TWO_FIRST, TWO_FILL, PARTS };
+static const char *const part_name[PARTS] = {
+    "noting the sprites, every simulated frame", "scanlines without a picture, every simulated frame",
+    "classic frame, all of it", "wide frame, all of it", "  of that: self-check and scene", "  of that: renderer",
+    "wide frame, the background is new", "wide frame, keeping rows of the background",
+    "  the same on two cores, background is new", "  the same on two cores, keeping rows",
+};
+
+static int right_picture(const uint16_t *want) {
+    uint32_t w = call(3, 0, 0), p;
+    memcpy(&p, variable("sim_picture", 4), 4);
+    if (w != WIDE_W) return 0;
+    const uint16_t *is = (const uint16_t *)(const void *)at(p, WIDE_W * WIDE_H * 2);
+    static int told;
+    for (int i = 0; i < WIDE_W * WIDE_H; i++)
+        if (is[i] != want[i]) {
+            if (told++ < 5) printf("x %d y %d is %04x, should be %04x\n", i % WIDE_W, i / WIDE_W, is[i], want[i]);
+            return 0;
+        }
+    return 1;
+}
+
+static int frame_parts(const WideHead *h, const WideRest *rest, const uint8_t *clean, const uint16_t *want, uint64_t part[PARTS],
+                       int detail) {
+    memcpy(code, clean, sizeof code);
+    call(0, 0, 0);
+    memcpy(variable("sim_notes", sizeof rest->notes), rest->notes, h->note * 200);
+    memcpy(variable("sim_number", 4), &h->number, 4);
+    if (detail && getenv("HEAT")) heat = calloc(0x80000, 8);
+    call(1, h->notes, h->note);
+    part[NOTING] = cycles;
+    part[WIDE_FILL] = 0;
+    int same = 1;
+    for (int i = 0; i < 18; i++) { // new, 16 times a part of the background, then all of it is kept
+        call(5, h->notes, h->kept);
+        call(2, 0, 0);
+        uint64_t took = cycles;
+        if (i == 0) part[WIDE_FIRST] = took;
+        if (detail && i == 0 && getenv("HEAT")) {
+            FILE *o = fopen(getenv("HEAT"), "w");
+            for (int k = 0; o && k < 0x80000; k++) if (heat[k]) fprintf(o, "%x %llu\n", SIM_CODE + k * 4, (unsigned long long)heat[k]);
+            if (o) fclose(o);
+        }
+        if (detail && i < 2) report(i ? "the second time, keeping rows" : "the first time, nothing kept", 1);
+        else if (i < 17 && took > part[WIDE_FILL]) part[WIDE_FILL] = took;
+        part[WIDE_ALL] = took;
+        if (i < 17) same &= right_picture(want);
+    }
+    part[WIDE_DRAW] = watch[1].c + watch[2].c + watch[3].c;
+    part[WIDE_CHECK] = watch[0].c - part[WIDE_DRAW];
+    if (detail) report("wide frame", 1);
+    same &= right_picture(want);
+    // The same on two cores: what both halves do at the same time counts once.
+    memcpy(code, clean, sizeof code);
+    call(0, 0, 0);
+    memcpy(variable("sim_notes", sizeof rest->notes), rest->notes, h->note * 200);
+    memcpy(variable("sim_number", 4), &h->number, 4);
+    call(1, h->notes, h->note);
+    call(7, 1, 0);
+    for (int i = 0; i < 17; i++) {
+        call(5, h->notes, h->kept);
+        call(2, 0, 0);
+        uint64_t less = watch[4].c < watch[5].c ? watch[4].c : watch[5].c, took = cycles - less;
+        if (i == 0) part[TWO_FIRST] = took;
+        else if (i == 1 || took > part[TWO_FILL]) part[TWO_FILL] = took;
+        same &= right_picture(want);
+    }
+    call(7, 0, 0);
+    call(4, 0, 0);
+    call(2, 0, 0);
+    part[CLASSIC] = cycles;
+    call(6, 0, 0);
+    call(2, 0, 0);
+    part[SKIPPED] = cycles;
+    return same;
+}
+
+static int wide_main(int argc, char **argv) {
+    static WideRest rest;
+    static uint8_t clean[sizeof code];
+    int parts = !strcmp(argv[1], "-frame");
+    uint64_t part[PARTS], sum[PARTS] = {0}, most[PARTS] = {0};
+    static uint8_t vram[PPU_VRAM_SIZE], ewram[WIDE_RAM], scene[0x10000], own[0x80000];
+    static uint16_t want[WIDE_W * WIDE_H];
+    uint8_t *rom = calloc(1, 0x1000000);
+    int bad = 0, n = 0, slow = 0;
+    uint64_t all = 0, worst = 0;
+    char name[80];
+    watch[0].name = "DrawFrame", watch[1].name = "ppu_wide_begin", watch[2].name = "ppu_wide_work_begin";
+    watch[3].name = "ppu_wide_lines", watch[4].name = "sim_upper", watch[5].name = "sim_lower";
+    load_elf(argv[2]);
+    memcpy(clean, code, sizeof code);
+    FILE *f = fopen(argv[3], "rb");
+    if (!f || !fread(rom, 1, 0x1000000, f)) return perror(argv[3]), 2;
+    fclose(f);
+    for (int pass = 0; pass < 2; pass++) { // the second time only the slowest and the first frame, in detail
+        int index = 0;
+        for (int i = 4; i < argc; i++) {
+            WideHead h;
+            f = fopen(argv[i], "rb");
+            while (f && fread(&h, sizeof h, 1, f) == 1) {
+                if (h.size > sizeof scene || fread(scene, h.size, 1, f) != 1 || fread(vram, sizeof vram, 1, f) != 1 ||
+                    fread(ewram, sizeof ewram, 1, f) != 1 || fread(want, sizeof want, 1, f) != 1 ||
+                    fread(&rest, offsetof(WideRest, notes) + 200 * h.note, 1, f) != 1) die("short file", 0, 0);
+                index++;
+                if (pass && index != slow && index != 1) continue;
+                memset(own, 0xA5, sizeof own);
+                region[0].start = SIM_WIDE, region[0].size = sizeof own, region[0].p = own;
+                region[1].start = h.scene, region[1].size = h.size, region[1].p = scene;
+                region[2].start = 0x06000000, region[2].size = sizeof vram, region[2].p = vram;
+                region[3].start = 0x02000000, region[3].size = sizeof ewram, region[3].p = ewram;
+                region[4].start = 0x08000000, region[4].size = 0x1000000, region[4].p = rom;
+                region[5].start = 0x03000000, region[5].size = sizeof rest.iwram, region[5].p = rest.iwram;
+                region[6].start = 0x04000000, region[6].size = sizeof rest.io, region[6].p = rest.io;
+                region[7].start = 0x05000000, region[7].size = sizeof rest.pal, region[7].p = rest.pal;
+                region[8].start = 0x07000000, region[8].size = sizeof rest.oam, region[8].p = rest.oam;
+                memcpy(own, &h.scene, 4);
+                if (parts) {
+                    int same = frame_parts(&h, &rest, clean, want, part, pass && index == slow);
+                    if (pass) continue;
+                    for (int k = 0; k < PARTS; k++) {
+                        sum[k] += part[k];
+                        if (part[k] > most[k]) most[k] = part[k];
+                    }
+                    if (part[WIDE_FILL] > worst) worst = part[WIDE_FILL], slow = index;
+                    bad += !same;
+                    n++;
+                    continue;
+                }
+                execute(SIM_WIDE + sizeof own - 64);
+                int same = !memcmp(want, own + (SIM_WIDE_OUT - SIM_WIDE), sizeof want);
+                if (pass) {
+                    snprintf(name, sizeof name, "%s, frame %u in room %u", index == slow ? "slowest" : "first", h.frame, h.room);
+                    report(name, same);
+                    continue;
+                }
+                bad += !same;
+                all += cycles;
+                n++;
+                if (cycles > worst) worst = cycles, slow = index;
+            }
+            if (f) fclose(f);
+        }
+        if (!pass && n && parts) {
+            printf("%d frames, model at 804 MHz, L1 empty at the start of each part    mean ms  worst ms\n", n);
+            for (int k = 0; k < PARTS; k++) printf("  %-52s %15.3f %9.3f\n", part_name[k], (double)sum[k] / n / 804e3, (double)most[k] / 804e3);
+        } else if (!pass && n) printf("%d wide frames: model mean %.2f ms, worst %.2f ms at 804 MHz\n", n, (double)all / n / 804e3, (double)worst / 804e3);
+    }
+    printf("ARM build: %s\n", bad ? "WRONG PICTURES" : "every picture equals the web build");
+    return bad != 0 || !n;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 4 && (!strcmp(argv[1], "-wide") || !strcmp(argv[1], "-frame"))) return wide_main(argc, argv);
     static PpuCapture c;
     static uint32_t vram[PPU_VRAM_SIZE / 4];
     static Record rec;

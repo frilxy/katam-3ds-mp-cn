@@ -38,8 +38,8 @@ REFDEF := -DPortRenderFrame=RefRenderFrame -DgPortFramebuffer=RefFramebuffer \
 OURS   := ppu_fast.c ppu_capture.c ppu_port.c ppu_bench.c test/test_ppu.c
 HDRS   := $(wildcard *.h test/*.h test/shim/*.h test/shim/gba/*.h) Makefile
 
-.PHONY: test bench arm sim coverage mutants clean fuzz1 fuzz2 fuzz3 fuzz4 unit unit-bgr race frames
-test: fuzz1 fuzz2 fuzz3 fuzz4 unit unit-bgr race frames
+.PHONY: test bench arm sim coverage mutants clean fuzz1 fuzz2 fuzz3 fuzz4 unit unit-bgr race frames wide
+test: fuzz1 fuzz2 fuzz3 fuzz4 unit unit-bgr race frames wide
 
 PART = $(shell expr $(SEEDS) / 4)
 fuzz1 fuzz2 fuzz3 fuzz4: fuzz%: $(B)/test_san
@@ -50,6 +50,8 @@ unit-bgr: $(B)/test_bgr
 	$< unit
 	$< fuzz 900000 5000
 	@if [ -n "$(FRAMES)" ]; then $< frames $(FRAMES); fi
+wide: $(B)/test_wide
+	$< $(FIRST) 1500
 race: $(B)/test_tsan
 	$< unit
 frames: $(B)/test_san
@@ -65,6 +67,8 @@ $(B)/test_san: $(OURS) $(B)/ref.o $(HDRS)
 	$(CC) $(CF) $(SAN) $(OURS) $(B)/ref.o -o $@
 $(B)/test_bgr: $(OURS) $(B)/ref.o $(HDRS)
 	$(CC) $(CF) $(SAN) -DPPU_FORMAT=1 $(OURS) $(B)/ref.o -o $@
+$(B)/test_wide: ppu_wide.c ppu_fast.c test/test_wide.c $(HDRS)
+	$(CC) -std=gnu11 -g -Wall -Wextra -I. -DPPU_FORMAT=1 $(SAN) ppu_wide.c test/test_wide.c -o $@
 $(B)/test_tsan: $(OURS) $(B)/ref.o $(HDRS)
 	$(CC) $(CF) -O1 -fsanitize=thread $(OURS) $(B)/ref.o -o $@
 $(B)/test_fast: $(OURS) $(B)/ref.o $(HDRS)
@@ -93,9 +97,10 @@ $(B)/arm_port.o: ppu_port.c $(HDRS)
 $(B)/arm_%.o: ppu_%.c $(HDRS)
 	$(ARMCC) $(ARMF) -O2 -c $< -o $@
 
-include test/node.mk
-
 OPT    ?= -O2
+include test/node.mk
+include test/wide.mk
+
 sim: $(B)/armsim $(B)/sim$(OPT).elf
 	$^ $(FRAMES)
 $(B)/armsim: test/armsim.c ppu_fast.c ppu_capture.c ppu_bench.c $(HDRS)

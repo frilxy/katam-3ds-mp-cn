@@ -1,0 +1,1083 @@
+// See ppu_wide_game.h.
+#include <string.h>
+
+#include "global.h"
+#include "main.h"
+#include "data.h"
+#include "bg.h"
+#include "sprite.h"
+#include "kirby.h"
+#include "object.h"
+#include "hud.h"
+#include "task.h"
+#include "constants/kirby.h"
+#include "port/port.h"
+#include "port/backend.h"
+#include "gba/gba.h"
+
+#include "ppu_port.h"
+#include "ppu_wide.h"
+#include "ppu_wide_game.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define ROW_CELLS 32
+#define SCREEN_W 240
+#define SCREEN_H 160
+// The border of a room that the game's camera never shows.
+#define EDGE_LEFT 8
+#define EDGE_TOP 8
+#define EDGE_RIGHT 8
+#define EDGE_BOTTOM 40
+
+// All of this starts as zero, which keeps the large buffers out of the program file.
+#define CACHE_LINE __attribute__((aligned(32)))
+static CACHE_LINE uint16_t sPixels[PPU_WIDE_W * PPU_WIDE_H];
+static struct {
+    bool on;
+    WidePicture picture;
+    PpuWideDraw *draw;
+    WideStats stats;
+    bool8 now;  // the picture is wide
+    bool8 free; // to change that
+    u16 room;   // decided for this room
+    WideReason kept_out; // why it is not
+} sWide;
+
+static CACHE_LINE PpuWideScene sScene;
+bool gWideTestWorldOnly;
+static CACHE_LINE u64 sFrameMemory[PPU_WIDE_FRAME_MAX / 8], sWorkMemory[PPU_WIDE_WORK_MAX / 8];
+
+// ---- The game's sprites ----------------------------------------------------------------------
+
+struct Note {
+    const struct Sprite *at;
+    struct Sprite sprite;  // as it was when the game displayed it
+    s16 off_x, off_y;      // subtracted from the position
+    bool8 clipped;         // by sub_081564D8, which drops single parts
+};
+#define NOTES 200
+static struct {
+    struct Note note[NOTES];
+    int count;
+    int kept;       // the first ones are from the frame that the game keeps on the screen
+    bool8 keeping;
+    bool8 finished; // the next sprite belongs to a new frame
+    bool8 overflow;
+    u32 frame;      // PortFrameNumber() when it was finished
+} sNotes;
+
+// While the screen fades out for a menu, the world stands still: the game keeps its sprites at
+// the end of OAM and puts new ones at the start.
+#define SPRITES_KEPT 0x800
+
+static void NotesBegin(void)
+{
+    if (!(gMainFlags & SPRITES_KEPT))
+        sNotes.keeping = FALSE;
+    if (!sNotes.keeping)
+        sNotes.kept = 0;
+    sNotes.count = sNotes.kept;
+    sNotes.finished = sNotes.overflow = FALSE;
+}
+
+// After the frame's sprites have gone to OAM. Does nothing the second time in a frame.
+static void NotesEnd(void)
+{
+    if (sNotes.finished && sNotes.frame != PortFrameNumber())
+        NotesBegin(); // a frame without a single sprite
+    if (!(gMainFlags & SPRITES_KEPT)) {
+        sNotes.keeping = FALSE;
+        sNotes.kept = 0;
+    } else if (!sNotes.keeping) {
+        sNotes.keeping = TRUE;
+        sNotes.kept = sNotes.count;
+    }
+}
+
+void GameDisplaySprite(struct Sprite *);
+void Game_sub_081564D8(struct Sprite *);
+
+static void NoteSprite(const struct Sprite *s, bool8 clipped)
+{
+    struct Note *n;
+
+    if (sNotes.finished)
+        NotesBegin();
+    if (s->unk4 == ~0u)
+        return;
+    if (sNotes.count == NOTES) {
+        sNotes.overflow = TRUE;
+        return;
+    }
+    n = &sNotes.note[sNotes.count++];
+    n->at = s;
+    n->sprite = *s;
+    n->off_x = s->unk8 & 0x20000 ? gUnk_030023F4.unk0 : 0;
+    n->off_y = s->unk8 & 0x20000 ? gUnk_030023F4.unk2 : 0;
+    n->clipped = clipped;
+}
+
+void DisplaySprite(struct Sprite *s)
+{
+    if (sWide.on)
+        NoteSprite(s, FALSE);
+    GameDisplaySprite(s);
+}
+
+void sub_081564D8(struct Sprite *s)
+{
+    if (sWide.on)
+        NoteSprite(s, TRUE);
+    Game_sub_081564D8(s);
+}
+
+// ---- Reading ROM -----------------------------------------------------------------------------
+
+static bool32 InRom(const void *p, u32 bytes)
+{
+    uintptr_t a = (uintptr_t)p;
+
+    return a >= GBA_ROM_BASE && a < GBA_ROM_BASE + 0x1000000 && bytes <= GBA_ROM_BASE + 0x1000000 - a && !(a & 1);
+}
+
+static bool32 InMemory(const void *p, u32 bytes)
+{
+    uintptr_t a = (uintptr_t)p;
+
+    return InRom(p, bytes)
+        || (a >= GBA_EWRAM_BASE && a < GBA_EWRAM_BASE + GBA_EWRAM_SIZE && bytes <= GBA_EWRAM_BASE + GBA_EWRAM_SIZE - a && !(a & 1));
+}
+
+// The current picture of a sprite: its size, and the list of its parts.
+static const struct SpriteAttributes_Full *FrameOf(const struct Sprite *s, const u16 **parts)
+{
+    const struct SpriteTables *t = gSpriteTables;
+    u32 index = s->unk4, size = index >> 28 ? sizeof(struct SpriteAttributes_Full) : sizeof(struct SpriteAttributes_Sub);
+    const u8 *a;
+    const struct SpriteAttributes_Sub *f;
+
+    if (!InMemory(t, sizeof *t) || !InRom(&t->attrs[s->animId], 4) || !InRom(&t->oamData[s->animId], 4))
+        return NULL;
+    // The game indexes with the whole number, bit 28 included; on 32-bit pointers that wraps.
+    a = (const u8 *)(uintptr_t)((u32)(uintptr_t)t->attrs[s->animId].sub + index * size);
+    f = (const void *)a;
+    if (!InRom(a, size) || f->numSubframes > 64)
+        return NULL;
+    *parts = (const u16 *)t->oamData[s->animId] + 3 * (f->bitfield & 0x3FFF);
+    if (!InRom(*parts, 6 * f->numSubframes))
+        return NULL;
+    return (const void *)a;
+}
+
+static u8 *ArenaTake(u32 bytes)
+{
+    u8 *p = (u8 *)sScene.arena + sScene.arena_used;
+
+    if (bytes > PPU_WIDE_ARENA - sScene.arena_used)
+        return NULL;
+    sScene.arena_used += bytes;
+    return p;
+}
+
+// Tiles of a frame that lists them one by one.
+static const u8 *ListedTiles(const struct SpriteAttributes_Full *f, u16 *count)
+{
+    const struct SpriteTables *t = gSpriteTables;
+    const s32 *list = t->unk18 + (f->unkC & 0xFFFFFF);
+    u32 n = f->unkC >> 24, i, size;
+    const u8 *from;
+    u8 *to;
+
+    if (!n || !InRom(list, 4 * n))
+        return NULL;
+    size = list[0] >= 0 ? 0x20 : 0x40;
+    from = list[0] >= 0 ? t->tiles4bpp : t->tiles8bpp;
+    to = ArenaTake(n * size);
+    if (!to)
+        return NULL;
+    for (i = 0; i < n; i++) {
+        const u8 *p = from + list[i] * (s32)size;
+
+        if (!InRom(p, size))
+            return NULL;
+        memcpy(to + i * size, p, size);
+    }
+    *count = n * size / 0x20;
+    return to;
+}
+
+// Tiles that the animation loaded last before the frame it shows now.
+static const u8 *LoadedTiles(u16 anim, u8 variant, u16 cursor, u16 *count)
+{
+    static const u8 words[] = { 0, 3, 3, 2, 1, 2, 3, 2, 3, 2, 4, 2, 2 }; // by command number
+    const struct SpriteTables *t = gSpriteTables;
+    const union AnimCmd *variants;
+    const s32 *w, *found = NULL;
+    const u8 *p;
+    u32 at = 0, size;
+
+    if (!InRom(&t->anims[anim], 4) || !InRom(variants = t->anims[anim], 4 * variant + 4))
+        return NULL;
+    w = variants[variant].words;
+    if (!InRom(w, 4 * cursor + 12)) // with the rest of the last command
+        return NULL;
+    while (at < cursor) {
+        s32 id = w[at];
+
+        if (id >= 0) {
+            at += 2;
+        } else {
+            if (id < -12)
+                return NULL;
+            if (id == -1)
+                found = w + at;
+            at += words[-id];
+        }
+    }
+    if (!found)
+        return NULL;
+    size = found[1] < 0 ? 0x40 : 0x20;
+    p = found[1] < 0 ? (const u8 *)t->tiles8bpp + 0x40 * found[1] : (const u8 *)t->tiles4bpp + 0x20 * found[1];
+    size *= found[2];
+    if (!InRom(p, size) || size > 0x8000)
+        return NULL;
+    *count = size / 0x20;
+    return p;
+}
+
+// ---- Sprites into the scene ------------------------------------------------------------------
+
+enum { TROUBLE_NOTES = 1, TROUBLE_FRAME, TROUBLE_OAM, TROUBLE_ROOM, TROUBLE_FAR, TROUBLE_FULL };
+enum { TILES_VRAM, TILES_ROM };
+
+struct Placed {
+    const struct SpriteAttributes_Full *frame;
+    const u16 *parts;
+    s32 x, y, w, h;
+    bool8 flip_x, flip_y, seen; // seen: the original displays it
+    u16 a0, a1, a2;
+};
+
+static bool32 Place(const struct Note *n, struct Placed *p)
+{
+    const struct Sprite *s = &n->sprite;
+    const struct SpriteAttributes_Sub *f;
+
+    p->frame = FrameOf(s, &p->parts);
+    if (!p->frame)
+        return FALSE;
+    f = &p->frame->sub;
+    p->x = s->x - n->off_x;
+    p->y = s->y - n->off_y;
+    p->w = f->width;
+    p->h = f->height;
+    p->flip_x = p->flip_y = FALSE;
+    p->a0 = (s->unk8 & 0x180) * 8;
+    p->a1 = 0;
+    if (s->unk8 & 0x20) {
+        p->a0 |= 0x100;
+        p->a1 = (s->unk8 & 0x1F) << 9;
+        if (s->unk8 & 0x40) {
+            p->x -= p->w >> 1;
+            p->y -= p->h >> 1;
+            p->w <<= 1;
+            p->h <<= 1;
+            p->a0 |= 0x200;
+        }
+    } else {
+        p->y -= s->unk8 & 0x800 ? p->h - f->offsetY : f->offsetY;
+        p->x -= s->unk8 & 0x400 ? p->w - f->offsetX : f->offsetX;
+        p->flip_y = (s->unk8 >> 11 & 1) != f->bitfield >> 15;
+        p->flip_x = ((s->unk8 >> 10) ^ (f->bitfield >> 14)) & 1;
+    }
+    p->a2 = s->palId << 12 | (s->unk8 & 0x3000) >> 2;
+    p->seen = !p->w || (p->x + p->w >= 0 && p->x <= SCREEN_W && p->y + p->h >= 0 && p->y <= SCREEN_H);
+    return TRUE;
+}
+
+// What the original put into OAM so far, to compare with.
+struct OamCheck { const u16 *oam; int at; bool8 wrong, display; };
+
+static void CheckGap(struct OamCheck *c, int to) // unused entries
+{
+    for (; c->at < to && c->at < 128; c->at++)
+        if ((c->oam[c->at * 4] & 0x300) != 0x200)
+            c->wrong = TRUE;
+}
+
+static const u8 kSize[12][2] = { // [shape * 4 + size]
+    { 8, 8 }, { 16, 16 }, { 32, 32 }, { 64, 64 }, { 16, 8 }, { 32, 8 }, { 32, 16 }, { 64, 32 },
+    { 8, 16 }, { 8, 32 }, { 16, 32 }, { 32, 64 },
+};
+
+// Adds the parts of a sprite, moved by dx and dy. tiles: NULL takes them from VRAM. check: may be
+// NULL. Returns a TROUBLE number.
+static int AddSprite(const struct Note *n, const struct Placed *p, int dx, int dy, const u8 *tiles, u16 count,
+                     struct OamCheck *check)
+{
+    const u16 *part = p->parts;
+    u32 i, first = (n->sprite.tilesVram - 0x06010000u) >> 5;
+
+    for (i = 0; i < p->frame->sub.numSubframes; i++, part += 3) {
+        u16 a0 = part[0] & 0xFE00, a1 = part[1] & 0xFE00, a2 = part[2];
+        s32 x = part[1] & 0x1FF, y = part[0] & 0xFF;
+        u32 shape = a0 >> 14 << 2 | a1 >> 14;
+        PpuWideSprite *out;
+
+        if (shape >= 12)
+            return TROUBLE_FRAME;
+        if (n->clipped || !p->w) {
+            // Offsets from a middle point: signed.
+            if (x >= 0x100)
+                x -= 0x200;
+            if (y >= 0x80)
+                y -= 0x100;
+        }
+        if (p->flip_y) {
+            a1 ^= 0x2000;
+            y = p->h - kSize[shape][1] - y;
+        }
+        if (p->flip_x) {
+            a1 ^= 0x1000;
+            x = p->w - kSize[shape][0] - x;
+        }
+        x += p->x;
+        y += p->y;
+        a0 |= p->a0;
+        a1 |= p->a1;
+        a2 |= p->a2;
+        if (a0 & 0x2000)
+            a2 += a2 & 0x3FF;
+        if (check && p->seen && check->at < 128
+         && (!n->clipped || (y + kSize[shape][1] >= 0 && y <= SCREEN_H && x + kSize[shape][0] >= 0 && x <= SCREEN_W))) {
+            const u16 *o = check->oam + check->at * 4;
+
+            if (check->display)
+                sWide.stats.display_oam[check->at >> 5] |= 1u << (check->at & 31);
+            check->at++;
+            if (o[0] != (u16)(a0 + (y & 0xFF)) || o[1] != (u16)(a1 + (x & 0x1FF)) || o[2] != (u16)(a2 + first)) {
+                if (!check->wrong) {
+                    u32 *w = sWide.stats.wrong;
+
+                    w[0] = check->at - 1;
+                    w[1] = (u16)(a0 + (y & 0xFF)) << 16 | (u16)(a1 + (x & 0x1FF));
+                    w[2] = (u16)(a2 + first);
+                    w[3] = o[0] << 16 | o[1];
+                    w[4] = o[2];
+                    w[5] = (uintptr_t)n->at;
+                    w[6] = n->sprite.animId << 16 | n->clipped;
+                }
+                check->wrong = TRUE;
+            }
+        }
+        x += dx;
+        y += dy;
+        if (x <= -128 || y <= -128 || x >= PPU_WIDE_W || y >= PPU_WIDE_H)
+            continue;
+        if (sScene.sprites == PPU_WIDE_SPRITES)
+            return TROUBLE_FULL;
+        out = &sScene.sprite[sScene.sprites++];
+        out->x = x;
+        out->y = y;
+        out->a0 = a0;
+        out->a1 = a1;
+        if (tiles) {
+            out->a2 = a2;
+            out->tiles = tiles;
+            out->tile_count = count;
+        } else {
+            out->a2 = a2 + first;
+            out->tiles = sScene.vram + 0x10000;
+            out->tile_count = 0x400;
+        }
+    }
+    return 0;
+}
+
+// ---- Off-screen arrows -----------------------------------------------------------------------
+
+enum { ARROW_RIGHT, ARROW_LEFT, ARROW_UP_RIGHT, ARROW_UP_LEFT, ARROW_UP, ARROW_DOWN, ARROW_DOWN_RIGHT, ARROW_DOWN_LEFT };
+
+// DrawHudOtherKirbys() for a larger screen. kx, ky: the Kirby on it. nth: 1 to 3, which Kirby.
+// Returns FALSE if that Kirby is in the picture.
+static bool32 Arrow(s32 kx, s32 ky, int nth, struct Sprite *s)
+{
+    int off = ((const u8 *)0x0834BD80)[nth];
+    int w = PPU_WIDE_W, h = PPU_WIDE_H;
+
+    if (abs(kx - w / 2) <= w / 2 + 15 && abs(ky - h / 2) <= h / 2 + 15)
+        return FALSE;
+    s->x = kx < 6 ? 6 : kx > w - 8 ? w - 8 : kx;
+    s->y = ky < 10 ? 10 : ky > h - 20 ? h - 20 : ky;
+    if (s->x <= 21 || s->x > w - 24) {
+        bool32 left = s->x <= 21;
+
+        if (s->y <= 25) {
+            s->variant = left ? ARROW_UP_LEFT : ARROW_UP_RIGHT;
+            if (s->y < off + 10)
+                s->y = off + 10;
+        } else if (s->y > h - 36) {
+            s->variant = left ? ARROW_DOWN_LEFT : ARROW_DOWN_RIGHT;
+            if (s->y > h - 20 - off)
+                s->y = h - 20 - off;
+        } else {
+            s->variant = left ? ARROW_LEFT : ARROW_RIGHT;
+        }
+        s->x += left ? off : -off;
+    } else if (s->y <= 25) {
+        s->variant = ARROW_UP;
+        s->y += off;
+    } else {
+        s->variant = ARROW_DOWN;
+        s->y -= off;
+    }
+    return TRUE;
+}
+
+// ---- The scene -------------------------------------------------------------------------------
+
+struct View {
+    const PpuCapture *c;
+    const struct LevelInfo *level;
+    const struct GameplayHud *hud;
+    int cam_x, cam_y, x, y;     // corner of the original and of the wide view in the room
+    int left, top;              // of the original view in the wide one
+};
+
+// Tiles of the room around the view. Also compares the original's part with VRAM.
+static int BuildRoom(const struct View *v)
+{
+    const struct Background *bg = &v->level->unkC0[1];
+    const u16 *map = (const u16 *)bg->unk10;
+    int w = bg->unk14, h = bg->unk16, row, col, sx, sy, cx = bg->scrollX >> 3, cy = bg->scrollY >> 3;
+    u16 cnt = sScene.io[7];
+    const u16 *screen = (const u16 *)(v->c->vram + (cnt >> 8 & 31) * 0x800);
+
+    if (!w || !h || w > 1024 || h > 1024 || !InMemory(map, 2 * w * h) || cnt >> 14
+     || (bg->scrollX & 7) != (sScene.io[14] & 0x1FF) || (bg->scrollY & 7) != (sScene.io[15] & 0x1FF))
+        return TROUBLE_ROOM;
+    for (row = 0; row <= SCREEN_H / 8; row++) {
+        int y = cy + row;
+
+        if (y >= h)
+            break;
+        for (col = 0; col <= SCREEN_W / 8 && cx + col < w; col++)
+            if (screen[(row & 31) * ROW_CELLS + col] != map[y * w + cx + col])
+                return TROUBLE_ROOM;
+    }
+    sx = bg->scrollX - v->left;
+    sy = bg->scrollY - v->top;
+    sScene.room.fine_x = sx & 7;
+    sScene.room.fine_y = sy & 7;
+    sx >>= 3;
+    sy >>= 3;
+    for (row = 0; row < PPU_WIDE_ROWS; row++) {
+        int y = sy + row, a = sx < 0 ? -sx : 0, b = w - sx < PPU_WIDE_COLS ? w - sx : PPU_WIDE_COLS;
+
+        if (y < 0 || y >= h || a >= b)
+            a = b = 0;
+        else
+            memcpy(&sScene.room.cell[row][a], map + y * w + sx + a, 2 * (b - a));
+        sScene.room.first[row] = a;
+        sScene.room.end[row] = b;
+    }
+    return 0;
+}
+
+// The background moves as far as its enlarged picture allows while the wide view crosses the
+// room, just as the original one does for the original view.
+static u32 FarScroll(int now, int rate, int cam, int wide, int room, int edge, int screen, int wide_screen,
+                     int size, int in, int out)
+{
+    int span = room - edge, travel = span - screen, wide_travel = span - wide_screen;
+    // Where the original camera would be, in 1/256 pixels, if it were as far across as the wide one.
+    s32 as = wide_travel > 0 ? 8 * 256 + (s32)((s64)(wide - 8) * travel * 256 / wide_travel) : (8 + travel / 2) * 256;
+    s32 at = now * 256 + (s32)((s64)(as - cam * 256) * rate / 256);
+    int room_for = size * out / in - wide_screen, had = size - screen;
+    s32 to = had > 0 ? (s32)((s64)at * room_for / had) >> 8 : at * out / in >> 8;
+
+    if (had > 0 || to < 0)
+        return to < 0 ? 0 : to > room_for ? room_for : to;
+    return to;
+}
+
+// Enlarged rows of the background, and what they were made of.
+#define FAR_TILES 0x8000
+#define FAR_CELLS 4096
+static CACHE_LINE PpuWideFarCache sFarCache;
+static CACHE_LINE PpuWideTileCache sTileCache;
+static struct {
+    u32 tiles[FAR_TILES / 4], map[FAR_CELLS / 2], pal[256 / 2];
+    const u16 *at;
+    u32 shape, look, bytes; // size of the map, how it is drawn, size of its tiles
+    bool32 due;             // tiles[] is not up to date
+} sFarFrom;
+
+// Both start at a word. bytes: a multiple of 16.
+static bool32 SameWords(const void *a, const void *b, u32 bytes)
+{
+    const u32 *p = a, *q = b, *end = p + bytes / 4;
+
+    for (; p < end; p += 4, q += 4)
+        if ((p[0] ^ q[0]) | (p[1] ^ q[1]) | (p[2] ^ q[2]) | (p[3] ^ q[3]))
+            return FALSE;
+    return TRUE;
+}
+
+// Lets the renderer keep rows of the background as long as everything in it stays the same.
+static void KeepFar(int out, int in)
+{
+    PpuWideFar *f = &sScene.far;
+    u16 cnt = sScene.io[4];
+    int cells = f->w * f->h, i;
+    u32 shape = f->w << 16 | f->h, look = f->scale << 16 | (cnt & 0x8C), top = 0;
+    const u8 *tiles = sScene.vram + (cnt >> 2 & 3) * 0x4000;
+    bool32 same_map, same;
+
+    f->cache = NULL;
+    f->cache_w = (f->w * 8 * out / in) & ~1;
+    if (f->cache_w > PPU_WIDE_CACHE_W || cells > FAR_CELLS || cnt & 0x80 || (uintptr_t)f->map & 3)
+        return;
+    same_map = f->map == sFarFrom.at && shape == sFarFrom.shape
+        && (InRom(f->map, 2) || SameWords(f->map, sFarFrom.map, (cells * 2) & ~15));
+    for (i = cells & ~7; same_map && i < cells; i++)
+        same_map = f->map[i] == ((const u16 *)sFarFrom.map)[i];
+    if (!same_map) {
+        for (i = 0; i < cells; i++)
+            if ((f->map[i] & 0x3FFu) > top)
+                top = f->map[i] & 0x3FF;
+        memcpy(sFarFrom.map, f->map, cells * 2);
+        sFarFrom.at = f->map;
+        sFarFrom.shape = shape;
+        sFarFrom.bytes = (top + 1) * 32;
+    }
+    same = same_map && look == sFarFrom.look && SameWords(sScene.pal, sFarFrom.pal, sizeof sFarFrom.pal);
+    // The tiles are compared or copied, never both in one frame.
+    if (same && sFarFrom.due) {
+        memcpy(sFarFrom.tiles, tiles, sFarFrom.bytes);
+        sFarFrom.due = FALSE;
+        sFarCache.turn = 0;
+    } else if (same && SameWords(tiles, sFarFrom.tiles, sFarFrom.bytes)) {
+        sFarCache.turn = (sFarCache.turn + 1) % PPU_WIDE_CACHE_TURNS;
+    } else {
+        sFarFrom.look = look;
+        memcpy(sFarFrom.pal, sScene.pal, sizeof sFarFrom.pal);
+        sFarFrom.due = TRUE;
+        if (++sFarCache.version >= 0x10000) {
+            memset(sFarCache.key, 0, sizeof sFarCache.key);
+            sFarCache.version = 1;
+        }
+        // It may change again in the next frame, as in a fade: then keeping rows is wasted time.
+        sFarCache.turn = PPU_WIDE_CACHE_TURNS;
+    }
+    f->cache = &sFarCache;
+}
+
+static int BuildFar(const struct View *v)
+{
+    const struct Background *bg = &v->level->unkC0[2];
+    const u16 *map = (const u16 *)bg->unk10;
+    PpuWideFar *f = &sScene.far;
+    int w = bg->unk14, h = bg->unk16, row, col, cx, cy, in, out;
+    s16 x = bg->scrollX, y = bg->scrollY;
+    bool32 whole = !(bg->unk2E & 0x20); // all of it is in VRAM, and the hardware scrolls it
+    u16 cnt = sScene.io[4], mask = whole ? 0x1FF : 7;
+    const u16 *screen = (const u16 *)(v->c->vram + (cnt >> 8 & 31) * 0x800);
+
+    if (!w || !h || w > 1024 || h > 1024 || !InMemory(map, 2 * w * h) || cnt >> 14
+     || (x & mask) != (sScene.io[8] & 0x1FF) || (y & mask) != (sScene.io[9] & 0x1FF))
+        return TROUBLE_FAR;
+    cx = whole ? 0 : x >> 3;
+    cy = whole ? 0 : y >> 3;
+    if (cx < 0 || cy < 0)
+        return TROUBLE_FAR;
+    cx %= w;
+    cy %= h;
+    for (row = 0; row < SCREEN_H / 8; row++, screen += ROW_CELLS) {
+        const u16 *cell = map + cy * w;
+        int at = cx;
+
+        for (col = 0; col < SCREEN_W / 8; col++) {
+            if (screen[col] != cell[at])
+                return TROUBLE_FAR;
+            if (++at == w)
+                at = 0;
+        }
+        if (++cy == h)
+            cy = 0;
+    }
+    f->map = map;
+    f->w = w;
+    f->h = h;
+    f->add = 0;
+    f->flags = 0;
+    if (w * 8 * 3 >= PPU_WIDE_W * 2 && h * 8 * 3 >= PPU_WIDE_H * 2)
+        f->scale = PPU_FAR_3_2, in = 2, out = 3;
+    else
+        f->scale = PPU_FAR_5_3, in = 3, out = 5;
+    f->x = FarScroll(x, v->level->unkB8, v->cam_x, v->x, v->level->roomWidth, EDGE_LEFT + EDGE_RIGHT,
+                     SCREEN_W, PPU_WIDE_W, w * 8, in, out);
+    f->y = FarScroll(y, v->level->unkBA, v->cam_y, v->y, v->level->roomHeight, EDGE_TOP + EDGE_BOTTOM,
+                     SCREEN_H, PPU_WIDE_H, h * 8, in, out);
+    KeepFar(out, in);
+    return 0;
+}
+
+// The display: its top stays, the bottom goes down, the bottom right corner also to the right,
+// and messages in the middle stay in the middle.
+static void BuildFront(const struct View *v)
+{
+    u16 cnt = sScene.io[5];
+    const u16 *screen = (const u16 *)(v->c->vram + (cnt >> 8 & 31) * 0x800);
+    const u32 *blank = (const u32 *)(v->c->vram + (cnt >> 2 & 3) * 0x4000 + 0x184 * 32);
+    PpuWideTiles *t = &sScene.front;
+    int row, col, i;
+    bool32 skip = TRUE;
+
+    for (i = 0; i < 8; i++)
+        if (blank[i])
+            skip = FALSE;
+    memset(t->first, 0xFF, sizeof t->first);
+    memset(t->end, 0, sizeof t->end);
+    t->fine_x = t->fine_y = 0;
+    for (row = 0; row < SCREEN_H / 8; row++) {
+        int down = row < 2 ? 0 : row < 14 ? 5 : 10, right = row < 2 ? 0 : 10;
+
+        for (col = 0; col < SCREEN_W / 8; col++) {
+            u16 e = screen[row * ROW_CELLS + col];
+            int to = row < 14 ? col + right : col < 19 ? col : col + 20;
+
+            if (skip && (e & 0x3FF) == 0x184)
+                continue;
+            // Cells between two used ones must be blank.
+            if (t->end[row + down] == 0)
+                t->first[row + down] = to;
+            else
+                for (i = t->end[row + down]; i < to; i++)
+                    t->cell[row + down][i] = 0x184;
+            t->cell[row + down][to] = e;
+            t->end[row + down] = to + 1;
+        }
+    }
+    for (row = 0; row < PPU_WIDE_ROWS; row++)
+        if (!t->end[row])
+            t->first[row] = 0;
+}
+
+static bool32 WithinHud(const struct View *v, const struct Sprite *s, int *kind, int *slot)
+{
+    uintptr_t d = (uintptr_t)s - (uintptr_t)&v->hud->unk20[0][0];
+
+    if ((uintptr_t)s < (uintptr_t)v->hud || d >= sizeof v->hud->unk20)
+        return FALSE;
+    *kind = d / sizeof(struct Sprite) / 4;
+    *slot = d / sizeof(struct Sprite) % 4;
+    return TRUE;
+}
+
+static bool32 OfKirby(const struct Sprite *s, int *slot)
+{
+    uintptr_t d = (uintptr_t)s - (uintptr_t)gKirbys;
+
+    if ((uintptr_t)s < (uintptr_t)gKirbys || d >= 4 * sizeof(struct Kirby))
+        return FALSE;
+    *slot = d / sizeof(struct Kirby);
+    return TRUE;
+}
+
+// A Kirby outside the original view. The game does not display it, but keeps it up to date.
+static void NoteHiddenKirby(const struct Kirby *k)
+{
+    static struct Note n;
+    const struct Sprite *hat = &k->sprites[1];
+
+    if ((k->base.flags & 0x400) || !(k->base.sprite.unk8 & 0x80000) || k->base.sprite.unk4 == ~0u || k->hp <= 0)
+        return;
+    n.off_x = n.off_y = 0;
+    n.clipped = FALSE;
+    if ((k->ability != KIRBY_ABILITY_NORMAL || k->unkE0 || (k->base.unkC & 0x20000 && !(k->base.flags & 0x40)))
+     && hat->animId && k->animationIndex <= 0x7A && hat->unk4 != ~0u && sNotes.count < NOTES) {
+        n.at = hat;
+        n.sprite = *hat;
+        n.sprite.x = k->base.sprite.x;
+        n.sprite.y = k->base.sprite.y;
+        sNotes.note[sNotes.count++] = n;
+    }
+    if (sNotes.count < NOTES) {
+        n.at = &k->base.sprite;
+        n.sprite = k->base.sprite;
+        sNotes.note[sNotes.count++] = n;
+    }
+}
+
+#ifdef PPU_WIDE_TEST
+// For a sprite whose tiles are in VRAM: does ROM give the same ones?
+static void CompareTiles(const struct Note *n, const struct Placed *p)
+{
+    u32 used = sScene.arena_used, at = n->sprite.tilesVram - 0x06000000u;
+    const u8 *tiles;
+    u16 count = 0;
+
+    if (!p->seen || (n->sprite.unk8 & 0x80000))
+        return;
+    tiles = n->sprite.unk4 >> 28 == 1 ? ListedTiles(p->frame, &count)
+                                      : LoadedTiles(n->sprite.animId, n->sprite.variant, n->sprite.animCursor, &count);
+    if (!tiles)
+        sWide.stats.tiles_none++;
+    else if (at + count * 32 > PPU_VRAM_SIZE || memcmp(tiles, sScene.vram + at, count * 32))
+        sWide.stats.tiles_differ++, sWide.stats.wrong[7] = n->sprite.animId << 16 | n->sprite.variant;
+    else
+        sWide.stats.tiles_same++;
+    sScene.arena_used = used;
+}
+#endif
+
+static int BuildSprites(const struct View *v)
+{
+    static s16 next[NOTES];
+    s16 head[64], tail[64]; // 32 for new sprites, then 32 for kept ones
+    struct OamCheck check = { v->c->oam, 0, FALSE, FALSE };
+    int i, order, displayed = sNotes.count, trouble;
+
+    if (sNotes.overflow)
+        return TROUBLE_NOTES;
+    for (i = 0; i < gNumKirbys && i < 4; i++)
+        if (i != gLocalPlayerId && gKirbys[i].base.roomId == v->level->currentRoom)
+            NoteHiddenKirby(&gKirbys[i]);
+
+    memset(head, -1, sizeof head);
+    for (i = 0; i < sNotes.count; i++) {
+        order = ((sNotes.note[i].sprite.unk14 & 0x7C0) >> 6) + (i < sNotes.kept ? 32 : 0);
+        next[i] = -1;
+        if (head[order] < 0)
+            head[order] = i;
+        else
+            next[tail[order]] = i;
+        tail[order] = i;
+    }
+    sScene.sprites = 0;
+    sScene.arena_used = 0;
+    memset(sWide.stats.display_oam, 0, sizeof sWide.stats.display_oam);
+    trouble = 0;
+    for (order = 0; order < 64 && !trouble; order++) {
+        if (order == 32 && sNotes.keeping)
+            CheckGap(&check, gUnk_03003A00);
+        for (i = head[order]; i >= 0 && !trouble; i = next[i]) {
+            const struct Note *n = &sNotes.note[i];
+            struct Placed p;
+            const u8 *tiles = NULL;
+            u16 count = 0;
+            int kind, slot, dx = v->left, dy = v->top;
+
+            if (!Place(n, &p)) {
+                trouble = TROUBLE_FRAME;
+                break;
+            }
+            check.display = WithinHud(v, n->at, &kind, &slot);
+            if (check.display) {
+                int before = sScene.sprites;
+
+                dx = 0;
+                dy = n->sprite.y >= SCREEN_H / 2 ? PPU_WIDE_H - SCREEN_H : 0;
+                if (n->sprite.animId == 0x2DC) {
+                    const struct Kirby *k = &gKirbys[slot];
+                    struct Note moved = *n;
+                    int nth = slot + (slot < gLocalPlayerId);
+                    bool32 shown = Arrow((k->base.x >> 8) - v->x, (k->base.y >> 8) - v->y, nth, &moved.sprite);
+
+                    if (shown && moved.sprite.variant != n->sprite.variant)
+                        tiles = LoadedTiles(0x2DC, moved.sprite.variant, moved.sprite.animCursor, &count);
+                    // For the comparison with OAM only.
+                    trouble = AddSprite(n, &p, 0, 0, NULL, 0, &check);
+                    sScene.sprites = before;
+                    if (!trouble && shown && Place(&moved, &p))
+                        trouble = AddSprite(&moved, &p, 0, 0, tiles, count, NULL);
+                    if (gWideTestWorldOnly)
+                        sScene.sprites = before;
+                    continue;
+                }
+                if (gWideTestWorldOnly) {
+                    trouble = AddSprite(n, &p, dx, dy, NULL, 0, &check);
+                    sScene.sprites = before;
+                    continue;
+                }
+            } else if (!p.seen || i >= displayed) {
+                if (gWideTestWorldOnly)
+                    continue;
+                bool32 listed = n->sprite.unk4 >> 28 == 1;
+
+                sWide.stats.culled++;
+                if (OfKirby(n->at, &slot) && (n->sprite.unk8 & 0x80000))
+                    tiles = listed ? ListedTiles(p.frame, &count)
+                                   : LoadedTiles(n->sprite.animId, n->sprite.variant, n->sprite.animCursor, &count);
+                else if (listed && (n->sprite.unk8 & 0x4000000))
+                    tiles = ListedTiles(p.frame, &count);
+                sWide.stats.from_rom += tiles != NULL;
+            }
+            trouble = AddSprite(n, &p, dx, dy, tiles, count, i < displayed ? &check : NULL);
+#ifdef PPU_WIDE_TEST
+            CompareTiles(n, &p);
+#endif
+        }
+    }
+    sNotes.count = displayed;
+    sWide.stats.sprites += sScene.sprites;
+    if (trouble)
+        return trouble;
+    CheckGap(&check, 128);
+    return check.wrong ? TROUBLE_OAM : 0;
+}
+
+// Static in hud.c; the build makes them visible.
+void UpdateGameplayHud(void);
+void UpdateBorrowLifeHud(void);
+void UpdateGameOverHudIndicators(void);
+
+// The display's data, or NULL while there is no display. The game leaves the pointer to its task
+// behind when the task ends, and the place can then belong to another task.
+static const struct GameplayHud *Hud(void)
+{
+    const struct Task *t = gGameplayHudTask;
+    uintptr_t a = (uintptr_t)t;
+
+    if ((a & 3) || a < GBA_IWRAM_BASE || a > GBA_IWRAM_BASE + GBA_IWRAM_SIZE - sizeof *t)
+        return NULL;
+    if (t->main != UpdateGameplayHud && t->main != UpdateBorrowLifeHud && t->main != UpdateGameOverHudIndicators)
+        return NULL;
+    if ((t->flags & TASK_USE_EWRAM) || !t->structOffset || t->structOffset > GBA_IWRAM_SIZE - sizeof(struct GameplayHud))
+        return NULL;
+    return (const void *)(uintptr_t)(GBA_IWRAM_BASE + t->structOffset);
+}
+
+static bool32 GameplayScreen(const PpuCapture *c)
+{
+    const u16 *io = c->line[0].io;
+    int y;
+
+    if (!Hud() || gLocalPlayerId > 3 || gNumKirbys < 1 || gNumKirbys > 4)
+        return FALSE;
+    // Mode 0 with sprites and no window and no second room layer. The other layers go off for a
+    // moment when Kirby is hit.
+    if ((io[0] & 0xF7) != 0x40 || (io[0] & 0xF400) != 0x1000)
+        return FALSE;
+    if (!sWide.now && (io[0] & 0x0B00) != 0x0B00)
+        return FALSE;
+    if (io[38] || (io[5] & 0x80) || io[10] || io[11])
+        return FALSE;
+    if ((io[4] & 3) != 3 || (io[7] & 3) == 3)
+        return FALSE;
+    for (y = 1; y < PPU_H; y++)
+        if (c->line[y].io[0] != io[0] || memcmp(c->line[y].io + 4, io + 4, 0x18) || memcmp(c->line[y].io + 32, io + 32, 0x18))
+            return FALSE;
+    return TRUE;
+}
+
+// The classic picture shown last is one plain colour: the moment between two rooms, or between
+// a room and a menu.
+static bool32 NothingShown(void)
+{
+    size_t stride;
+    const uint16_t *p = PpuPortPicture(&stride);
+    int x, y;
+
+    for (y = 0; y < SCREEN_H; y++, p += stride)
+        for (x = 0; x < SCREEN_W; x += 4) // tiles and letters are wider than that
+            if (p[x] != p[0] || p[0] != PpuPortPicture(NULL)[0])
+                return FALSE;
+    return TRUE;
+}
+
+// Every colour the same: whatever is drawn, the picture is plain. The first colour of each
+// 16 is transparent, except on a background with 256 colours.
+static bool32 PlainPalette(const u16 *pal, const u16 *io)
+{
+    bool32 all = (io[4] | io[5] | io[6] | io[7]) & 0x80;
+    int i;
+
+    for (i = 1; i < 512; i++)
+        if (pal[i] != pal[0] && (i % 16 || (all && i < 256)))
+            return FALSE;
+    return TRUE;
+}
+
+static WideReason Build(const PpuCapture *c)
+{
+    struct View v;
+    int i, trouble;
+
+    if (!GameplayScreen(c))
+        return WIDE_SCREEN;
+    v.c = c;
+    v.level = &gCurLevelInfo[gLocalPlayerId];
+    v.hud = Hud();
+    if (v.level->roomWidth < PPU_WIDE_W + EDGE_LEFT + EDGE_RIGHT
+     || v.level->roomHeight < PPU_WIDE_H + EDGE_TOP + EDGE_BOTTOM)
+        return WIDE_ROOM;
+    v.cam_x = v.level->viewportPosition.x >> 8;
+    v.cam_y = v.level->viewportPosition.y >> 8;
+    v.x = v.cam_x - (PPU_WIDE_W - SCREEN_W) / 2;
+    v.y = v.cam_y - (PPU_WIDE_H - SCREEN_H) / 2;
+    if (v.x > v.level->roomWidth - EDGE_RIGHT - PPU_WIDE_W)
+        v.x = v.level->roomWidth - EDGE_RIGHT - PPU_WIDE_W;
+    if (v.y > v.level->roomHeight - EDGE_BOTTOM - PPU_WIDE_H)
+        v.y = v.level->roomHeight - EDGE_BOTTOM - PPU_WIDE_H;
+    if (v.x < EDGE_LEFT)
+        v.x = EDGE_LEFT;
+    if (v.y < EDGE_TOP)
+        v.y = EDGE_TOP;
+    // The original view is always inside, also where a room lets its camera go further.
+    v.x = v.x > v.cam_x ? v.cam_x : v.x < v.cam_x + SCREEN_W - PPU_WIDE_W ? v.cam_x + SCREEN_W - PPU_WIDE_W : v.x;
+    v.y = v.y > v.cam_y ? v.cam_y : v.y < v.cam_y + SCREEN_H - PPU_WIDE_H ? v.cam_y + SCREEN_H - PPU_WIDE_H : v.y;
+    v.left = v.cam_x - v.x;
+    v.top = v.cam_y - v.y;
+
+    sScene.vram = c->vram;
+    sScene.tiles = &sTileCache;
+    memcpy(sScene.io, c->line[0].io, sizeof sScene.io);
+    memcpy(sScene.pal, c->pal, sizeof sScene.pal);
+    for (i = 0; i < 128; i++)
+        sScene.affine[i / 4][i % 4] = c->oam[i * 4 + 3];
+    trouble = 0;
+    if (sScene.io[0] & 0x800)
+        trouble = BuildRoom(&v);
+    if (!trouble && sScene.io[0] & 0x100)
+        trouble = BuildFar(&v);
+    if (!trouble)
+        trouble = BuildSprites(&v);
+    if (trouble == TROUBLE_OAM && sNotes.finished) {
+        // Nothing noted since the last frame. After a rollback its number can be the same.
+        NotesBegin();
+        trouble = BuildSprites(&v);
+    }
+    if (trouble && PlainPalette(sScene.pal, sScene.io)) {
+        // Sprites of a menu that has just closed can still be in OAM. Nothing of it shows.
+        sScene.io[0] &= ~0x1F00;
+        sScene.sprites = 0;
+        trouble = 0;
+    }
+    if (trouble) {
+        sWide.stats.why[trouble]++;
+        return WIDE_TROUBLE;
+    }
+    if (sScene.io[0] & 0x200)
+        BuildFront(&v);
+    sWide.picture.left = v.left;
+    sWide.picture.top = v.top;
+    return WIDE_OK;
+}
+
+// ---- Every frame -----------------------------------------------------------------------------
+
+static void DrawHere(const PpuWideFrame *f, uint16_t *out, size_t stride)
+{
+    PpuWideWork *w = (void *)sWorkMemory;
+
+    ppu_wide_work_begin(w, f);
+    ppu_wide_lines(w, f, 0, PPU_WIDE_H, out, stride);
+}
+
+static int DrawFrame(PpuCapture *c, void *user UNUSED)
+{
+    WidePicture *p = &sWide.picture;
+    PpuWideFrame *f = (void *)sFrameMemory;
+
+    NotesEnd();
+    if (!sWide.on) {
+        p->reason = WIDE_OFF;
+    } else {
+        u16 room = gCurLevelInfo[gLocalPlayerId & 3].currentRoom;
+
+        // The picture becomes wide only while nothing can be seen. Another room or the end of a
+        // menu without such a moment means that a rollback has undone it: decide again.
+        if (!sWide.now && (room != sWide.room || sWide.kept_out == WIDE_SCREEN || NothingShown()))
+            sWide.free = TRUE;
+        sWide.room = room;
+        p->reason = sWide.now || sWide.free ? Build(c) : sWide.kept_out;
+        if (p->reason != WIDE_OK)
+            sWide.kept_out = p->reason;
+        sWide.now = p->reason == WIDE_OK;
+        sWide.free = FALSE;
+    }
+    if (p->reason != WIDE_OK) {
+        sWide.stats.classic++;
+        return 0;
+    }
+    sWide.stats.wide++;
+    ppu_wide_begin(f, &sScene);
+    (sWide.draw ? sWide.draw : DrawHere)(f, sPixels, PPU_WIDE_W);
+    return 1;
+}
+
+// After every simulated frame, drawn or not.
+static void FrameEnd(void)
+{
+    NotesEnd();
+    sNotes.finished = TRUE;
+    sNotes.frame = PortFrameNumber();
+}
+
+void PpuWideInit(void)
+{
+    PpuPortSetDraw(DrawFrame, NULL);
+    PpuPortSetEnd(FrameEnd);
+}
+
+void PpuWideSet(bool on)
+{
+    if (on && !sWide.on)
+        sWide.free = TRUE;
+    sWide.on = on;
+    sWide.now = sWide.now && on;
+}
+void PpuWideSetDraw(PpuWideDraw *draw) { sWide.draw = draw; }
+#ifdef PPU_WIDE_TEST
+int PpuWideTestNotes(void) { return sNotes.count; }
+const void *PpuWideTestNoteList(int *size, int *count, int *kept, u32 *frame)
+{
+    *size = sizeof sNotes.note[0];
+    *count = sNotes.count;
+    *kept = sNotes.kept;
+    *frame = sNotes.frame;
+    return sNotes.note;
+}
+#endif
+#ifdef PPU_WIDE_SIM
+void PpuWideTestSetNotes(const void *list, int count, int kept, u32 frame)
+{
+    memcpy(sNotes.note, list, count * sizeof sNotes.note[0]);
+    sNotes.count = count;
+    sNotes.kept = kept;
+    sNotes.keeping = kept != 0;
+    sNotes.finished = TRUE;
+    sNotes.frame = frame;
+}
+#endif
+const WideStats *PpuWideStats(void) { return &sWide.stats; }
+const PpuWideScene *PpuWideLastScene(void) { return &sScene; }
+
+void PpuWidePicture(WidePicture *out)
+{
+    size_t stride;
+
+    *out = sWide.picture;
+    if (sWide.now) {
+        out->pixels = sPixels;
+        out->width = out->stride = PPU_WIDE_W;
+        out->height = PPU_WIDE_H;
+        return;
+    }
+    if (out->reason == WIDE_OK)
+        out->reason = WIDE_OFF; // before the first drawn frame, or just switched off
+    out->pixels = PpuPortPicture(&stride);
+    out->width = SCREEN_W;
+    out->height = SCREEN_H;
+    out->stride = stride;
+    out->left = out->top = 0;
+}
+
+#ifdef __cplusplus
+}
+#endif
