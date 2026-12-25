@@ -1,0 +1,529 @@
+/* Tests of the library, and a stand-in console for tools/tests. See `make -C port/diag test`.
+ *
+ *   test_diag unit DIR                    checks that need no reader
+ *   test_diag session DIR FRAMES [BREAK]  a 2-player toy game through net/rollback.c; the state is
+ *                                         disturbed once at frame BREAK
+ *   test_diag overflow|threads|crash|hang|hangcrash|boundary|torn|rotate|long|flood|slow DIR
+ *   test_diag link DIR ADDRESS CODE|- SECONDS [install|decline|online]
+ *   test_diag bench DIR
+ */
+#include <dirent.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include "../diag_int.h"
+#include "../diag_net_trace.h"
+#include "toy.h"
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+
+static const char *dir;
+static struct toy game, snaps[32];
+static uint8_t save[300];
+static uint32_t break_at = 0xFFFFFFFF, state_calls, screen_calls;
+static const uint8_t build_hash[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+
+static uint32_t give_state(void *u, void *dst, uint32_t cap, uint32_t *frame)
+{
+    (void)u;
+    CHECK(cap >= sizeof game);
+    memcpy(dst, &game, sizeof game);
+    *frame = game.frame;
+    AADD(&state_calls, 1);
+    return sizeof game;
+}
+static int give_screen(void *u, int which, uint16_t *dst)
+{
+    (void)u;
+    int w = which ? 320 : 400;
+    for (int i = 0; i < w * 240; i++) dst[i] = (uint16_t)(i % w < w / 2 ? 0xF800 : i * 7);
+    AADD(&screen_calls, 1);
+    return 1;
+}
+static const struct diag_supplier supplier = { 0, 4096, give_state, give_screen };
+
+static void start(uint32_t limit, uint32_t link)
+{
+    struct diag_config c = { .dir = dir, .build_hash = build_hash, .git_commit = "test", .settings = "late_input=1",
+        .supplier = &supplier, .total_limit = limit, .dev_link = link,
+        .slow_frame_us = limit ? 1000000000 : 0 };  /* the limit tests run in bursts */
+    CHECK(diag_init(&c) == 0);
+}
+
+static struct diag_session toy_session(uint32_t online)
+{
+    static const uint8_t rom[20] = { 0xAA, 0xBB };
+    for (unsigned i = 0; i < sizeof save; i++) save[i] = (uint8_t)(i * 7);
+    struct diag_session s = { .rom_sha1 = rom, .save = save, .save_size = sizeof save, .seed = 42, .game_id = 77,
+        .player_mask = 3, .local_slot = 0, .online = online, .regions = toy_regions, .region_count = TOY_REGIONS };
+    toy_init(&game, s.seed, save, sizeof save);
+    return s;
+}
+
+/* ---- the toy game behind the real rollback session */
+
+static void cb_save(void *u, int slot) { (void)u; snaps[slot] = game; }
+static void cb_load(void *u, int slot) { (void)u; game = snaps[slot]; }
+static void cb_run(void *u, const uint16_t in[4], uint8_t cpu, int replayed)
+{
+    (void)u; (void)replayed;
+    if (game.frame == break_at) game.ex[2]++;       /* as uninitialised memory would */
+    toy_run(&game, in, cpu);
+}
+static uint64_t cb_sum(void *u, int slot)
+{
+    uint32_t r[TOY_REGIONS];
+    const struct toy *t = slot < 0 ? &game : &snaps[slot];
+    (void)u;
+    uint64_t h = toy_hash(t, r);
+    diag_hash(t->frame, h, r, TOY_REGIONS);
+    return h;
+}
+
+static uint16_t pad(uint32_t frame, uint32_t salt)
+{
+    uint32_t x = (frame / (7 + salt)) * 2654435761u + salt * 977;
+    return (uint16_t)((x >> 13) & 0x3FF);
+}
+
+static void pace(uint32_t f) { if (f % 512 == 511) port_sleep_ms(30); }     /* let the writer keep up */
+
+static void play(uint32_t frames, uint32_t report_at)
+{
+    static kn_rollback rb;
+    static kn_input_msg in[1024];
+    kn_rb_config c = { .local_slot = 0, .player_mask = 3, .pace = KN_PACE_OFF, .trace = diag_net_trace,
+        .cb = { cb_save, cb_load, cb_run, cb_sum, 0 } };
+    uint32_t tick = 0, sent = 0, held = 0;
+    CHECK(kn_rb_init(&rb, &c) == 0);
+    cb_sum(0, -1);      /* frame 0: proves that a replay starts from the same state */
+    memset(in, 0, sizeof in);
+    while (kn_rb_frame(&rb) < frames) {
+        uint32_t f = kn_rb_frame(&rb), late = 3 + (tick / 50 % 5) * 3;     /* 3 to 15 ticks: some stall */
+        uint32_t peer = tick - held;        /* the other side holds as often, a little later */
+        diag_frame_begin(f);
+        if (peer >= late && sent < frames && sent <= peer - late) {
+            kn_input_msg m = { .first_frame = sent > 8 ? sent - 8 : 0 };
+            uint32_t end = peer - late + 1 < frames ? peer - late + 1 : frames;
+            for (uint32_t k = m.first_frame; k < end && m.count < 64; k++) m.keys[m.count++] = pad(k, 3);
+            m.ack[0] = f;
+            CHECK(kn_rb_remote_input(&rb, 1, &m) == 0);
+            sent = m.first_frame + m.count;
+            diag_count(DIAG_C_PKT_IN, 1);
+        }
+        uint16_t keys = pad(f, 1);
+        diag_timer_start(DIAG_T_SIM);
+        int hold = tick % 200 > 182;        /* as pacing does */
+        if (tick % 200 >= 4 && tick % 200 < 21 && tick > 200) held++;
+        kn_rb_begin(&rb, hold ? 0 : &keys);
+        kn_rb_run(&rb);
+        diag_timer_stop(DIAG_T_SIM);
+        diag_count(DIAG_C_RTT_MS, (int32_t)late * 33);
+        if (f % 300 == 10) diag_event(DIAG_E_ROOM, 0, (int32_t)f / 300 + 1, 0);
+        if (f == report_at) diag_report("test report");
+        diag_frame_end();
+        pace(tick++);
+    }
+}
+
+/* ---- checks */
+
+static int count_files(const char *ext, uint64_t *bytes)
+{
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    int n = 0;
+    CHECK(d);
+    while ((de = readdir(d))) {
+        size_t l = strlen(de->d_name), e = strlen(ext);
+        if (l < e || strcmp(de->d_name + l - e, ext)) continue;
+        char p[512];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
+        if (bytes && !stat(p, &st)) *bytes += (uint64_t)st.st_size;
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static void hexed(const char *want, const uint8_t *p, int n)
+{
+    char t[65];
+    for (int i = 0; i < n; i++) snprintf(t + 2 * i, 3, "%02x", p[i]);
+    CHECK(!strcmp(t, want));
+}
+
+static void unit(void)
+{
+    uint8_t d[32], big[200];
+    struct sha256 s;
+    struct hmac h;
+    /* published vectors: FIPS 180-4, RFC 4231 case 2 and 6, RFC 7914 */
+    sha256_init(&s); sha256_add(&s, "abc", 3); sha256_end(&s, d);
+    hexed("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", d, 32);
+    sha256_init(&s); sha256_end(&s, d);
+    hexed("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", d, 32);
+    hmac_init(&h, "Jefe", 4); hmac_add(&h, "what do ya want for nothing?", 28); hmac_end(&h, d);
+    hexed("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", d, 32);
+    memset(big, 0xaa, 131);
+    hmac_init(&h, big, 131); hmac_add(&h, "Test Using Larger Than Block-Size Key - Hash Key First", 54); hmac_end(&h, d);
+    hexed("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", d, 32);
+    pbkdf2_sha256("passwd", "salt", 4, 1, d);
+    hexed("55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc", d, 32);
+    CHECK(diag_crc32(0, "123456789", 9) == 0xCBF43926);
+    CHECK(diag_crc32(diag_crc32(0, "1234", 4), "56789", 5) == 0xCBF43926);
+
+    /* every call is harmless before init */
+    uint16_t k[4] = { 0 };
+    diag_frame_begin(1); diag_timer_start(DIAG_T_SIM); diag_timer_stop(DIAG_T_SIM); diag_frame_end();
+    diag_count(DIAG_C_STALL, 1); diag_input(0, k, 0); diag_remote_input(0, 1, 0, 0); diag_hash(0, 0, 0, 0);
+    diag_event(DIAG_E_NOTE, 0, 0, "x"); diag_report("x"); diag_shutdown(); diag_session_end("x");
+    CHECK(diag_link_pair("127.0.0.1", "ABCDEFGHJKMN") == -1);
+    CHECK(diag_report_status() == DIAG_REPORT_NONE);
+
+    /* a report reaches SAVED, and the files are where they should be */
+    start(0, 0);
+    CHECK(!diag_last_run_failed());
+    struct diag_session ses = toy_session(0);
+    diag_session_start(&ses);
+    for (uint32_t f = 0; f < 200; f++) {
+        diag_frame_begin(f);
+        if (f == 5) diag_report("look here");
+        diag_frame_end();
+        port_sleep_ms(2);
+        if (f > 5 && diag_report_status() == DIAG_REPORT_SAVED) break;
+    }
+    CHECK(diag_report_status() == DIAG_REPORT_SAVED);
+    CHECK(state_calls == 1 && screen_calls == 2);
+    CHECK(count_files(".run", 0) == 1 && count_files(".rep", 0) == 1);
+    diag_session_end("over");
+    diag_shutdown();
+    CHECK(count_files(".run", 0) == 0 && count_files(".rep", 0) == 1 && count_files(".kdg", 0) >= 1);
+
+    /* a file left open means that the last run died */
+    char p[512];
+    snprintf(p, sizeof p, "%s/00001-game-00000000.kdg", dir);
+    fclose(fopen(p, "w"));
+    snprintf(p, sizeof p, "%s/00001-game-00000000.run", dir);
+    fclose(fopen(p, "w"));
+    start(0, 0);
+    CHECK(diag_last_run_failed());
+    diag_shutdown();
+    CHECK(count_files(".rep", 0) == 2);
+
+    /* off to on again keeps working, also from a thread that already had a slot */
+    start(0, 0);
+    diag_event(DIAG_E_NOTE, 1, 2, "again");
+    diag_shutdown();
+}
+
+static void *noisy(void *arg)
+{
+    int id = (int)(intptr_t)arg;
+    for (int i = 0; i < 4000; i++) {
+        diag_event(DIAG_E_CPU_SWITCH, id, i, id & 1 ? "odd" : "even");
+        diag_timer_start(DIAG_T_MIX);
+        diag_count(DIAG_C_AUDIO_FILL, 100 + i);
+        diag_count(DIAG_C_PKT_IN, 1);
+        diag_timer_stop(DIAG_T_MIX);
+        if (i % 10 == 0) port_sleep_ms(1);
+    }
+    diag_thread_done();
+    return 0;
+}
+
+static void threads(void)
+{
+    pthread_t t[6];
+    start(0, 0);
+    struct diag_session ses = toy_session(0);
+    diag_session_start(&ses);
+    for (int round = 0; round < 2; round++) {
+        for (int i = 0; i < 6; i++) CHECK(!pthread_create(&t[i], 0, noisy, (void *)(intptr_t)(round * 6 + i)));
+        for (uint32_t f = 0; f < 600; f++) {
+            uint16_t k[4] = { (uint16_t)f, 0, 0, 0 };
+            diag_frame_begin(round * 600 + f);
+            diag_input(round * 600 + f, k, 0);
+            if (f == 100) diag_report("busy");
+            diag_frame_end();
+            if (f % 10 == 0) port_sleep_ms(1);
+        }
+        for (int i = 0; i < 6; i++) pthread_join(t[i], 0);
+    }
+    diag_shutdown();
+    CHECK(G.misuse == 0);
+}
+
+static void overflow(void)
+{
+    start(0, 0);
+    struct diag_session ses = toy_session(0);
+    diag_session_start(&ses);
+    port_sleep_ms(200);
+    uint64_t t0 = port_time();
+    for (uint32_t f = 0; f < 60000; f++) {      /* far more than the ring holds, much faster than the writer */
+        uint16_t k[4] = { (uint16_t)(f & 1), 0, 0, 0 };
+        diag_event(DIAG_E_CPU_SWITCH, 0, (int32_t)f, 0);
+        diag_input(f, k, 0);
+    }
+    CHECK(port_time() - t0 < (uint64_t)port_tick_hz * 5);       /* never waited */
+    port_sleep_ms(200);
+    diag_event(DIAG_E_ROOM, 0, 99, "after");
+    diag_shutdown();
+}
+
+static uint32_t clock_frames(uint32_t f, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++, f++) {
+        uint16_t k[4] = { 0 };
+        diag_frame_begin(f);
+        diag_input(f, k, 0);
+        diag_frame_end();
+        port_sleep_ms(5);
+    }
+    return f;
+}
+
+__attribute__((noinline)) static void fault(volatile int *p) { *p = 1; }
+
+static uint32_t current, enough;
+static void *chatty(void *arg)
+{
+    (void)arg;
+    while (!ALOAD(&enough)) { diag_event(DIAG_E_CPU_SWITCH, (int32_t)ALOAD(&current), 0, 0); port_sleep_ms(1); }
+    return 0;
+}
+
+/* What another thread records after a session began belongs in that session's file. */
+static void boundary(void)
+{
+    pthread_t t;
+    start(0, 0);
+    CHECK(!pthread_create(&t, 0, chatty, 0));
+    for (uint32_t i = 1; i <= 40; i++) {
+        struct diag_session ses = toy_session(0);
+        ses.seed = i;
+        diag_session_start(&ses);
+        ASTORE(&current, i);
+        port_sleep_ms(20 + i % 7);
+    }
+    ASTORE(&enough, 1);
+    pthread_join(t, 0);
+    diag_shutdown();
+}
+
+static uint32_t saving;
+static uint32_t slow_state(void *user, void *dst, uint32_t cap, uint32_t *frame)
+{
+    (void)user; (void)dst; (void)cap; (void)frame;
+    ASTORE(&saving, 1);
+    port_sleep_ms(300);
+    return 0;
+}
+
+/* The game crashes while the hang before it is still being saved. */
+static void hang_crash(void)
+{
+    struct diag_supplier sup = { .state_capacity = 1000, .state = slow_state };
+    struct diag_config c = { .dir = dir, .supplier = &sup, .slow_frame_us = 1000000000 };
+    setenv("DIAG_TEST_CRASH", "1", 1);
+    CHECK(diag_init(&c) == 0);
+    diag_frame_begin(5);
+    while (!ALOAD(&saving)) port_sleep_ms(1);
+    fault((volatile int *)0x10);
+}
+
+static void rotate(void)
+{
+    for (int run = 0; run < 8; run++) {
+        start(2 << 20, 0);
+        struct diag_session ses = toy_session(0);
+        diag_session_start(&ses);
+        for (uint32_t f = 0; f < 30000; f++) {
+            uint32_t r[32];
+            uint16_t k[4] = { (uint16_t)(f * 7919 & 0x3FF), (uint16_t)(f * 104729 & 0x3FF), 0, 0 };
+            for (int i = 0; i < 32; i++) r[i] = f * 2654435761u + (uint32_t)i;
+            diag_frame_begin(f);
+            diag_input(f, k, 0);
+            if (f % 8 == 0) diag_hash(f, f, r, 32);
+            if (run == 2 && f == 900) diag_report("keep me");
+            diag_frame_end();
+            if (f % 256 == 0) port_sleep_ms(26);
+        }
+        diag_shutdown();
+        uint64_t bytes = 0;
+        count_files(".kdg", &bytes);
+        CHECK(bytes <= 2 << 20);
+    }
+    CHECK(count_files(".rep", 0) == 1);     /* the reported session outlived newer ones */
+    CHECK(count_files(".kdg", 0) >= 2);
+}
+
+static void bench(void)
+{
+    enum { N = 30000, ROLL = 12 };
+    uint64_t t = 0, clock = 0;
+    uint32_t regions[16] = { 0 };
+    start(0, 0);
+    struct diag_session ses = toy_session(1);
+    diag_session_start(&ses);
+    for (uint32_t f = 0; f < N; f++) {
+        uint16_t k[4] = { (uint16_t)f, 1, 2, 3 };
+        uint64_t a = port_time();
+        /* a heavy online frame: 3 peers, a 12-frame rollback with snapshots, 16 regions once a second */
+        diag_frame_begin(f);
+        for (uint8_t s = 1; s < 4; s++) diag_remote_input(f, s, f, (uint16_t)f);
+        diag_step(DIAG_S_ROLLBACK, f, f - ROLL, ROLL);
+        diag_timer_start(DIAG_T_RESTORE); diag_timer_stop(DIAG_T_RESTORE);
+        diag_timer_start(DIAG_T_REPLAY);
+        for (int i = 0; i < ROLL; i++) {
+            diag_timer_start(DIAG_T_SNAPSHOT); diag_timer_stop(DIAG_T_SNAPSHOT);
+        }
+        diag_timer_stop(DIAG_T_REPLAY);
+        diag_input(f, k, 0);
+        diag_timer_start(DIAG_T_SIM); diag_timer_stop(DIAG_T_SIM);
+        diag_timer_start(DIAG_T_DRAW); diag_timer_stop(DIAG_T_DRAW);
+        diag_timer_start(DIAG_T_MIX); diag_timer_stop(DIAG_T_MIX);
+        diag_timer_start(DIAG_T_NET); diag_timer_stop(DIAG_T_NET);
+        diag_timer_start(DIAG_T_PRESENT); diag_timer_stop(DIAG_T_PRESENT);
+        diag_timer_start(DIAG_T_IDLE); diag_timer_stop(DIAG_T_IDLE);
+        for (int c = 0; c < DIAG_C_COUNT; c++) diag_count((enum diag_counter)c, c + 1);
+        if (f % 60 == 0) diag_hash(f, f, regions, 16);
+        if (f % 30 == 0) diag_event(DIAG_E_ROOM, 0, 1, 0);
+        diag_frame_end();
+        t += port_time() - a;
+        if (f % 256 == 0) port_sleep_ms(26);
+    }
+    diag_shutdown();
+    uint64_t a = port_time();
+    for (int i = 0; i < 1000000; i++) clock += port_time();
+    a = port_time() - a;
+    CHECK(clock);
+    printf("%.0f ns per frame, of which about %.0f ns are the 40 clock reads (Mac)\n",
+        (double)t * 1e9 / port_tick_hz / N, (double)a * 1e9 / port_tick_hz / 1e6 * 40);
+}
+
+int main(int argc, char **argv)
+{
+    const char *cmd = argc > 2 ? argv[1] : "";
+    struct diag_session ses;
+    dir = argc > 2 ? argv[2] : "";
+    #define IS(x) (!strcmp(cmd, x))
+    if (IS("unit")) unit();
+    else if (IS("threads")) threads();
+    else if (IS("overflow")) overflow();
+    else if (IS("hangcrash")) hang_crash();
+    else if (IS("boundary")) boundary();
+    else if (IS("rotate")) rotate();
+    else if (IS("bench")) bench();
+    else if (IS("session")) {
+        uint32_t n = argc > 3 ? (uint32_t)atoi(argv[3]) : 1000;
+        if (argc > 4) break_at = (uint32_t)atoi(argv[4]);
+        start(0, 0);
+        diag_event(DIAG_E_APP_STATE, 1, 0, "menu");
+        ses = toy_session(1);
+        diag_session_start(&ses);
+        play(n, n * 9 / 10);
+        for (int i = 0; i < 300 && diag_report_status() != DIAG_REPORT_SAVED; i++) {
+            diag_frame_begin(n); diag_frame_end(); port_sleep_ms(10);
+        }
+        diag_session_end("left the game");
+        diag_shutdown();
+    } else if (IS("crash") || IS("hang") || IS("torn")) {
+        if (IS("crash")) setenv("DIAG_TEST_CRASH", "1", 1);
+        start(0, 0);
+        ses = toy_session(0);
+        diag_session_start(&ses);
+        static uint8_t second[20000];
+        memset(second, 0x77, sizeof second);
+        if (IS("hang")) diag_second_stack(second, sizeof second);
+        uint32_t f = clock_frames(0, 60);
+        diag_frame_begin(f);
+        diag_timer_start(DIAG_T_DRAW);
+        diag_event(DIAG_E_NOTE, 1, 2, "just before");
+        if (IS("crash")) fault((volatile int *)0x10);
+        if (IS("torn")) { port_sleep_ms(1200); _exit(0); }
+        port_sleep_ms(3800);
+        diag_timer_stop(DIAG_T_DRAW);
+        diag_frame_end();
+        clock_frames(f + 1, 60);
+        diag_shutdown();
+    } else if (IS("long")) {        /* over the detail limit, then a report: the last minute comes from memory */
+        start(1 << 20, 0);
+        ses = toy_session(0);
+        diag_session_start(&ses);
+        uint32_t f = 0;
+        for (; f < 60000; f++) {
+            diag_frame_begin(f); diag_count(DIAG_C_OBJECTS, (int32_t)f); diag_frame_end();
+            if (f % 256 == 0) port_sleep_ms(26);
+        }
+        diag_report("late");
+        clock_frames(f, 60);
+        diag_shutdown();
+    } else if (IS("flood")) {
+        start(0, 0);
+        ses = toy_session(0);
+        diag_session_start(&ses);
+        for (uint32_t f = 0; f < 200; f++) {
+            uint16_t k[4] = { (uint16_t)f, 0, 0, 0 };
+            diag_frame_begin(f);
+            for (int i = 0; i < 100; i++) diag_event(DIAG_E_STUB, i, 0, "PlaySoundEffect");
+            diag_input(f, k, 0);
+            diag_frame_end();
+            port_sleep_ms(4);
+        }
+        diag_shutdown();
+    } else if (IS("slow")) {        /* 30 frames of 20 ms in which drawing takes 18 */
+        start(0, 0);
+        ses = toy_session(0);
+        diag_session_start(&ses);
+        uint32_t f = clock_frames(0, 420);
+        for (int i = 0; i < 30; i++, f++) {
+            diag_frame_begin(f);
+            diag_timer_start(DIAG_T_DRAW); port_sleep_ms(18); diag_timer_stop(DIAG_T_DRAW);
+            diag_count(DIAG_C_AUDIO_UNDERRUN, i == 20);
+            diag_frame_end();
+        }
+        clock_frames(f, 100);
+        diag_shutdown();
+    } else if (IS("link")) {
+        CHECK(argc >= 6);
+        const char *mode = argc > 6 ? argv[6] : "";
+        start(0, 1);
+        diag_link_start();
+        if (strcmp(argv[4], "-")) CHECK(diag_link_pair(!strcmp(argv[3], "-") ? 0 : argv[3], argv[4]) == 0);
+        ses = toy_session(!strcmp(mode, "online"));
+        diag_session_start(&ses);
+        uint32_t f = 0, end = (uint32_t)atoi(argv[5]) * 1000 / 5, said = 99, build_said = 0;
+        for (; f < end; f++) {
+            struct diag_build b;
+            uint16_t k[4] = { pad(f, 1), 0, 0, 0 };
+            diag_frame_begin(f);
+            diag_input(f, k, 0);
+            if (f == 100) diag_event(DIAG_E_ROOM, 0, 7, "live check");
+            if (f == 200 && !strcmp(argv[4], "-") && strncmp(mode, "no-", 3)) diag_report("over the air");
+            diag_frame_end();
+            if ((uint32_t)diag_link_status() != said) { said = (uint32_t)diag_link_status(); printf("link %u\n", said); fflush(stdout); }
+            diag_build_info(&b);
+            if ((uint32_t)b.status != build_said) {
+                build_said = (uint32_t)b.status;
+                printf("build %u %s\n", build_said, b.name);
+                fflush(stdout);
+                if (b.status == DIAG_BUILD_ASK) diag_build_answer(strcmp(mode, "decline") != 0);
+            }
+            port_sleep_ms(5);
+        }
+        diag_session_end("done");
+        port_sleep_ms(1500);
+        diag_link_stop();
+        diag_shutdown();
+    } else {
+        fprintf(stderr, "see the top of test_diag.c\n");
+        return 2;
+    }
+    return 0;
+}

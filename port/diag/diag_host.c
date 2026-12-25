@@ -1,0 +1,127 @@
+/* The machine side for tests on a computer. Not used on the console. */
+#ifndef __3DS__
+#define _DARWIN_C_SOURCE 1
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/ucontext.h>
+#include "diag_int.h"
+
+uint64_t port_time(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 10000000u + (uint64_t)t.tv_nsec / 100;
+}
+
+void port_sleep_ms(uint32_t ms)
+{
+    struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 };
+    nanosleep(&t, 0);
+}
+
+static pthread_t threads[2];
+static void (*entry[2])(void);
+static __thread int is_writer;
+static void *run(void *p) { is_writer = p == &entry[0]; (*(void (**)(void))p)(); return 0; }
+
+int port_start_thread(int which, void (*fn)(void), int core)
+{
+    (void)core;
+    entry[which] = fn;
+    return pthread_create(&threads[which], 0, run, &entry[which]);
+}
+void port_join_thread(int which) { pthread_join(threads[which], 0); }
+
+/* Reads across stack frames on purpose, which the address sanitizer would report. */
+__attribute__((no_sanitize("address", "thread"), noinline))
+static void copy_raw(uint8_t *dst, uintptr_t from, uint32_t n)
+{ for (uint32_t i = 0; i < n; i++) dst[i] = ((const volatile uint8_t *)from)[i]; }
+
+static __thread struct thread_slot *here;
+void port_thread_enter(struct thread_slot *s) { here = s; }
+
+uint32_t port_copy_stack(struct thread_slot *s, void *dst, uint32_t cap, uint64_t *addr)
+{
+    uintptr_t sp = RLOAD(&s->stack_hint);
+    if (!sp) return 0;
+    uintptr_t from = (sp - cap * 3 / 4) & ~(uintptr_t)7;
+    *addr = from;
+    copy_raw(dst, from, cap);
+    return cap;
+}
+
+void port_copy_raw(void *dst, uintptr_t from, uint32_t len) { copy_raw(dst, from, len); }
+
+static void on_signal(int sig, siginfo_t *si, void *uc_)
+{
+    ucontext_t *uc = uc_;
+    while (!acas(&G.crash_claim, 0, 1)) {       /* a hang or another crash is being saved */
+        if (is_writer) { ASTORE(&G.on, 0); writer_emergency(); _exit(99); }
+        port_sleep_ms(10);
+    }
+    struct crash_info *c = &G.crash;
+    memset(c, 0, offsetof(struct crash_info, stack));
+    c->kind = 1;
+    c->thread = here ? (uint32_t)(here - G.slot) : 255;
+    c->type = (uint32_t)sig;
+    c->far = (uint32_t)(uintptr_t)si->si_addr;
+    c->frame = RLOAD(&G.frame);
+    c->active = here ? RLOAD(&here->active) : 0;
+#if defined(__APPLE__) && defined(__arm64__)
+    for (int i = 0; i < 29; i++) c->regs[i] = uc->uc_mcontext->__ss.__x[i];
+    c->regs[29] = uc->uc_mcontext->__ss.__fp;
+    c->regs[30] = uc->uc_mcontext->__ss.__lr;
+    c->regs[31] = uc->uc_mcontext->__ss.__sp;
+    c->regs[32] = uc->uc_mcontext->__ss.__pc;
+    c->reg_count = 33;
+    c->stack_addr = c->regs[31];
+    c->stack_len = 1024;
+    copy_raw(c->stack, (uintptr_t)c->regs[31], 1024);
+#else
+    (void)uc;
+#endif
+    if (is_writer) writer_emergency();
+    else {
+        ASTORE(&G.crash_state, 1);
+        for (int i = 0; i < 800 && ALOAD(&G.crash_state) != 2; i++) port_sleep_ms(10);
+    }
+    _exit(99);
+}
+
+int port_init(void)
+{
+    static uint8_t alt[65536];
+    static const int sig[] = { SIGSEGV, SIGBUS, SIGILL, SIGTRAP };
+    stack_t st = { .ss_sp = alt, .ss_size = sizeof alt };
+    struct sigaction sa;
+    if (!getenv("DIAG_TEST_CRASH")) return 0;
+    memset(&sa, 0, sizeof sa);
+    sigaltstack(&st, 0);
+    sa.sa_sigaction = on_signal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    for (int i = 0; i < 4; i++) sigaction(sig[i], &sa, 0);
+    return 0;
+}
+void port_exit(void) {}
+
+int port_random(void *dst, size_t len) { arc4random_buf(dst, len); return 0; }
+void port_describe(char *out, size_t cap) { snprintf(out, cap, "console=host\npointer_bits=%d\n", (int)sizeof(void *) * 8); }
+void port_sample(int32_t *wifi, int32_t *battery, uint32_t *free_kb) { *wifi = -1; *battery = -1; *free_kb = 0; }
+int port_default_screen(int which, uint16_t *dst) { (void)which; (void)dst; return 0; }
+int port_net_allowed(uint32_t ip) { return ip >> 24 == 127; }
+uint32_t port_own_ip(void) { return 0x7F000001; }
+const char *port_default_dir(void) { return "diag"; }
+
+int port_install_build(const char *path, int is_cia, char *err, size_t cap)
+{
+    char to[256];
+    if (is_cia) { snprintf(err, cap, "no AM service here"); return -1; }
+    writer_make_name(to, sizeof to, "installed.3dsx");
+    return rename(path, to);
+}
+#endif

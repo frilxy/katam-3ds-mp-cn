@@ -15,6 +15,8 @@ enum diag_event { DIAG_E_APP_STATE, DIAG_E_LOBBY, DIAG_E_ROOM, DIAG_E_DEATH, DIA
     DIAG_E_SAVE, DIAG_E_STUB, DIAG_E_BAD_DMA, DIAG_E_ASSERT, DIAG_E_HOME, DIAG_E_SLEEP,
     DIAG_E_WIFI, DIAG_E_DESYNC, DIAG_E_CPU_SWITCH, DIAG_E_REPORT, DIAG_E_NOTE, DIAG_E_COUNT };
 
+#ifndef DIAG_DISABLED   /* -DDIAG_DISABLED turns every call into an empty inline (diag_off.h) */
+
 /* Game thread, once per displayed frame. */
 void diag_frame_begin(uint32_t frame);
 void diag_frame_end(void);
@@ -32,6 +34,115 @@ void diag_hash(uint32_t frame, uint64_t total, const uint32_t *regions, int regi
 void diag_event(enum diag_event e, int32_t a, int32_t b, const char *text);
 /* Ask for a problem bundle; returns at once. */
 void diag_report(const char *reason);
+
+#endif /* !DIAG_DISABLED */
+
+/* ------------------------------------------------------------------------------------------
+ * Additions. What the arguments mean, precisely:
+ *
+ *  - Every function may be called before diag_init or after diag_shutdown; it does nothing.
+ *  - Counters. Added up within a frame: REPLAYED, STALL, AUDIO_UNDERRUN, PKT_*. Largest of the
+ *    frame: ROLLBACK_DEPTH. Smallest: AUDIO_FILL. Last value: PACING_US, RTT_MS, OBJECTS.
+ *  - Timers and counters used on another thread (mixer, network) join the next displayed frame.
+ *  - DIAG_T_FRAME is measured by diag_frame_begin/end themselves; no need to start it. Time spent
+ *    waiting for the display belongs in DIAG_T_IDLE, or every frame looks full.
+ *  - diag_hash: the state BEFORE frame `frame` runs, as in net/rollback.h, confirmed frames only.
+ *    Send one for frame 0 too: it proves that a replay started from the same state.
+ *  - Event arguments:  ROOM slot, room.  DEATH slot, 0.  BOSS boss, phase.  CPU_SWITCH slot, first
+ *    CPU frame.  DESYNC frame, slots compared.  STUB/BAD_DMA/ASSERT value or address, line.
+ *    WIFI 1 = back 0 = lost, detail.  HOME/SLEEP 1 = entered 0 = back.
+ *  - diag_report copies `reason` (63 bytes), so it need not be a literal. No names or addresses.
+ */
+
+/* What the rollback session did, in order. net/ users: see diag_net_trace.h. */
+enum diag_step { DIAG_S_STALL, DIAG_S_HOLD, DIAG_S_ROLLBACK, DIAG_S_CPU, DIAG_S_COUNT };
+
+/* All of these are optional; NULL members are skipped. Called on the game thread inside
+ * diag_frame_end, one per frame, only after a report was asked for. After a crash or hang they are
+ * called once from the writer thread, when everything else is already on the card. */
+struct diag_supplier {
+    void *user;
+    uint32_t state_capacity;    /* bytes to set aside for state() */
+    /* Copy the simulation state (the newest snapshot is ideal). Returns bytes, 0 = none. */
+    uint32_t (*state)(void *user, void *dst, uint32_t capacity, uint32_t *frame);
+    /* which: 0 top 400x240, 1 bottom 320x240. RGB565, rows from the top. Returns 1 if filled.
+     * NULL on the 3DS = read the gfx framebuffers. */
+    int (*screen)(void *user, int which, uint16_t *dst);
+};
+
+struct diag_config {            /* everything is copied; zero or NULL = default */
+    const char *dir;            /* folder for the files, created if missing */
+    const uint8_t *build_hash;  /* 16 bytes */
+    const char *git_commit;
+    const char *settings;       /* "key=value" lines; no personal data */
+    const char *app_path;       /* 3dsx only: argv[0], replaced by a new build */
+    const struct diag_supplier *supplier;
+    uint32_t total_limit;       /* bytes on the card, default 64 MB */
+    uint32_t slow_frame_us;     /* work above this is a slow frame, default 16700 */
+    uint32_t dev_link;          /* 0 = link code never runs. Set it only in development builds */
+    int32_t core;               /* 3DS core of the writer: 1..3, or 0 = try 2, then 1, then 0 */
+    /* Sees every diag_event while diagnostics run, on the caller's thread: for a log on the screen. Must be quick. */
+    void (*on_event)(enum diag_event e, int32_t a, int32_t b, const char *text);
+};
+
+struct diag_session {
+    const uint8_t *rom_sha1;    /* 20 bytes */
+    const uint8_t *save;        /* the save the game starts from */
+    uint32_t save_size;
+    uint32_t seed, game_id;
+    uint32_t player_mask, local_slot;
+    uint32_t online;            /* 1: started with KatamStartSession; bundles wait until it ends */
+    const char *const *regions; /* names for the diag_hash regions */
+    uint32_t region_count;
+    const char *settings;       /* more "key=value" lines */
+};
+
+enum { DIAG_REPORT_NONE, DIAG_REPORT_SAVING, DIAG_REPORT_SAVED, DIAG_REPORT_FAILED };
+enum { DIAG_LINK_OFF, DIAG_LINK_UNPAIRED, DIAG_LINK_SEARCHING, DIAG_LINK_PAIRING, DIAG_LINK_CONNECTED,
+    DIAG_LINK_REFUSED, DIAG_LINK_BAD_ADDRESS };
+enum { DIAG_BUILD_NONE, DIAG_BUILD_RECEIVING, DIAG_BUILD_ASK, DIAG_BUILD_INSTALLING,
+    DIAG_BUILD_DONE, DIAG_BUILD_FAILED };
+
+struct diag_build {             /* a build that arrived over the link */
+    int32_t status;             /* DIAG_BUILD_*. ASK: show it and call diag_build_answer */
+    uint32_t is_cia, size, received;
+    char name[48], id[36];      /* file name and build hash as text */
+};
+
+#ifndef DIAG_DISABLED
+/* Life cycle. Call these from the game thread, outside the frame loop. */
+int diag_init(const struct diag_config *config);    /* 0 = running */
+void diag_session_start(const struct diag_session *session);
+void diag_session_end(const char *reason);
+void diag_shutdown(void);                           /* waits until everything is on the card */
+
+/* 1 while no frames are expected (loading, waiting): the hang watchdog holds off. HOME and sleep do
+ * the same by themselves. */
+void diag_pause(int on);
+/* If the frame loop runs code on a stack of its own (a coroutine): that memory, so that a hang report shows
+ * the calls on it too. NULL, 0 = none. Call it after diag_init; the memory must stay valid. */
+void diag_second_stack(const void *base, uint32_t size);
+/* Optional: last call of a thread that used diag, so its ring can be reused. */
+void diag_thread_done(void);
+void diag_step(enum diag_step kind, uint32_t local_frame, uint32_t frame, int32_t value);
+
+int diag_report_status(void);
+int diag_last_run_failed(void);     /* 1: the previous run did not end cleanly; its log is kept */
+
+/* Wireless link. start after socInit, stop before socExit. code as shown by tools/devlink.py. address
+ * "a.b.c.d" or "a.b.c.d:port", or NULL: the 16-character code contains it. */
+void diag_link_start(void);
+void diag_link_stop(void);
+int diag_link_status(void);
+int diag_link_pair(const char *address, const char *code);  /* 0 = trying; watch the status */
+int diag_link_set_address(const char *address);             /* same Mac, new address */
+void diag_link_forget(void);
+void diag_build_info(struct diag_build *out);
+void diag_build_answer(int install);                /* only after confirmation on the console */
+#else
+#include "diag_off.h"
+#endif
+
 #ifdef __cplusplus
 }
 #endif
