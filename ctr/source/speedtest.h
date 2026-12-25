@@ -1,18 +1,21 @@
 // Speed test: how many frames can be rolled back and replayed within one refresh?
 //
 // It runs one short piece per call of speedtest_step(), so the screen keeps
-// moving, and takes about a minute. The rollbacks repeat the busiest moment of 30
-// seconds of scripted play. The game's state is put back afterwards and nothing
-// is ever handed to the save writer.
+// moving, and takes about a minute, 90 seconds at most. The rollbacks repeat the
+// busiest moment of 30 seconds of scripted play, once for the classic view and once
+// for the wide one. The game's state is put back afterwards and nothing is ever
+// handed to the save writer.
 //
 // While it runs, nothing else may call app.h.
 #pragma once
+#include "app_wide.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #define SPEED_LIMIT_MS 16.74 // one refresh of the 3DS
 #define SPEED_SCENES 7
+#define SPEED_ZERO_US 20 // more than this for one check of address 0 is reported as too slow
 
 typedef struct {
     uint64_t (*ticks)(void);
@@ -22,7 +25,12 @@ typedef struct {
     bool (*hardware)(int step);        // one check of the console, reported with speedtest_say(). False: no more. May be NULL
     int scenes;                        // busy places for a game of its own, 0 to SPEED_SCENES
     bool (*scene)(int i);              // takes everybody there. Called before each frame until it returns true
-    void (*picture)(const uint16_t *); // hands a drawn frame to the screen; counts as part of the frame. May be NULL
+    void (*picture)(const AppPicture *); // converts a drawn frame for the screen; counts as part of the frame. May be NULL
+    void (*wide_set)(bool on);         // app_wide_set() and app_picture(). NULL: a library without the wide view
+    void (*get_picture)(AppPicture *);
+    // The check of the page at address 0 that follows every simulated frame. NULL: this build has none.
+    void (*zero_check)(void);
+    void (*zero_by_hand)(bool);        // true: app_run_frame() leaves the check out
     bool (*renderer)(void);            // times the renderer on the frame drawn last. False: not available. May be NULL
 } SpeedHost;
 
@@ -32,6 +40,7 @@ typedef struct {
     bool game_running;  // app_init() was called: test from here and return here
     uint8_t cpu_mask;   // of the running game
     bool online;        // in a session: refused
+    bool wide;          // the setting: app_wide_set() gets this value at the end
 } SpeedGame;
 
 // NULL, or a readable reason why it cannot start. *host is copied.
@@ -42,8 +51,8 @@ bool speedtest_running(void);
 float speedtest_progress(void); // 0 to 1
 const char *speedtest_stage(void); // what it is doing, a few words
 
-// Results for the screen, the verdict first. A tab separates a name from its numbers.
-#define SPEED_LINES 15
+// Results for the screen: the verdicts, the table, the rest. A tab separates a name from its numbers.
+#define SPEED_LINES 28
 int speedtest_line_count(void);
 const char *speedtest_line(int i);
 

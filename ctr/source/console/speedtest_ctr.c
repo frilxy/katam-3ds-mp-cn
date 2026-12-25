@@ -22,6 +22,12 @@
 #pragma weak gbamap_warning
 #pragma weak PpuPortCapture
 #pragma weak ppu_bench
+#pragma weak app_wide_set
+#pragma weak app_picture
+extern void CtrCleanZeroPage(void); // port/ctr/app.c
+extern unsigned char gCtrZeroPageByHand;
+#pragma weak CtrCleanZeroPage
+#pragma weak gCtrZeroPageByHand
 extern u8 sub_080551FC(void *kirby, u16 room, u8 x, u8 y); // the game's own warp
 #pragma weak sub_080551FC
 _Static_assert(SPEED_SCENES == 7, "six rooms and one mixed scene");
@@ -269,18 +275,22 @@ static bool hardware(int step) {
 
 // --- Game -------------------------------------------------------------------------
 
-// Rooms with much going on, as room, x, y of an entrance.
+// Rooms with much going on, as room, x, y of an entrance. The view can be wide in those
+// of at least 416x288; the rooms of the three bosses are smaller.
 static const struct { u16 room; u8 x, y; } rooms[] = {
     {0x2E2, 14, 7}, // Mega Titan
     {0x2C6, 5, 5},  // King Golem
-    {0x122, 3, 9},  // two mid-bosses, many objects
-    {0x3CA, 15, 6}, // the most tasks of all rooms
-    {0x203, 2, 3},  // Bonkers and flying enemies
+    {0x2E6, 19, 8}, // wide, 496x528
+    {0x3CA, 15, 6}, // wide, 464x512, the most sprites and tasks
+    {0x203, 2, 3},  // wide, 496x688, Bonkers and flying enemies
     {0x144, 4, 19}, // Kracko
 };
 #define ROOMS (int)(sizeof rooms / sizeof rooms[0])
 
-// Everybody into one room; in the last scene each player into another one. The game
+#define WIDE_ROOM 3
+
+// Everybody into one room; in the last scene each player into another one, the first
+// player, whose view is drawn, into a wide one. The game
 // refuses for somebody who just lost a life. After two seconds most of them will do.
 static int scene_now, tries;
 static bool arrived[4];
@@ -289,7 +299,7 @@ static bool scene(int i) {
     if (scene_now != i) memset(arrived, 0, sizeof arrived), tries = 0;
     scene_now = i;
     for (int s = 0; s < 4; s++) {
-        int r = i < ROOMS ? i : s;
+        int r = i < ROOMS ? i : (s + WIDE_ROOM) % 4;
         // Mega Titan's arms read through NULL, which stops a console without a page there.
         if (r == 0 && !emulator && !(gbamap_has_zero_page && gbamap_has_zero_page())) r = 1;
         if (!arrived[s]) arrived[s] = sub_080551FC((void *)(0x02020EE0 + s * 0x1A8), rooms[r].room, rooms[r].x, rooms[r].y);
@@ -297,6 +307,8 @@ static bool scene(int i) {
     }
     return there == 4 || (++tries > 120 && there >= 2);
 }
+
+static void zero_by_hand(bool on) { gCtrZeroPageByHand = on; }
 
 static void bench_line(const char *line) { speedtest_say(false, " %s", line); }
 
@@ -321,25 +333,33 @@ static void draw_test(void) {
     snprintf(s, sizeof s, "%.0f%%", done * 100);
     text_center(200, 152, 0.5f, GREY, s);
     video_bottom(NAVY);
-    text_center(160, 90, 0.55f, WHITE, "This takes about a minute.");
+    text_center(160, 90, 0.55f, WHITE, "This takes up to 90 seconds.");
     text_center(160, 120, 0.55f, GREY, "B: cancel");
     video_end();
 }
 
+#define TOP_LINES 16
+
 static void draw_results(void) {
     video_begin();
     video_top(NAVY);
+    // The verdicts and the table fill the top screen, the rest goes below.
+    int first = 0;
+    while (first < speedtest_line_count() && !strchr(speedtest_line(first), '\t')) first++;
+    if (first == speedtest_line_count()) first = 0; // stopped before there was a table
     for (int i = 0; i < speedtest_line_count(); i++) {
         const char *line = speedtest_line(i), *tab = strchr(line, '\t');
         char name[64];
-        float y = 12 + 14.5f * (float)i + (i ? 6 : 0);
+        bool below = i >= TOP_LINES;
+        if (i == TOP_LINES) video_bottom(NAVY);
+        float y = below ? 14 + 14 * (float)(i - TOP_LINES) : 8 + 13.5f * (float)i + (i >= first ? 4 : 0);
         snprintf(name, sizeof name, "%.*s", tab ? (int)(tab - line) : 63, line);
-        text(20, y, i ? 0.46f : 0.55f, i ? WHITE : YELLOW, name);
+        text(20, y, 0.46f, i < first ? YELLOW : WHITE, name);
         if (tab) text(180, y, 0.46f, WHITE, tab + 1);
     }
-    video_bottom(NAVY);
-    text_wrap(20, 70, 0.5f, WHITE, 280, "Everything is in\n/3ds/katam/speedtest.txt");
-    text_wrap(20, 130, 0.55f, GREY, 280, "A: back");
+    if (speedtest_line_count() <= TOP_LINES) video_bottom(NAVY);
+    text_wrap(20, 180, 0.46f, WHITE, 280, "Everything is in /3ds/katam/speedtest.txt");
+    text_wrap(20, 205, 0.5f, GREY, 280, "A: back");
     video_end();
 }
 
@@ -350,9 +370,12 @@ void speedtest_page(const SpeedGame *game) {
     scene_now = -1;
     SpeedHost host = {
         .ticks = svcGetSystemTick, .ticks_per_ms = SYSCLOCK_ARM11 / 1000.0, .emulator = emulator, .write = write_line,
-        .hardware = hardware, .picture = video_upload, .renderer = renderer,
+        .hardware = hardware, .picture = video_upload_picture, .renderer = renderer,
+        .wide_set = app_wide_set, .get_picture = app_picture,
         .scenes = sub_080551FC ? ROOMS + 1 : 0, .scene = scene,
     };
+    if (CtrCleanZeroPage && &gCtrZeroPageByHand && gbamap_has_zero_page && gbamap_has_zero_page())
+        host.zero_check = CtrCleanZeroPage, host.zero_by_hand = zero_by_hand;
     const char *why = speedtest_start(&host, game);
     while (aptMainLoop()) {
         video_wait_refresh();
