@@ -5,7 +5,7 @@
 #define NONE UINT32_MAX
 #define AT(f) ((f) % KN_RB_HISTORY)
 
-enum { SKEW_ONE = 4096, SKEW_SMOOTH = 32, PACE_PER_FRAME = 10000, PACE_LIMIT = 30000 };
+enum { SKEW_ONE = 4096, SKEW_SMOOTH = 32, SKEW_SILENT = 3, PACE_PER_FRAME = 10000, PACE_LIMIT = 30000 };
 
 static void trace(const kn_rollback *rb, kn_trace *ev, kn_trace_type type, uint32_t frame)
 {
@@ -194,11 +194,15 @@ static void make_checksums(kn_rollback *rb)
 /* ---- pacing ---- */
 
 /* Our lead over a peer is half the difference between our lead as we see it
- * and the peer's lead as it sees it: the network delay is in both and cancels. */
+ * and the peer's lead as it sees it: the network delay is in both and cancels.
+ * Not while a peer is silent for longer than jitter explains: our view of it ages
+ * then, and it would seem to fall behind. */
 static void update_skew(kn_rollback *rb)
 {
     for (int s = 0; s < KN_SLOTS; s++) {
         if (s == rb->cfg.local_slot || !is_live(rb, s) || !(rb->heard_mask >> s & 1))
+            continue;
+        if (++rb->silent[s] > SKEW_SILENT)
             continue;
         int ours = (int)(rb->next[rb->cfg.local_slot] - rb->next[s]);
         int theirs = rb->cfg.pace == KN_PACE_FIELD ? rb->peer_field[s] : rb->peer_ahead[s];
@@ -375,6 +379,7 @@ int kn_rb_remote_input(kn_rollback *rb, int s, const kn_input_msg *in)
         rb->peer_ahead[s] = ahead > 127 ? 127 : ahead < -128 ? -128 : ahead;
         rb->peer_field[s] = in->advantage;
         rb->heard_mask |= (uint8_t)(1u << s);
+        rb->silent[s] = 0;
     }
     return 0;
 }

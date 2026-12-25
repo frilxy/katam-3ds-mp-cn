@@ -129,6 +129,7 @@ typedef struct {
     unsigned check_head, check_count;
 
     uint8_t heard_mask;
+    uint32_t silent[KN_SLOTS];          /* ticks since the peer was last heard */
     uint32_t peer_newest[KN_SLOTS];
     int peer_ahead[KN_SLOTS];               /* the peer's lead over us as it saw it */
     int peer_field[KN_SLOTS];               /* the packet's advantage field */

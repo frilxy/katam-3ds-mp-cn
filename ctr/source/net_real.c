@@ -14,6 +14,10 @@
 #define DATAGRAMS_MAX 64 // per poll, so that a flood cannot hold up the frame
 #define LINE 32          // snapshots start on a cache line
 #define LEAVING_MAX 4
+#define HASH_PARTS 12
+
+// The real game can also say which part of the state a hash belongs to.
+extern uint64_t KatamStateHash(uint32_t *regions) __attribute__((weak));
 
 _Static_assert(NIF_TAG_MAX == KN_TAG_MAX && APP_PLAYERS == KN_SLOTS, "same limits on both sides");
 _Static_assert(MAX_ROLLBACK <= KN_RB_MAX_ROLLBACK, "within what the session can do");
@@ -49,6 +53,8 @@ static struct {
     uint32_t live;                             // the frame the live state is at
     uint32_t slot_frame[KN_RB_MAX_SLOTS];
     uint64_t slot_hash[KN_RB_MAX_SLOTS]; // only for frames that are compared
+    uint32_t slot_parts[KN_RB_MAX_SLOTS][HASH_PARTS];
+    int checked; // the slot whose hash was asked for last
     uint8_t cpu_mask;
     bool redrawn;
     uint32_t desyncs;
@@ -75,13 +81,22 @@ static void fail(const char *why) {
 
 // --- What the rollback session calls ----------------------------------------
 
+static uint64_t hash_state(uint32_t parts[HASH_PARTS]) {
+    return KatamStateHash ? KatamStateHash(parts) : n.game->state_hash();
+}
+
+static void log_hash(uint32_t frame, uint64_t hash, const uint32_t parts[HASH_PARTS]) {
+    if (KatamStateHash) diag_hash(frame, hash, parts, HASH_PARTS);
+    else diag_hash(frame, hash, NULL, 0);
+}
+
 static void cb_save(void *user, int slot) {
     (void)user;
     n.game->state_save(n.ring + (size_t)slot * n.stride);
     n.slot_frame[slot] = n.live;
     // The hash is of the live state, so take it now: later it would cost a
     // restore. A replay that corrects this frame saves and hashes it again.
-    if (n.live % KN_RB_CHECK_INTERVAL == 0) n.slot_hash[slot] = n.game->state_hash();
+    if (n.live % KN_RB_CHECK_INTERVAL == 0) n.slot_hash[slot] = hash_state(n.slot_parts[slot]);
 }
 
 static void cb_load(void *user, int slot) {
@@ -104,6 +119,7 @@ static void cb_advance(void *user, const uint16_t keys[KN_SLOTS], uint8_t cpu_ma
 
 static uint64_t cb_checksum(void *user, int slot) {
     (void)user;
+    n.checked = slot;
     return n.slot_hash[slot];
 }
 
@@ -127,7 +143,7 @@ static void on_desync(void) {
 static void on_trace(void *user, const kn_trace *ev) {
     diag_net_trace(user, ev);
     if (ev->type == KN_TR_FRAME) n.cpu_mask = ev->cpu_mask;
-    else if (ev->type == KN_TR_HASH) diag_hash(ev->frame + 1, ev->hash, NULL, 0); // diag counts states, not frames
+    else if (ev->type == KN_TR_HASH) log_hash(ev->frame + 1, ev->hash, n.slot_parts[n.checked]); // diag counts states, not frames
     else if (ev->type == KN_TR_DESYNC) on_desync();
 }
 
@@ -162,17 +178,21 @@ static void update_state(void) {
     case KN_JOINING: n.state = NIF_CONNECTING; break;
     case KN_LOBBY_JOINED:
         if (n.state == NIF_STARTING) {
-            n.uploaded = false;
             n.notice = bits(c->lobby.present_mask) < 2
                            ? "The start was cancelled because the other players left."
+                       : n.uploaded && kn_client_leader(c) != kn_client_slot(c)
+                           ? "Another player joined and is now the one who can start the game."
                            : "The start was cancelled because a player left or the save did not arrive intact. Try again.";
+            n.uploaded = false;
         }
         n.state = NIF_LOBBY;
         break;
     case KN_REQUESTING:
     case KN_UPLOADING:
     case KN_DOWNLOADING:
-        if (n.state != NIF_STARTING) n.host = kn_client_leader(c);
+        // Another player's start can overtake ours. Then it is their save after all.
+        if (n.state != NIF_STARTING || (n.uploaded && c->state == KN_DOWNLOADING)) n.host = kn_client_leader(c);
+        if (c->state != KN_REQUESTING) n.uploaded = c->state == KN_UPLOADING;
         n.state = NIF_STARTING;
         break;
     case KN_PLAYING:
@@ -186,7 +206,7 @@ static void update_state(void) {
         break;
     case KN_SERVER_ENDED:
         fail(c->server_bye_reason == KN_BYE_TIMED_OUT
-                 ? "The server heard nothing from this console for 5 seconds and removed it. Check the wireless connection."
+                 ? "The server dropped the connection. Try joining again."
                  : "The server was closed.");
         break;
     case KN_FAILED: fail("This console could no longer follow the game, so it left. Start a new game."); break;
@@ -336,7 +356,9 @@ void nif_poll(uint64_t now_ms) {
     send_goodbyes();
     if (n.state == NIF_ERROR && udp.fd >= 0 && !kn_client_flushed(&s.client)) kn_client_update(&s.client, now);
     if (n.state == NIF_OFF || n.state == NIF_ERROR) return;
-    for (int i = 0; i < DATAGRAMS_MAX && (len = kn_udp_recv(&udp, buf, sizeof buf)) > 0; i++)
+    bool started = n.started;
+    // Nothing more after START: the log of the game begins when the caller has seen it.
+    for (int i = 0; i < DATAGRAMS_MAX && n.started == started && (len = kn_udp_recv(&udp, buf, sizeof buf)) > 0; i++)
         kn_session_recv(&s, buf, len, now);
     kn_client_update(&s.client, now);
     update_state();
@@ -400,7 +422,9 @@ bool nif_advance(uint16_t local_keys, uint32_t flags, const NifGame *game) {
             fail("Not enough memory for online play.");
             return false;
         }
-        diag_hash(0, game->state_hash(), NULL, 0);
+        uint32_t parts[HASH_PARTS];
+        uint64_t hash = hash_state(parts);
+        log_hash(0, hash, parts);
     }
     n.redrawn = false;
     bool ran = kn_session_frame(&s, now, &local_keys) == KN_FRAME_ADVANCED;

@@ -9,6 +9,8 @@
 //            [--hitch-at F]  stand still for 100 ms once
 //            [--speed-from F] report the speed correction in the second after F, and 8 s later
 //            [--no-memory 1] the snapshots do not fit
+//            [--part N]      the hash part that --corrupt-at damages, 1 to 11
+//            [--log DIR]     with REAL_DIAG: write the console's log files there
 #include "../../port/diag/diag.h"
 #include "app.h"
 #include "net_if.h"
@@ -24,14 +26,13 @@
 #define FRAMES_MAX 20000
 #define SETTLE 180 // keep playing this long after the last compared frame
 
-bool nif_closing(void);
-
 static uint16_t truth[FRAMES_MAX][APP_PLAYERS];
 static uint32_t cpu_from[APP_PLAYERS], known[APP_PLAYERS], packets[DIAG_C_COUNT];
 static struct { uint32_t frame; uint64_t hash; } hashes[FRAMES_MAX / 60 + 1];
 static int hash_count, me = -1, failed;
 
 // --- Diagnostics, recorded for the checks ---
+#ifndef REAL_DIAG
 
 void diag_frame_begin(uint32_t f) { (void)f; }
 void diag_frame_end(void) {}
@@ -47,11 +48,12 @@ void diag_input(uint32_t f, const uint16_t keys[4], uint8_t mask) {
 }
 void diag_remote_input(uint32_t local, uint8_t slot, uint32_t f, uint16_t keys) {
     (void)local;
+    if (me < 0) failed = printf("BAD logged before the game began\n");
     if (f != known[slot]++) failed = printf("BAD remote input out of order\n");
     if (f < FRAMES_MAX) truth[f][slot] = keys;
 }
 void diag_hash(uint32_t f, uint64_t total, const uint32_t *r, int n) {
-    (void)r, (void)n;
+    if (n != 12 || !r) failed = printf("BAD hash without its parts\n");
     if (hash_count >= FRAMES_MAX / 60) return;
     hashes[hash_count].frame = f;
     hashes[hash_count++].hash = total;
@@ -62,12 +64,14 @@ void diag_event(enum diag_event e, int32_t a, int32_t b, const char *text) {
 }
 void diag_step(enum diag_step kind, uint32_t local, uint32_t f, int32_t value) {
     (void)local;
+    if (me < 0) failed = printf("BAD logged before the game began\n");
     if (kind == DIAG_S_CPU) {
         cpu_from[value] = f;
         printf("CPU %d %u\n", value, f);
     }
 }
 void diag_report(const char *reason) { (void)reason; }
+#endif
 
 // --- Play ---
 
@@ -77,14 +81,60 @@ static uint64_t now_us(void) {
     return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
 }
 
-static void damage(void) { // the last byte of the state is in save memory
+#define PARTS 12
+
+// Stands in for the game's: equal pieces of the state. All but the first are save memory.
+const char *const gKatamHashRegionNames[PARTS] = {"piece0", "piece1", "piece2", "piece3", "piece4", "piece5",
+                                                  "piece6", "piece7", "piece8", "piece9", "piece10", "piece11"};
+uint64_t KatamStateHash(uint32_t *regions);
+uint64_t KatamStateHash(uint32_t *regions) {
     size_t size = app_state_size();
     uint8_t *copy = malloc(size);
     app_state_save(copy);
-    copy[size - 1] = 0xEE;
+    for (size_t p = 0; p < PARTS; p++) {
+        uint32_t h = 2166136261u;
+        for (size_t i = p * size / PARTS; i < (p + 1) * size / PARTS; i++) h = (h ^ copy[i]) * 16777619u;
+        if (regions) regions[p] = h;
+    }
+    free(copy);
+    return app_state_hash();
+}
+
+static void damage(uint32_t part) {
+    size_t size = app_state_size();
+    uint8_t *copy = malloc(size);
+    app_state_save(copy);
+    copy[(2 * part + 1) * size / (2 * PARTS)] = 0xEE;
     app_state_load(copy);
     free(copy);
 }
+
+// --- The console's own log, for tools/diag.py ---
+
+static bool logging;
+#ifdef REAL_DIAG
+static void log_open(const char *dir, const uint8_t *build) {
+    const struct diag_config c = {.dir = dir, .build_hash = build};
+    logging = diag_init(&c) == 0;
+    if (!logging) failed = printf("BAD no log\n");
+    diag_pause(1);
+}
+static void log_start(const AppInit *in, const uint8_t *rom) {
+    const struct diag_session s = {.rom_sha1 = rom, .save = in->sram, .save_size = (uint32_t)in->sram_size, .seed = in->seed,
+                                   .player_mask = in->player_mask, .local_slot = in->local_slot, .online = 1,
+                                   .regions = gKatamHashRegionNames, .region_count = PARTS};
+    diag_session_start(&s);
+    diag_pause(0);
+}
+static void log_close(void) {
+    diag_session_end("done");
+    diag_shutdown();
+}
+#else
+static void log_open(const char *dir, const uint8_t *build) { (void)dir, (void)build; }
+static void log_start(const AppInit *in, const uint8_t *rom) { (void)in, (void)rom; }
+static void log_close(void) {}
+#endif
 
 // --- The game as the netcode sees it: also checks which frames are drawn ---
 
@@ -140,6 +190,7 @@ static void idle(uint32_t ms) {
 static void check_leftovers(int files, size_t bytes, const char *after) {
     nif_leave(); // the second one waits for the goodbye
     if (nif_closing()) failed = printf("BAD still closing\n");
+    if (logging) return; // the log has files and memory of its own
     if (open_files() != files || __sanitizer_get_current_allocated_bytes() != bytes)
         failed = printf("BAD left behind after %s: %d files, %d bytes\n", after, open_files() - files,
                         (int)(__sanitizer_get_current_allocated_bytes() - bytes));
@@ -151,14 +202,14 @@ static void join_often(const NifConnect *c, uint32_t times) {
     size_t bytes = __sanitizer_get_current_allocated_bytes();
     for (uint32_t i = 0; i < times; i++) {
         if (!nif_connect(c, now_us() / 1000)) failed = printf("BAD connect: %s\n", nif_last_error());
-        idle(i * 7919 % 400);
+        idle(i * 7919 % 450);
         seen[nif_state()]++;
         leave();
         if (i % 3 == 0) check_leftovers(files, bytes, "joining");
     }
     check_leftovers(files, bytes, "joining often");
-    printf("JOINS %u left while connecting %u in the lobby %u after an error %u\n", times, seen[NIF_CONNECTING], seen[NIF_LOBBY],
-           seen[NIF_ERROR]);
+    printf("JOINS %u left while connecting %u in the lobby %u while starting %u after an error %u\n", times, seen[NIF_CONNECTING],
+           seen[NIF_LOBBY], seen[NIF_STARTING], seen[NIF_ERROR]);
 }
 
 static void again(const AppInit *in) {
@@ -180,8 +231,8 @@ static void again(const AppInit *in) {
 }
 
 static struct {
-    uint32_t players, frames, leave_at, vanish_at, corrupt_at, quit_start, rom, build, save, games, joins, hitch_at, speed_from, no_memory;
-} o = {.players = 2, .frames = 600, .rom = 1, .build = 1, .save = 7, .games = 1};
+    uint32_t players, frames, leave_at, vanish_at, corrupt_at, quit_start, rom, build, save, games, joins, hitch_at, speed_from, no_memory, part;
+} o = {.part = 11, .players = 2, .frames = 600, .rom = 1, .build = 1, .save = 7, .games = 1};
 
 static void play(const NifConnect *c) {
     size_t size = app_sram_size();
@@ -198,6 +249,7 @@ static void play(const NifConnect *c) {
     me = -1;
     redrawn = 0;
     memset(known, 0, sizeof known);
+    memset(cpu_from, 0xFF, sizeof cpu_from);
     memset(packets, 0, sizeof packets);
     if (!nif_connect(c, next / 1000)) printf("ERROR %s\n", nif_last_error());
 
@@ -240,12 +292,14 @@ static void play(const NifConnect *c) {
             in = (AppInit){.sram = start_save, .sram_size = size, .seed = start.seed, .player_mask = start.player_mask,
                            .local_slot = (uint8_t)start.local_slot, .online = true};
             me = start.local_slot;
-            for (int i = 0; i < APP_PLAYERS; i++) cpu_from[i] = start.player_mask >> i & 1 ? UINT32_MAX : 0;
+            for (int i = 0; i < APP_PLAYERS; i++)
+                if (!(start.player_mask >> i & 1)) cpu_from[i] = 0; // others may have left already
             printf("START mask %d save %d\n", start.player_mask, start.save[0]);
             if (!app_init(&in, err, sizeof err)) {
                 failed = printf("BAD %s\n", err);
                 break;
             }
+            log_start(&in, c->rom_sha1);
             pacer_reset(&pacer);
             began = t;
         }
@@ -256,7 +310,9 @@ static void play(const NifConnect *c) {
         while (n--) {
             seed = seed * 1664525 + 1013904223;
             if (seed >> 28 == 0) held = seed >> 12 & APP_KEYS_MASK;
+            diag_frame_begin(st.frame);
             bool ran = advance((uint16_t)held);
+            diag_frame_end();
             waits += !ran;
             nif_stats(&st);
             pacer_set_speed(&pacer, st.speed_ppm);
@@ -266,7 +322,7 @@ static void play(const NifConnect *c) {
                 nanosleep(&(struct timespec){0, 100000000}, NULL);
                 next = now_us();
             }
-            if (o.corrupt_at && st.frame >= o.corrupt_at && st.frame < o.corrupt_at + 30) damage();
+            if (o.corrupt_at && st.frame >= o.corrupt_at && st.frame < o.corrupt_at + 30) damage(o.part);
         }
         if (o.vanish_at && st.frame >= o.vanish_at) _exit(0);
         if ((o.leave_at && st.frame >= o.leave_at) || st.frame >= o.frames + SETTLE) break;
@@ -279,7 +335,7 @@ static void play(const NifConnect *c) {
     if (twice) failed = printf("BAD two frames in one refresh, %u times\n", twice);
     printf("PACKETS in %u out %u late %u lost %u\n", packets[DIAG_C_PKT_IN], packets[DIAG_C_PKT_OUT], packets[DIAG_C_PKT_LATE],
            packets[DIAG_C_PKT_LOST]);
-    if (packets[DIAG_C_REPLAYED] != st.replayed || packets[DIAG_C_STALL] != st.stalls) failed = printf("BAD counts\n");
+    if (!logging && (packets[DIAG_C_REPLAYED] != st.replayed || packets[DIAG_C_STALL] != st.stalls)) failed = printf("BAD counts\n");
     leave();
     if (hash_count && !o.corrupt_at) again(&in);
     free(save);
@@ -291,20 +347,24 @@ int main(int argc, char **argv) {
         {"--players", &o.players}, {"--frames", &o.frames}, {"--leave-at", &o.leave_at}, {"--vanish-at", &o.vanish_at},
         {"--corrupt-at", &o.corrupt_at}, {"--quit-start", &o.quit_start}, {"--rom", &o.rom}, {"--build", &o.build}, {"--save", &o.save},
         {"--games", &o.games}, {"--joins", &o.joins}, {"--hitch-at", &o.hitch_at}, {"--speed-from", &o.speed_from},
-        {"--no-memory", &o.no_memory}};
+        {"--no-memory", &o.no_memory}, {"--part", &o.part}};
+    const char *log = NULL;
     NifConnect c = {.ip = {127, 0, 0, 1}};
     if (argc < 3) return 2;
-    for (int i = 3; i + 1 < argc; i += 2)
+    for (int i = 3; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--log")) log = argv[i + 1];
         for (size_t k = 0; k < sizeof options / sizeof *options; k++)
             if (!strcmp(argv[i], options[k].name)) *options[k].v = (uint32_t)strtoul(argv[i + 1], NULL, 10);
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
     c.port = (uint16_t)strtoul(argv[1], NULL, 10);
     snprintf(c.tag, sizeof c.tag, "%s", argv[2]);
     memset(c.rom_sha1, (int)o.rom, sizeof c.rom_sha1);
     memset(c.build_id, (int)o.build, sizeof c.build_id);
     no_memory = o.no_memory;
-    printf("PEER\n"); // stdout has its buffer from here on
+    printf("PEER %.2f\n", 1.5); // what printf allocates once, it allocates here
 
+    if (log) log_open(log, c.build_id);
     int files = open_files();
     size_t bytes = __sanitizer_get_current_allocated_bytes();
     if (o.joins) join_often(&c, o.joins);
@@ -316,6 +376,7 @@ int main(int argc, char **argv) {
         if (i % 2 == 0) check_leftovers(files, bytes, "a game");
     }
     check_leftovers(files, bytes, "the last game");
+    log_close();
     printf("DONE\n");
     return failed != 0;
 }

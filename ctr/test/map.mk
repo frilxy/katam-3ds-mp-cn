@@ -30,7 +30,7 @@ pictures: $(TMP)/map_test $(STATES)/done
 	$(TMP)/map_test "$(ROM)" $(STATES) $(TMP)/pic
 	for k in near far world; do python3 ../port/core/tools/ppm2png.py ../build/shots/map_$$k.png $(TMP)/pic/$${k}_*.ppm || exit 1; done
 	python3 ../port/core/tools/ppm2png.py ../build/shots/map_original.png $(TMP)/pic/original_*.ppm
-	python3 ../port/core/tools/ppm2png.py ../build/shots/map_other.png $(TMP)/pic/note_*.ppm $(TMP)/pic/title.ppm
+	python3 ../port/core/tools/ppm2png.py ../build/shots/map_other.png $(TMP)/pic/note_*.ppm $(TMP)/pic/opening.ppm $(TMP)/pic/title.ppm
 
 $(TMP)/map_test: $(ALL) $(SRC) $(wildcard source/map/*.h) test/map_view.h
 	@mkdir -p $(TMP)

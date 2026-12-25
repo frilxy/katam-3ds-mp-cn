@@ -6,8 +6,7 @@
 #include "../session.h"
 #include "relay.h"
 #include "toy.h"
-
-#include <math.h>
+#include "link.h"
 
 #define FRAME_US (1e6 / 59.7275)
 enum { MAX_FRAMES = 400000, MAX_PACKETS = 20000 };
@@ -20,8 +19,9 @@ typedef struct {
     int players;
     double delay, jitter, loss;     /* player to player: ms, +-ms, fraction */
     double link[KN_SLOTS];          /* if set: each player's own ms to the server */
+    const char *profile[KN_SLOTS];  /* if set: from link.h, instead of all of the above */
     double drift[KN_SLOTS];         /* clock speed error, 0.01 = 1% fast */
-    int max_rollback, save_interval, slow_only, record;
+    int max_rollback, save_interval, slow_only, app_limits, record;
     kn_pace_mode pace;
     fault faults[3];
     uint32_t frames;
@@ -43,8 +43,10 @@ typedef struct {
     uint32_t confirmed_done;
     uint64_t *log, *confirmed;      /* hash of the state at each frame */
     recording rec;
-    double pace_sum, started_at, finished_at;
-    uint32_t play_ticks;
+    link_state link;
+    double pace_sum, pace_max, pace_net, started_at, finished_at;
+    uint32_t play_ticks, pace_swings;
+    int swinging;
 } client_t;
 
 typedef struct { double at; uint64_t order; int to, from; size_t len; int next_free; uint8_t data[KN_MAX_DATAGRAM]; } packet;
@@ -98,22 +100,31 @@ static double hop_ms(int client)
     return d < 0.1 ? 0.1 : d;
 }
 
+static void deliver(double at, int to, int from, const uint8_t *data, size_t len)
+{
+    CHECK(free_head >= 0, "too many packets in flight");
+    int p = free_head;
+    free_head = pool[p].next_free;
+    pool[p].at = at;
+    pool[p].order = order++;
+    pool[p].to = to;
+    pool[p].from = from;
+    pool[p].len = len;
+    memcpy(pool[p].data, data, len);
+    push(p);
+}
+
 static void transmit(int to, int from, const uint8_t *data, size_t len)
 {
     int client = to < 0 ? from : to;
-    if (unit() < 1 - sqrt(1 - K->loss) || T < C[client].outage_until) return;
-    for (int copies = unit() < 0.01 ? 2 : 1; copies; copies--) {
-        CHECK(free_head >= 0, "too many packets in flight");
-        int p = free_head;
-        free_head = pool[p].next_free;
-        pool[p].at = T + hop_ms(client) * 1000;
-        pool[p].order = order++;
-        pool[p].to = to;
-        pool[p].from = from;
-        pool[p].len = len;
-        memcpy(pool[p].data, data, len);
-        push(p);
+    if (K->profile[client]) {
+        double at = link_arrival(&C[client].link, link_find(K->profile[client]), to < 0 ? LINK_UP : LINK_DOWN, T, &R);
+        if (at >= 0 && T >= C[client].outage_until) deliver(at, to, from, data, len);
+        return;
     }
+    if (unit() < 1 - sqrt(1 - K->loss) || T < C[client].outage_until) return;
+    for (int copies = unit() < 0.01 ? 2 : 1; copies; copies--)
+        deliver(T + hop_ms(client) * 1000, to, from, data, len);
 }
 
 static void client_send(void *u, const uint8_t *d, size_t n)
@@ -211,6 +222,17 @@ static void check_replay(const client_t *c, const uint8_t *save, uint32_t len)
 
 static uint32_t client_ms(const client_t *c) { return c->clock_base + (uint32_t)(uint64_t)(T * c->clock_rate / 1000); }
 
+/* A swing is a correction of more than 0.3%, counted once until it is below 0.1%. */
+static void note_pace(client_t *c, int32_t ppm)
+{
+    int size = abs(ppm);
+    c->pace_sum += size;
+    c->pace_net += ppm;
+    if (size > c->pace_max) c->pace_max = size;
+    if (size > 3000 && !c->swinging) { c->swinging = 1; c->pace_swings++; }
+    if (size < 1000) c->swinging = 0;
+}
+
 static void client_tick(client_t *c)
 {
     kn_session *s = &c->s;
@@ -239,8 +261,9 @@ static void client_tick(client_t *c)
         c->confirmed_done = conf;
         int32_t ppm = kn_rb_pace_ppm(&s->rb);
         if (K->slow_only && ppm < 0) ppm = 0;
+        if (K->app_limits) ppm = ppm < -1700 ? -1700 : ppm > 20000 ? 20000 : ppm;  /* as in ctr/source/pacing.h */
         period *= 1 + ppm / 1e6;
-        if (!hold) { c->play_ticks++; c->pace_sum += abs(ppm); }
+        if (!hold) { c->play_ticks++; note_pace(c, ppm); }
         else if (c->finished_at == 0) c->finished_at = T;
     }
     if (kn_client_state(&s->client) > KN_PLAYING) c->alive = 0;
@@ -249,6 +272,7 @@ static void client_tick(client_t *c)
 
 /* ---- one case ---- */
 
+enum { QUIET, TABLE, LINKS };
 static void run_case(const sim_case *kase, uint64_t seed, int print)
 {
     static uint8_t save[3000];
@@ -416,7 +440,22 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
         n++;
     }
     double stall_pct = 100 * stalls / ticks;
-    if (print)
+    if (print == LINKS) {
+        double net = 0, top = 0, swings = 0;
+        for (int i = 0; i < K->players; i++) {
+            net += C[i].pace_net;
+            swings += C[i].pace_swings;
+            if (C[i].pace_max > top) top = C[i].pace_max;
+        }
+        printf("%-34s %d | %6.1f %5.2f %4u | %6.2f %6.2f | %5.2f %4.0f | %6.3f%% %6.3f%% %5.2f%% %6.1f\n", K->name, K->players,
+               60 * rollbacks / seconds, rollbacks ? replayed / rollbacks : 0, max_depth, 60 * stalls / seconds, n * K->frames / seconds,
+               samples ? spread_sum / samples : 0, spread_max, pace / ticks / 1e4, -net / ticks / 1e4, top / 1e4, 60 * swings / seconds);
+        if (K->pace == KN_PACE_PAIRWISE) {      /* the correction must not follow the bursts */
+            int home = !strncmp(K->name, "home", 4);
+            CHECK(60 * swings / seconds < (home ? 1 : 6), "%.1f swings per minute", 60 * swings / seconds);
+            CHECK(fabs(net / ticks) < (home ? 500 : 2000) && (!home || stalls == 0));
+        }
+    } else if (print)
         printf("%-26s %d %4.0f %3.0f %3.0f%% | %6.1f %5.2f %4u %6.2f | %6.0f %6.2f%% %6.2f | %5.2f %4.0f %6.2f%% | %3u %3u\n",
                K->name, K->players, K->delay, K->jitter, K->loss * 100,
                60 * rollbacks / seconds, rollbacks ? replayed / rollbacks : 0, max_depth, replayed / (n * (double)K->frames),
@@ -459,6 +498,34 @@ int main(int argc, char **argv)
                 if (d < 2) c.max_stall_pct = 1;
                 run_case(&c, 1000 + (uint64_t)(p * 100 + d * 10 + l), 1);
             }
+
+    printf("\nMeasured and harsher links with bursts (link.h), correction limits of the app\n%-34s P | %6s %5s %4s | %6s %6s | %5s %4s | %7s %7s %6s %6s\n",
+           "case", "rb/min", "depth", "max", "st/min", "fps", "lead", "max", "pace", "net", "top", "swings");
+    static const sim_case links[] = {
+        { .name = "home", .players = 2, .profile = { "home-near", "home-far" } },
+        { .name = "home, slow and late up", .players = 2, .profile = { "home-near", "home-far-up" } },
+        { .name = "home, slow and late down", .players = 2, .profile = { "home-near", "home-far-down" } },
+        { .name = "home, 2 and 2", .players = 4, .profile = { "home-near", "home-near", "home-far", "home-far" } },
+        { .name = "console", .players = 2, .profile = { "console-near", "console-far" } },
+        { .name = "console, slow and late up", .players = 2, .profile = { "console-near", "console-far-up" } },
+        { .name = "console, slow and late down", .players = 2, .profile = { "console-near", "console-far-down" } },
+        { .name = "console, 2 and 2", .players = 4, .profile = { "console-near", "console-near", "console-far", "console-far" } },
+    };
+    for (unsigned i = 0; i < sizeof links / sizeof *links; i++) {
+        sim_case c = links[i];
+        c.app_limits = 1;
+        run_case(&c, 1500 + i, LINKS);
+        if (i % 4) continue;
+        char name[60];
+        c.name = name;
+        snprintf(name, sizeof name, "  same, no pacing at all");
+        c.pace = KN_PACE_OFF;
+        run_case(&c, 1500 + i, LINKS);
+        snprintf(name, sizeof name, "  same, clocks 0.02%% apart");
+        c.pace = KN_PACE_PAIRWISE;
+        c.drift[0] = 0.0002;
+        run_case(&c, 1500 + i, LINKS);
+    }
 
     header("Clocks that run at different speeds");
     static const double drifts[] = { 0.001, 0.003, 0.01 };

@@ -11,8 +11,10 @@ enum {
     CHUNK_BURST = 4,
     CHUNK_RESEND_MIN_MS = 300,
     CHUNK_STRAGGLER_MS = 1000,
+    CHUNK_STRAGGLERS = 4,
     BYE_COPIES = 3,
-    BYE_MS = 20
+    BYE_MS = 20,
+    CANCEL_MS = 600             /* longest wait for the answer to a HELLO after leaving */
 };
 
 static int bit(const uint8_t *map, unsigned i) { return map[i / 8] >> (i % 8) & 1; }
@@ -72,13 +74,20 @@ int kn_client_join(kn_client *c, uint32_t nonce, uint32_t now)
 
 /* ---- save transfer ---- */
 
+static void forget_progress(kn_client *c)
+{
+    c->chunk_done = c->chunk_next = c->chunk_strange = 0;
+    c->ack_due = 0;
+    memset(c->bitmap, 0, sizeof c->bitmap);
+    memset(c->chunk_sent, 0, sizeof c->chunk_sent);
+}
+
 static void forget_save(kn_client *c)
 {
     c->save_len = c->save_crc = 0;
-    c->chunk_total = c->chunk_done = c->chunk_next = 0;
-    c->save_ready = c->ack_due = 0;
-    memset(c->bitmap, 0, sizeof c->bitmap);
-    memset(c->chunk_sent, 0, sizeof c->chunk_sent);
+    c->chunk_total = 0;
+    c->save_ready = 0;
+    forget_progress(c);
 }
 
 int kn_client_can_start(const kn_client *c)
@@ -144,8 +153,10 @@ static void on_chunk(kn_client *c, const kn_msg *m, uint32_t now)
         return;
     if (c->chunk_total == 0 || m->u.chunk.save_crc32 != c->save_crc ||
         m->u.chunk.save_len != c->save_len) {
-        /* A straggler from an abandoned transfer must not wipe the current one. */
-        if (c->chunk_total != 0 && now - c->chunk_good_at < CHUNK_STRAGGLER_MS)
+        /* Stragglers of an abandoned transfer must not wipe the current one, not
+         * even when it is complete and no more chunks of it come. */
+        if (c->chunk_total != 0 &&
+            (++c->chunk_strange < CHUNK_STRAGGLERS || now - c->chunk_good_at < CHUNK_STRAGGLER_MS))
             return;
         forget_save(c);
         c->save_crc = m->u.chunk.save_crc32;
@@ -153,6 +164,7 @@ static void on_chunk(kn_client *c, const kn_msg *m, uint32_t now)
         c->chunk_total = m->u.chunk.count;
     }
     c->chunk_good_at = now;
+    c->chunk_strange = 0;
     unsigned i = m->u.chunk.index;
     c->ack_due = 1;
     if (bit(c->bitmap, i))
@@ -181,6 +193,17 @@ static void on_save_ack(kn_client *c, const kn_msg *m)
     }
 }
 
+/* ---- goodbye ---- */
+
+static void send_bye(kn_client *c, uint32_t now)
+{
+    kn_msg m = new_msg(KN_BYE);
+    m.u.bye.reason = c->bye_reason;
+    send_msg(c, &m);
+    c->byes_left--;
+    c->last_bye = now;
+}
+
 /* ---- incoming ---- */
 
 static void on_lobby(kn_client *c, const kn_lobby_msg *l)
@@ -189,9 +212,17 @@ static void on_lobby(kn_client *c, const kn_lobby_msg *l)
         return;
     c->lobby = *l;
     c->have_lobby = 1;
+    int leading = l->leader_slot == c->slot;
+    if (c->state == KN_REQUESTING && !leading) {
+        /* Someone joined a lower slot first: the server ignores our request. */
+        forget_save(c);
+        c->state = KN_LOBBY_JOINED;
+    }
     if (l->state == KN_LOBBY_SENDING) {
         if (c->state == KN_REQUESTING) {
             c->state = KN_UPLOADING;
+        } else if (c->state == KN_LOBBY_JOINED && leading && c->save_ready) {
+            c->state = KN_UPLOADING;    /* a late copy of our last request started it */
         } else if (c->state == KN_LOBBY_JOINED) {
             forget_save(c);
             c->state = KN_DOWNLOADING;
@@ -201,7 +232,10 @@ static void on_lobby(kn_client *c, const kn_lobby_msg *l)
          * while still REQUESTING normally means the request has not arrived. */
         if (c->state == KN_UPLOADING || c->state == KN_DOWNLOADING ||
             (c->state == KN_REQUESTING && (l->present_mask & (l->present_mask - 1)) == 0)) {
-            forget_save(c);
+            if (leading && c->state != KN_DOWNLOADING)
+                forget_progress(c);
+            else
+                forget_save(c);
             c->state = KN_LOBBY_JOINED;
         }
     }
@@ -282,6 +316,9 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
     kn_err err = kn_decode(&m, data, len);
     c->stats.packets_in++;
     c->stats.bytes_in += (uint32_t)len;
+    if ((err == KN_OK && m.type == KN_WELCOME && m.u.welcome.nonce == c->nonce) ||
+        ((err == KN_OK || err == KN_ERR_VERSION) && m.type == KN_REFUSE && m.u.refuse.nonce == c->nonce))
+        c->answers++;
 
     if (c->state == KN_JOINING) {
         if (err == KN_OK && m.type == KN_WELCOME && m.u.welcome.nonce == c->nonce) {
@@ -298,6 +335,17 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
             }
             c->state = KN_REFUSED;
         }
+        return;
+    }
+    if (c->cancelling) {        /* we left, but a HELLO still got us a slot: give it back */
+        if (err == KN_OK && m.type == KN_WELCOME && m.u.welcome.nonce == c->nonce && m.token != c->token) {
+            c->token = m.token;
+            c->slot = m.u.welcome.slot;
+            c->byes_left = BYE_COPIES;
+            send_bye(c, now);
+        }
+        if (c->answers >= c->hellos)
+            c->cancelling = 0;
         return;
     }
     if (!is_connected(c))
@@ -372,39 +420,43 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
 
 /* ---- outgoing ---- */
 
-static void send_bye(kn_client *c, uint32_t now)
-{
-    kn_msg m = new_msg(KN_BYE);
-    m.u.bye.reason = c->bye_reason;
-    send_msg(c, &m);
-    c->byes_left--;
-    c->last_bye = now;
-}
-
 void kn_client_leave(kn_client *c, kn_client_bye reason, uint32_t now)
 {
-    if (is_connected(c)) {
+    if (is_connected(c) || c->state == KN_JOINING) {
         c->bye_reason = (uint8_t)reason;
+        c->cancelling = c->answers < c->hellos && now - c->last_hello < CANCEL_MS;
+        c->cancelled_at = now;
+    }
+    if (is_connected(c)) {      /* while joining there is no token yet, so no BYE yet */
         c->byes_left = BYE_COPIES;
         send_bye(c, now);
     }
     c->state = KN_LEFT;
 }
 
-int kn_client_flushed(const kn_client *c) { return c->byes_left == 0; }
+int kn_client_flushed(const kn_client *c) { return c->byes_left == 0 && !c->cancelling; }
 
 void kn_client_update(kn_client *c, uint32_t now)
 {
     if (c->byes_left && now - c->last_bye >= BYE_MS)
         send_bye(c, now);
+    if (c->cancelling && now - c->cancelled_at >= CANCEL_MS)
+        c->cancelling = 0;
     if (c->state != KN_JOINING && !is_connected(c))
         return;
     if (now - c->last_rx >= TIMEOUT_MS) {
+        /* We may only have stopped hearing the server. If it still hears us, this
+         * spares the others its own timeout. */
+        if (is_connected(c)) {
+            c->bye_reason = KN_BYE_ERROR;
+            c->byes_left = BYE_COPIES;
+            send_bye(c, now);
+        }
         c->state = KN_TIMED_OUT;
         return;
     }
     if (c->state == KN_JOINING) {
-        if (!c->hello_sent || now - c->last_hello >= HELLO_MS) {
+        if (!c->hellos || now - c->last_hello >= HELLO_MS) {
             kn_msg m = new_msg(KN_HELLO);
             m.u.hello.nonce = c->nonce;
             memcpy(m.u.hello.rom_sha1, c->cfg.rom_sha1, 20);
@@ -412,7 +464,7 @@ void kn_client_update(kn_client *c, uint32_t now)
             m.u.hello.tag.len = (uint8_t)strlen(c->cfg.tag);
             memcpy(m.u.hello.tag.text, c->cfg.tag, m.u.hello.tag.len);
             send_msg(c, &m);
-            c->hello_sent = 1;
+            c->hellos++;
             c->last_hello = now;
         }
         return;
@@ -493,7 +545,7 @@ const char *kn_client_error_text(const kn_client *c)
     case KN_TIMED_OUT:
         return c->slot == KN_SLOT_NONE ? "No answer from the server" : "Connection to the server lost";
     case KN_SERVER_ENDED:
-        return c->server_bye_reason == KN_BYE_TIMED_OUT ? "The server lost contact with this console"
+        return c->server_bye_reason == KN_BYE_TIMED_OUT ? "The server dropped the connection"
                                                        : "The server was closed";
     case KN_LEFT:
         return "You left the session";

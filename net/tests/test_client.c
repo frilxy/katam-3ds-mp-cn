@@ -10,7 +10,7 @@ typedef struct { int used; uint32_t at; int to; uint64_t from; size_t len; uint8
 static packet Q[QUEUE];
 static int q_top;               /* no packet at or above this index */
 static uint64_t R;
-static uint32_t now, loss_pct, max_delay;
+static uint32_t now, loss_pct, min_delay, max_delay;    /* max_delay comes on top */
 
 typedef struct {
     kn_session s;
@@ -30,7 +30,7 @@ static void post(int to, uint64_t from, const uint8_t *data, size_t len)
         if (Q[i].used) continue;
         if (i >= q_top) q_top = i + 1;
         Q[i].used = 1;
-        Q[i].at = now + 1 + (max_delay ? rnd_below(&R, max_delay) : 0);
+        Q[i].at = now + 1 + min_delay + (max_delay ? rnd_below(&R, max_delay) : 0);
         Q[i].to = to;
         Q[i].from = from;
         Q[i].len = len;
@@ -108,6 +108,7 @@ static void reset(uint64_t seed, uint32_t loss, uint32_t delay)
     q_top = 0;
     memset(P, 0, sizeof P);
     loss_pct = loss;
+    min_delay = 0;
     max_delay = delay;
     now = 0xFFFFF000u;          /* the clock wraps 4 s into every test */
     relay_init(&Rl, seed, relay_send, NULL);
@@ -168,6 +169,35 @@ static void lobby_tests(void)
     CHECK(kn_client_init(&c, &cc) == -1);
 }
 
+/* Leaving before the server's answer: nobody waits for a timeout. */
+static void cancel_tests(void)
+{
+    reset(3, 0, 0);
+    make(0, "Ann", 1, 1); make(1, "Bob", 1, 1);
+    join(0); run(100);
+    min_delay = 100;
+    max_delay = 60;
+    for (int i = 0; i < 200; i++) {
+        make(1, "Bob", 1, i % 4 == 3 ? 2 : 1);          /* every fourth is refused */
+        join(1); run(rnd_below(&R, 350));
+        kn_client_leave(&P[1].s.client, KN_BYE_LEFT, now);
+        CHECK(st(1) == KN_LEFT);
+        run(620);
+        CHECK(kn_client_flushed(&P[1].s.client) && st(1) == KN_LEFT);
+        run(200);
+        CHECK(kn_client_present(&P[0].s.client) == 1);
+    }
+    make(1, "Bob", 1, 1); P[1].cut = 1;                 /* no server: give up soon */
+    join(1); run(50);
+    uint32_t sent = P[1].s.client.stats.packets_out;
+    kn_client_leave(&P[1].s.client, KN_BYE_LEFT, now);
+    CHECK(!kn_client_flushed(&P[1].s.client));
+    run(580);
+    CHECK(!kn_client_flushed(&P[1].s.client));
+    run(60);
+    CHECK(kn_client_flushed(&P[1].s.client) && P[1].s.client.stats.packets_out == sent);
+}
+
 static void direct(peer *p, kn_msg *m)
 {
     uint8_t buf[KN_MAX_DATAGRAM];
@@ -225,7 +255,7 @@ static void packet_tests(void)
     CHECK(st(0) == KN_REFUSED && strstr(kn_client_error_text(c), "version"));
 }
 
-/* Things a server does during a game, one packet at a time. */
+/* Things a server does, one packet at a time. */
 static int byes, drop_acks, start_acks, desyncs_seen;
 static void count_send(void *u, const uint8_t *d, size_t n)
 {
@@ -337,10 +367,84 @@ static void server_tests(void)
         direct(&P[0], &m);
         direct(&P[0], &m);
         CHECK(st(0) == KN_SERVER_ENDED && byes == 0);
-        CHECK(strstr(kn_client_error_text(c), reason ? "lost contact" : "closed"));
+        CHECK(strstr(kn_client_error_text(c), reason ? "dropped" : "closed"));
         now += 6000;
         kn_client_update(c, now);
         CHECK(st(0) == KN_SERVER_ENDED && kn_client_join(c, 8, now) == 0);
+    }
+}
+
+static void lobby(uint32_t seq, uint8_t state, uint8_t present, uint8_t leader)
+{
+    kn_msg m = from_server(KN_LOBBY);
+    m.u.lobby.seq = seq; m.u.lobby.state = state; m.u.lobby.present_mask = present; m.u.lobby.leader_slot = leader;
+    for (int i = 0; i < KN_SLOTS; i++)
+        if (present >> i & 1) { m.u.lobby.tags[i].len = 1; m.u.lobby.tags[i].text[0] = 'x'; }
+    direct(&P[0], &m);
+}
+
+static void chunk(const uint8_t *save, uint32_t len)    /* one that fits into a single chunk */
+{
+    kn_msg m = from_server(KN_SAVE_CHUNK);
+    m.u.chunk.save_crc32 = kn_crc32(save, len); m.u.chunk.save_len = len;
+    m.u.chunk.count = 1; m.u.chunk.data_len = (uint16_t)len; m.u.chunk.data = save;
+    direct(&P[0], &m);
+}
+
+/* Starts that cross with a change of leader, an abandoned start or an older save. */
+static void start_tests(void)
+{
+    static const uint8_t mine[700] = { 1 }, old[600] = { 2 }, new[500] = { 3 };
+    kn_client *c = &P[0].s.client;
+    for (int kind = 0; kind < 4; kind++) {
+        reset(4, 0, 0);
+        make(0, "Ann", 1, 1);
+        c->cfg.send = count_send;
+        byes = 0;
+        CHECK(kn_client_join(c, 7, now) == 0);
+        kn_msg m = from_server(KN_WELCOME);
+        m.u.welcome.nonce = 7; m.u.welcome.slot = 1; m.u.welcome.max_players = 4;
+        direct(&P[0], &m);
+        lobby(1, KN_LOBBY_WAITING, 6, 1);
+        if (kind < 3) CHECK(kn_client_start(c, mine, sizeof mine, now) == 0 && st(0) == KN_REQUESTING);
+        if (kind == 0) {                /* someone took slot 0: that is the leader now */
+            lobby(2, KN_LOBBY_WAITING, 7, 0);
+            CHECK(st(0) == KN_LOBBY_JOINED && !kn_client_can_start(c));
+        } else if (kind == 1) {         /* and has pressed Start already */
+            lobby(2, KN_LOBBY_SENDING, 7, 0);
+            CHECK(st(0) == KN_DOWNLOADING);
+            chunk(new, sizeof new);
+            CHECK(c->save_ready && c->save_len == sizeof new);
+        } else if (kind == 2) {         /* abandoned, then a late copy of the request arrives */
+            lobby(2, KN_LOBBY_SENDING, 6, 1);
+            CHECK(st(0) == KN_UPLOADING);
+            lobby(3, KN_LOBBY_WAITING, 2, 1);
+            CHECK(st(0) == KN_LOBBY_JOINED);
+            lobby(4, KN_LOBBY_SENDING, 6, 1);
+            CHECK(st(0) == KN_UPLOADING && c->save_crc == kn_crc32(mine, sizeof mine) && c->chunk_total == 1);
+            uint32_t sent = c->stats.packets_out;
+            now += 100; kn_client_update(c, now);
+            CHECK(c->stats.packets_out > sent && !memcmp(P[0].save_buf, mine, sizeof mine));
+        } else {                        /* late chunks of an older save after ours is complete */
+            lobby(2, KN_LOBBY_SENDING, 7, 0);
+            chunk(new, sizeof new);
+            now += 2000;
+            for (int i = 0; i < 3; i++) chunk(old, sizeof old);
+            CHECK(c->save_ready && c->save_len == sizeof new && !memcmp(P[0].save_buf, new, sizeof new));
+            chunk(new, sizeof new);
+            now += 2000;
+            for (int i = 0; i < 3; i++) chunk(old, sizeof old);
+            CHECK(c->save_len == sizeof new);
+            chunk(old, sizeof old);     /* the fourth in a row: that is the current one */
+            CHECK(c->save_ready && c->save_len == sizeof old);
+        }
+        /* Not hearing the server any more: say goodbye, it may still hear us. */
+        now = c->last_rx + 4999; kn_client_update(c, now);
+        CHECK(st(0) != KN_TIMED_OUT && byes == 0);
+        now += 1; kn_client_update(c, now);
+        CHECK(st(0) == KN_TIMED_OUT && byes == 1);
+        now += 20; kn_client_update(c, now); now += 20; kn_client_update(c, now);
+        CHECK(byes == 3 && kn_client_flushed(c) && st(0) == KN_TIMED_OUT);
     }
 }
 
@@ -518,8 +622,10 @@ static void fuzz(void)
 int main(void)
 {
     lobby_tests();
+    cancel_tests();
     packet_tests();
     server_tests();
+    start_tests();
     transfer_tests();
     fuzz();
     printf("test_client: ok\n");

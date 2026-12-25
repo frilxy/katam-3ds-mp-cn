@@ -408,6 +408,50 @@ static void test_touch(void) {
     tap(20, 212, &four);
     CHECK(m.follow == 0 && m.shown.area == 1);
 
+    // Kirby moves on to another area while an old one is open: back after two seconds without touch.
+    static const char *const how[] = {"drag", "area", "held", "again", "world", "same"};
+    for (int k = 0; k < 6; k++) {
+        use(1);
+        int to = area_first[4];
+        if (k == 0 || k == 2) drag(160, 120, 3, 0, 10); // looks around in the old area
+        if (k == 1 || k == 3) tap(10, 10, &one);
+        if (k == 4) tap(200, 220, &one);
+        if (k == 5) for (int a = 1; a < 4; a++) tap(310, 10, &one); // already looks where Kirby goes
+        frames(5, &one);
+        CHECK(m.alone);
+        View was = m.wanted;
+        MapInput held = {true, 190, 120};
+        set_room(0, rooms[to].id);
+        for (int i = 0; i < STEADY; i++) frame(k == 2 ? &held : NULL, &one);
+        CHECK(known.kirby[0].index == to && same_view(m.wanted, was));
+        if (k == 2) { // as long as the finger is down
+            for (int i = 0; i < 900; i++) frame(&(MapInput){true, (int16_t)(190 + i / 4 % 9), 120}, &one);
+            CHECK(same_view(m.wanted, was));
+            frames(GRACE + 1, &one);
+        }
+        if (k == 3) { // a new choice after the move counts as before
+            tap(10, 10, &one);
+            was = m.wanted;
+        }
+        frames(MOVED_ON - 10 - (k == 3 ? 60 : 0), &one);
+        CHECK(same_view(m.wanted, was));
+        frames(12, &one);
+        bool back = same_view(m.wanted, (View){VIEW_AREA, 4});
+        if (back != (k < 3 || k == 5)) printf("%s\n", how[k]);
+        CHECK(back == (k < 3 || k == 5));
+        CHECK(k != 5 || m.alone > MOVED_ON); // looking where Kirby is now is no reason to hurry
+        frames(LOOK_AWAY + 100, &one);
+        CHECK(m.shown.area == 4 && !m.alone && !m.moved_on);
+        // A bonus game and back is no move.
+        tap(10, 10, &one);
+        set_room(0, 0x3D4);
+        frames(40, &one);
+        set_room(0, rooms[to].id);
+        frames(MOVED_ON + 60, &one);
+        CHECK(m.shown.area == 3 && !m.moved_on);
+    }
+    use(1);
+
     // Doors on the world map.
     int opened = 0;
     for (unsigned d = 1; d < DOORS; d++) {
@@ -539,9 +583,22 @@ static void test_scenes(void) {
     put16(0x0203897C, 0);
     frames(120, &one);
     CHECK(m.shown.kind == VIEW_IDLE);
+    CHECK(m.opening && !m.note_new && m.note_w[0] && m.note_w[1]);
+    MapDrawList full = list;
+    int lines = 0;
+    for (int k = 0; k < full.count; k++) lines += full.quads[k].tex == MAP_TEX_ATLAS && full.quads[k].v >= 128 && full.quads[k].v < 144;
+    CHECK(lines == 2);
+    for (int x = 8; x < 320; x += 16) // nothing to press
+        for (int y = 8; y < 240; y += 16) {
+            tap(x, y, &one);
+            CHECK(m.shown.kind == VIEW_IDLE && m.wanted.kind == VIEW_IDLE && !m.alone && m.chosen < 0 && m.opening && !m.far);
+        }
+    put16(0x0203897C, 1); // with the chest of the opening the game shows the world map there
+    frames(120, &one);
+    CHECK(m.shown.kind == VIEW_WORLD && !m.opening);
     memcpy(ram, state[2], RAM);
     frames(120, &one);
-    CHECK(m.shown.kind == VIEW_AREA && m.shown.area == 2);
+    CHECK(m.shown.kind == VIEW_AREA && m.shown.area == 2 && !m.opening);
     memset(ram + 0x40000 + 0x19F0, 0, 0xA00); // all tasks gone: back at the title
     frames(120, &one);
     CHECK(m.shown.kind == VIEW_IDLE);
@@ -669,6 +726,11 @@ static void make_pictures(void) {
     choose(area_first[3]);
     frames(8, &one);
     picture("note_2");
+    use(1);
+    set_room(0, 0x323), set_room(1, 0x323), set_room(2, 0x323), set_room(3, 0x323);
+    put16(0x0203897C, 0);
+    frames(140, &one);
+    picture("opening");
     memset(ram, 0, RAM);
     map_reset();
     frames(140, &one);

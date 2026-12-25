@@ -20,6 +20,7 @@ enum {
     GRACE = 2, // frames a finger may be lost
     BACK_TO_ME = 10 * 60, // frames without touch until the map follows the player again
     LOOK_AWAY = 20 * 60, // the same while another area or the world is open
+    MOVED_ON = 2 * 60, // the same once the player has gone to another area meanwhile
 
     LABEL_FIRST = 0x08361A58,
     LABEL_COUNT = 0x08361A6E,
@@ -51,6 +52,9 @@ static struct {
     int lo_x, hi_x, lo_y, hi_y; // limits of the camera, at the large scale
     int follow; // slot, or -1
     int alone; // frames until the map is automatic again, 0 = it is
+    bool moved_on; // the player changed areas while an area without them was open
+    uint8_t my_area; // last area of the player that has a place on a map
+    bool opening; // before the first area: no map yet
     int chosen; // room, or -1
     Label label[20];
     int labels;
@@ -138,13 +142,15 @@ static bool world_spot(int slot, Point *p) {
     return false;
 }
 
+static bool in_bonus_game(const KirbyView *k) { return k->area == 10 && k->room >= BONUS_ROOMS; }
+
 static View view_of(int slot) {
     const KirbyView *k = &known.kirby[slot];
     Point p;
     if (!known.playing) return (View){VIEW_IDLE, 1};
     if (k->index >= 0) return (View){VIEW_AREA, k->area};
-    if (k->area == 0 && !mapped(0)) return (View){VIEW_IDLE, 1}; // the opening has no map either
-    if (world_spot(slot, &p) || (k->area == 10 && k->room < BONUS_ROOMS)) return (View){VIEW_WORLD, 0};
+    if (k->area == 0 && !mapped(0)) return (View){VIEW_IDLE, 1}; // the game has no map there either
+    if (world_spot(slot, &p) || (k->area == 10 && !in_bonus_game(k))) return (View){VIEW_WORLD, 0};
     return m.wanted; // a bonus game or a scene: stay where the player came from
 }
 
@@ -260,6 +266,7 @@ static void look_at(View v, int follow) {
     m.wanted = v;
     m.follow = follow;
     m.run_x = m.run_y = 0;
+    m.moved_on = false;
     if (m.chosen >= 0) choose(-1);
 }
 
@@ -598,7 +605,16 @@ static void draw_note(void) {
     if (c < 0) return;
     Box b = cell_room(c);
     cell(b, 2 + (32 - b.w) / 2, BTN_Y + (32 - b.h) / 2);
-    for (int i = 0; i < 2; i++) cell_part(cell_note(i), 0, 0, m.note_w[i], 11, 38, BTN_Y + 4 + i * 13, 0);
+    for (int i = 0; i < 2; i++)
+        if (!(m.note_new >> i & 1)) cell_part(cell_note(i), 0, 0, m.note_w[i], 11, 38, BTN_Y + 4 + i * 13, 0);
+}
+
+static void draw_opening(void) {
+    int x = MID_X - (m.note_w[0] + 3 + m.note_w[1]) / 2;
+    plain(0, WIN_Y + WIN_H, 320, BAR_H, 0x70FFFFFF);
+    if (m.note_new) return;
+    cell_part(cell_note(0), 0, 0, m.note_w[0], 11, x, BTN_Y + 11, 0);
+    cell_part(cell_note(1), 0, 0, m.note_w[1], 11, x + m.note_w[0] + 3, BTN_Y + 11, 0);
 }
 
 static void draw_button(int what, int b, int x) {
@@ -631,6 +647,7 @@ static void draw_all(void) {
             if (m.shown.kind == VIEW_AREA) draw_button(HIT_ZOOM, BTN_ZOOM, LIST_W + BTN_W);
             draw_button(HIT_FIND, BTN_FIND, LIST_W + 2 * BTN_W);
         } else {
+            if (m.opening) draw_opening();
             static const int8_t hop[8] = {0, 2, 3, 3, 2, 0, 0, 0};
             for (int s = 0; s < MAP_PLAYERS; s++)
                 head(s, 112 + s * 32, 160 - hop[((m.clock >> 2) + 24 - (unsigned)s * 2) & 7] * ((m.clock >> 5) % 4 == 0));
@@ -708,6 +725,26 @@ static bool view_step(void) {
     return !tex_step(); // a map found just now is drawn in without a fade
 }
 
+// Before the first area the game has no map. Says so instead of looking broken.
+static bool opening_step(void) {
+    bool now = known.playing && known.kirby[m.local].area == 0 && !mapped(0) && m.shown.kind == VIEW_IDLE;
+    if (now == m.opening) return false;
+    m.opening = now;
+    if (now) {
+        strcpy(m.note[0], "THE MAP OPENS IN");
+        strcpy(m.note[1], "RAINBOW ROUTE");
+        m.note_new = 3;
+    }
+    return true;
+}
+
+static void notice_new_area(void) {
+    const KirbyView *k = &known.kirby[m.local];
+    if (k->area == NO_AREA || in_bonus_game(k) || k->area == m.my_area) return;
+    m.my_area = k->area;
+    m.moved_on = m.alone && m.wanted.kind == VIEW_AREA && !same_view(m.wanted, view_of(m.local));
+}
+
 bool map_update(const MapInput *in, const MapPlayers *players) {
     if (!m.ready) return false;
     int32_t x = (m.cam_x + 128) >> 8, y = (m.cam_y + 128) >> 8;
@@ -725,7 +762,9 @@ bool map_update(const MapInput *in, const MapPlayers *players) {
         tex_area_changed();
         if (m.chosen >= 0) choose(m.chosen);
     }
+    notice_new_area();
     touch_step(in);
+    if (m.moved_on && m.alone > MOVED_ON) m.alone = MOVED_ON;
     if (m.press_time) m.press_time--;
     if (!known.playing) {
         m.alone = 0, m.chosen = -1, m.follow = m.local;
@@ -734,8 +773,10 @@ bool map_update(const MapInput *in, const MapPlayers *players) {
         if (m.chosen >= 0) choose(-1);
         m.follow = m.local;
         m.wanted = view_of(m.local);
+        m.moved_on = false;
     }
     change |= view_step();
+    change |= opening_step();
     if (m.prepared) camera_step();
     change |= tex_animate();
     // The hopping frame, arrows and idle Kirbys move in steps of 8 or 4 frames.
@@ -762,6 +803,7 @@ void map_reset(void) {
     m.chosen = -1;
     m.shown = m.wanted = (View){VIEW_IDLE, 1};
     m.version = known.version;
+    m.my_area = NO_AREA;
     quads = 0;
     if (!ready) return;
     find_limits();

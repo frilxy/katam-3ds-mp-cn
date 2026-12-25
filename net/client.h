@@ -76,7 +76,8 @@ typedef struct {
     uint64_t token;
     uint8_t slot;                   /* KN_SLOT_NONE until welcomed */
     uint32_t last_rx, last_hello, last_ping, last_request;
-    int hello_sent, ping_sent, request_sent;
+    unsigned hellos, answers;       /* HELLOs sent, WELCOMEs and REFUSEs received */
+    int ping_sent, request_sent;
 
     int have_lobby;
     kn_lobby_msg lobby;
@@ -84,6 +85,8 @@ typedef struct {
     int byes_left;
     uint32_t last_bye;
     uint8_t bye_reason, server_bye_reason;
+    int cancelling;                 /* left with a HELLO unanswered: it may still get us a slot */
+    uint32_t cancelled_at;
 
     uint8_t refuse_reason;
     char refuse_text[KN_TEXT_MAX + 1];
@@ -98,6 +101,7 @@ typedef struct {
     uint8_t chunk_sent[KN_BITMAP_SIZE];
     uint32_t upload_clock;
     uint32_t chunk_good_at;         /* download: last chunk of the current save */
+    unsigned chunk_strange;         /* download: chunks of another save since then */
     int save_ready, ack_due;
 
     uint32_t game_id;
@@ -115,9 +119,11 @@ int kn_client_join(kn_client *c, uint32_t nonce, uint32_t now_ms);
 /* Leader only, with 2+ players present. Copies the save. Returns 0 if accepted. */
 int kn_client_start(kn_client *c, const uint8_t *save, uint32_t len, uint32_t now_ms);
 
-/* Sends BYE and stops. BYE goes out 3 times, 20 ms apart: keep calling
- * kn_client_update() until kn_client_flushed() returns 1 before closing the
- * socket, about 40 ms. Closing at once only risks a slower exit for the others. */
+/* Sends BYE and stops. BYE goes out 3 times, 20 ms apart. Without an answer to
+ * a HELLO the server may still give us a slot: then BYE follows a WELCOME that
+ * comes within 600 ms. So before closing the socket, keep calling kn_client_recv()
+ * and kn_client_update() until kn_client_flushed() returns 1. Closing at once only
+ * makes the others wait for the server's timeout. */
 void kn_client_leave(kn_client *c, kn_client_bye reason, uint32_t now_ms);
 int kn_client_flushed(const kn_client *c);
 

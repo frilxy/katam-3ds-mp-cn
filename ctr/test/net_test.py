@@ -5,7 +5,7 @@ usage: net_test.py <net_peer> <katam_server.py> [seconds per game] [only cases w
 Everything stays on 127.0.0.1. A proxy between peers and server adds delay,
 jitter and loss. Starts and stops its own processes only.
 """
-import concurrent.futures, heapq, os, random, re, select, signal, socket, subprocess, sys, threading, time
+import concurrent.futures, glob, heapq, os, random, re, select, signal, socket, subprocess, sys, tempfile, threading, time
 
 PEER, SERVER = sys.argv[1:3]
 ENV = dict(os.environ, ASAN_OPTIONS="abort_on_error=0:allocator_may_return_null=1")
@@ -23,7 +23,7 @@ ERRORS = {
     "lost": "The connection to the server was lost.",
     "closed": "The server was closed.",
     "memory": "Not enough memory for online play.",
-    "removed": "The server heard nothing from this console for 5 seconds and removed it. Check the wireless connection.",
+    "removed": "The server dropped the connection. Try joining again.",
 }
 
 
@@ -98,9 +98,9 @@ class Game:
         return outs, self.server.communicate(timeout=10)[0]
 
 
-def start_peer(port, tag, **options):
+def start_peer(port, tag, program=PEER, **options):
     args = [x for k, v in options.items() for x in ("--" + k.replace("_", "-"), str(v))]
-    return subprocess.Popen([PEER, str(port), tag, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
+    return subprocess.Popen([program, str(port), tag, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
 
 
 def collect(p, timeout):
@@ -113,7 +113,7 @@ def collect(p, timeout):
 
 def expect(ok, what, outs, log=""):
     if not ok:
-        raise AssertionError("%s\n%s\nserver:\n%s" % (what, "\n---\n".join(o[-1500:] for o in outs), log[-1500:]))
+        raise AssertionError("%s\n%s\nserver:\n%s" % (what, "\n---\n".join(o[-3000:] for o in outs), log[-1500:]))
 
 
 def hashes(out):
@@ -165,6 +165,30 @@ def desync():
         expect(re.search(r"^EVENT 12 \d+ 3 ", o, re.M) and "slots that differ" in o, "both log it", outs, log)
         expect(o.count("NOTICE") == 1 and "DONE" in o, "told once, and play goes on", outs, log)
     return "first at frame " + re.search(r"^EVENT 12 (\d+)", outs[0], re.M)[1]
+
+
+def desync_in_logs():
+    """The same from the log files of both consoles, as tools/diag.py reads them."""
+    peer = PEER + "_log"
+    if not os.path.exists(peer):
+        return "SKIPPED, no " + os.path.basename(peer)
+    with tempfile.TemporaryDirectory() as top:
+        g, dirs = Game(delay=60, jitter=5, loss=1), [os.path.join(top, "p%d" % (i + 1)) for i in range(2)]
+        for i, d in enumerate(dirs):
+            os.mkdir(d)
+            g.peers.append(start_peer(g.port, "Peer%d" % (i + 1), peer, players=2, frames=600, log=d,
+                                      **({"corrupt_at": 305, "part": 4} if i else {})))
+            time.sleep(0.4)
+        outs, log = g.finish(60)
+        healthy(outs, log)
+        files = [glob.glob(os.path.join(d, "**", "*.kdg"), recursive=True) for d in dirs]
+        expect(all(len(f) == 1 for f in files), "one log each: %s" % files, outs, log)
+        tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools/diag.py")
+        said = subprocess.run([sys.executable, tool, "compare", files[0][0], files[1][0]], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, env=ENV).stdout
+        expect("First difference at frame 360, equal at frame 300." in said and "Different regions: piece4\n" in said
+               and "The inputs are the same" in said, "diag.py names the place", [said, *outs], log)
+    return "diag.py compare: frame 360, only the damaged part, equal inputs"
 
 
 def one_error(out, name, others=()):
@@ -298,11 +322,13 @@ def many_joins():
         g.join("Peer%d" % (i + 1), players=2, frames=300, joins=50 if i else 0)
     outs, log = g.finish(120)
     sessions(outs, log, 1)
-    joined, left = (len(re.findall(r"\(Peer2\) " + what, log)) for what in ("joined", "left"))
-    expect(joined >= 45 and joined == left and "timed out" not in log, "%d joined, %d left" % (joined, left), outs, log)
-    n = re.search(r"^JOINS (\d+) left while connecting (\d+) in the lobby (\d+) after an error (\d+)", outs[1], re.M)
-    expect(n and n[4] == "0" and int(n[2]) > 5 and int(n[3]) > 5, "left at different moments", outs, log)
-    return "%s times: %s while connecting, %s in the lobby; no slot left behind, then a game" % (n[1], n[2], n[3])
+    expect("timed out" not in log, "every slot was given back", outs, log)
+    # A slot still held by an earlier join would show up as a third player.
+    expect("START mask 3 " in outs[0] and "slot 1 leader 0 players 0=Peer1 1=Peer2" in outs[1], "two players", outs, log)
+    n = re.search(r"^JOINS (\d+) left while connecting (\d+) in the lobby (\d+) while starting (\d+) after an error (\d+)", outs[1], re.M)
+    # Refused now and then: the start with the previous self is not cancelled yet.
+    expect(n and all(int(n[k]) >= 5 for k in (2, 3, 4)) and int(n[5]) <= 15, "left at different moments", outs, log)
+    return "left %s connecting, %s in the lobby, %s starting, %s refused; no slot stayed taken" % n.groups()[1:]
 
 
 def no_memory():
@@ -340,6 +366,7 @@ CASES = [
     ("3 players, one vanishes", play, (3, {"vanish_at": 700}), dict(delay=100, jitter=10, loss=2)),
     ("2 players, one leaves", play, (2, {"leave_at": 500}), dict(delay=60, jitter=5, loss=1)),
     ("desync", desync, (), {}),
+    ("desync, from the logs", desync_in_logs, (), {}),
     ("refusals", refusals, (), {}),
     ("odd answers", odd_answers, (), {}),
     ("server closed in play", server_ends, (signal.SIGINT,), {}),

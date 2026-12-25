@@ -8,6 +8,8 @@
  *                    bot the same value to get MS between any two of them.
  *     --jitter MS    +- variation of that delay
  *     --loss P       percent lost, player to player (split the same way)
+ *     --link NAME    this bot's connection to the server, from link.h, instead
+ *                    of the three above
  *     --rollback N   rollback limit (default 12)
  *     --save N       bytes of save data the leader uploads (default 5000)
  *     --quit-at F    leave with BYE at frame F
@@ -22,8 +24,8 @@
 #include "../session.h"
 #include "../udp.h"
 #include "toy.h"
+#include "link.h"
 
-#include <math.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -34,6 +36,11 @@ static delayed outq[QUEUE], inq[QUEUE];
 static kn_udp udp;
 static uint64_t R;
 static double delay_ms, jitter_ms, loss;
+static const link_profile *profile;
+static link_state link_now;
+static double pace_sum;
+static uint32_t pace_ticks, pace_swings;
+static int swinging;
 static toy_state live, snaps[KN_RB_MAX_SLOTS];
 static kn_session S;
 static uint8_t save_buf[KN_SAVE_MAX], my_save[KN_SAVE_MAX];
@@ -48,16 +55,23 @@ static double now_us(void)
 }
 
 static uint32_t to_ms(double us) { return (uint32_t)(uint64_t)(us / 1000); }
-static double unit(void) { return (double)(rnd(&R) >> 11) / 9007199254740992.0; }
+static double unit(void) { return link_unit(&R); }
 
 static void enqueue(delayed *q, const uint8_t *data, size_t len)
 {
-    if (unit() < 1 - sqrt(1 - loss)) return;
-    double ms = delay_ms / 2 + (unit() - 0.5) * jitter_ms;
+    double at = now_us();
+    if (profile) {
+        at = link_arrival(&link_now, profile, q == outq ? LINK_UP : LINK_DOWN, at, &R);
+        if (at < 0) return;
+    } else {
+        if (unit() < 1 - sqrt(1 - loss)) return;
+        double ms = delay_ms / 2 + (unit() - 0.5) * jitter_ms;
+        if (ms > 0) at += ms * 1000;
+    }
     for (int i = 0; i < QUEUE; i++) {
         if (q[i].used) continue;
         q[i].used = 1;
-        q[i].at = now_us() + (ms > 0 ? ms * 1000 : 0);
+        q[i].at = at;
         q[i].len = len;
         memcpy(q[i].data, data, len);
         return;
@@ -67,7 +81,7 @@ static void enqueue(delayed *q, const uint8_t *data, size_t len)
 static void on_send(void *u, const uint8_t *d, size_t n)
 {
     (void)u;
-    if (delay_ms <= 0 && jitter_ms <= 0 && loss <= 0) kn_udp_send(&udp, d, n);
+    if (!profile && delay_ms <= 0 && jitter_ms <= 0 && loss <= 0) kn_udp_send(&udp, d, n);
     else enqueue(outq, d, n);
 }
 
@@ -126,7 +140,7 @@ static void on_trace(void *u, const kn_trace *ev)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: bot <ip> <port> <tag> [--players N] [--frames N] [--loss P] [--delay MS] [--jitter MS]\n"
+    fprintf(stderr, "usage: bot <ip> <port> <tag> [--players N] [--frames N] [--loss P] [--delay MS] [--jitter MS] [--link NAME]\n"
                     "           [--rollback N] [--save N] [--quit-at F] [--die-at F] [--corrupt-at F]\n"
                     "           [--rom N] [--build N] [--wait SEC]\n");
     return 1;
@@ -142,6 +156,10 @@ int main(int argc, char **argv)
         char *end;
         if (i + 1 >= argc) return usage();
         const char *o = argv[i];
+        if (!strcmp(o, "--link")) {
+            if (!(profile = link_find(argv[i + 1]))) return usage();
+            continue;
+        }
         double v = strtod(argv[i + 1], &end);
         if (*end || !(v >= 0 && v < 4e9)) return usage();
         if (!strcmp(o, "--players")) players = (int)v;
@@ -240,7 +258,15 @@ int main(int argc, char **argv)
                 if (i != cl->slot && (S.rb.live_mask >> i & 1) && S.rb.peer_ack[i] < frames) done = 0;
             if (done) { kn_client_leave(cl, KN_BYE_LEFT, ms); break; }
         }
-        next += 1e6 / 59.7275 * (1 + kn_rb_pace_ppm(&S.rb) / 1e6);
+        int32_t ppm = kn_rb_pace_ppm(&S.rb);
+        ppm = ppm < -1700 ? -1700 : ppm > 20000 ? 20000 : ppm;     /* as in ctr/source/pacing.h */
+        if (st == KN_PLAYING) {
+            pace_ticks++;
+            pace_sum += abs(ppm);
+            if (abs(ppm) > 3000 && !swinging) swinging = 1, pace_swings++;
+            if (abs(ppm) < 1000) swinging = 0;
+        }
+        next += 1e6 / 59.7275 * (1 + ppm / 1e6);
     }
     while (!kn_client_flushed(cl)) {    /* the rest of the BYEs */
         kn_client_update(cl, to_ms(now_us()));
@@ -257,6 +283,8 @@ int main(int argc, char **argv)
                r->rollbacks, r->rollbacks ? (double)r->replayed_frames / r->rollbacks : 0.0, r->max_depth,
                r->replayed_frames, r->stalls,
                finished > 0 ? frames / ((finished - started) / 1e6) : 0.0, kn_client_rtt_ms(cl));
+        printf("rollbacks per minute %.0f, mean correction %.3f%%, swings %u\n",
+               r->rollbacks * 3583.65 / (S.rb.frame ? S.rb.frame : 1), pace_sum / (pace_ticks ? pace_ticks : 1) / 1e4, pace_swings);
         printf("packets in %u, out %u, rejected %u, late %u, lost about %u, unusable inputs %u\n",
                c->packets_in, c->packets_out, c->rejected, c->input_late, c->input_lost, S.bad_inputs);
     }

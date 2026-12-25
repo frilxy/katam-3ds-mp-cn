@@ -39,7 +39,6 @@ async function state(n, what) {
     if (what.dress) run(0x10, 6), run(0x20, 30); // walking loads the colours of the hats
     fs.writeFileSync(name + '.bin', Buffer.concat([c.bytes('ewram'), c.bytes('iwram')]));
     const save = (tag) => {
-        if (tag !== 'world') fixBigRooms(c, tag), run(0, 1);
         const p = c.m._NodeFramebuffer(), rgb = Buffer.alloc(240 * 160 * 3), v = c.bytes('vram');
         for (let i = 0; i < 240 * 160; i++) for (let j = 0; j < 3; j++) rgb[i * 3 + j] = h8[p + i * 4 + j];
         fs.writeFileSync(`${name}_${tag}.bin`, Buffer.concat([v.subarray(0xc000, 0x10000), c.bytes('pltt'), c.bytes('oam'), rgb]));
@@ -69,35 +68,6 @@ async function state(n, what) {
     run(KEY.SELECT, 3); run(0, 60);
     save('world');
     console.log(name, 'rooms', at.map((r) => r.toString(16)).join(' '), 'maps', shown.join(''));
-}
-// Unpacks a run-length block of the ROM.
-function unpack(c, p) {
-    const out = [], size = c.u32(p) >>> 8;
-    for (p += 4; out.length < size;) {
-        const f = c.u8(p++);
-        if (f & 0x80) { for (let i = 0; i < (f & 0x7f) + 3; i++) out.push(c.u8(p)); p++; }
-        else for (let i = 0; i <= f; i++) out.push(c.u8(p++));
-    }
-    return out;
-}
-// The pause map writes 32 px rooms with 16-bit writes to odd addresses. A GBA rounds such an address
-// down; this build does not, so the room lands one tile too far right and spoils the two tiles after
-// it. Puts all of them back: a small room next to it (tiles 1-12, in pairs) still has its right half.
-function fixBigRooms(c, a) {
-    const h8 = c.m.HEAPU8, mapped = c.u16(TREASURES + 0x1c) >> a & 1;
-    const paths = unpack(c, 0x0835eef8 + c.u32(0x0835eecc + 4 * (mapped ? a : 0)));
-    const first = c.u16(0x083611d0 + 2 * a), n = c.u8(0x083611e6 + a);
-    for (let i = first; i < first + n; i++) {
-        const p = 0x08361220 + 8 * i, col = c.u8(p + 4), row = c.u8(p + 5);
-        if (!c.u8(p + 3)) continue;
-        for (let y = row; y < row + 4; y++) {
-            const at = 0x0600c000 + 128 * y + col, half = h8[at + 6];
-            if (h8[at + 1] === paths[128 * y + col + 1]) continue; // not drawn
-            h8.copyWithin(at, at + 1, at + 5);
-            h8[at + 4] = paths[128 * y + col + 4];
-            h8[at + 5] = half >= 1 && half <= 12 ? half - 1 : paths[128 * y + col + 5];
-        }
-    }
 }
 function rooms(c, a) {
     const first = c.u16(0x083611d0 + 2 * a), n = c.u8(0x083611e6 + a), out = [];
