@@ -8,55 +8,13 @@ import socket
 import statistics
 import subprocess
 import sys
-import threading
 import time
 import unittest
 import zlib
 
 from helpers import *
-from helpers import SERVER_DIR, ks
-
-SCRIPT = os.path.join(SERVER_DIR, "katam_server.py")
-
-
-class Server:
-    def __init__(self, *args):
-        self.process = subprocess.Popen(
-            [sys.executable, "-B", SCRIPT, "--port", "0"] + list(args),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-        self.lines = []
-        self.port = None
-        for line in self.process.stdout:
-            self.lines.append(line)
-            found = re.search(r"Listening on UDP port (\d+)", line)
-            if found:
-                self.port = int(found.group(1))
-            if "Ctrl-C" in line:
-                break
-        self.reader = threading.Thread(target=lambda: self.lines.extend(self.process.stdout))
-        self.reader.start()
-
-    def text(self):
-        return "".join(self.lines)
-
-    def stop(self, how=signal.SIGINT):
-        if self.process.poll() is None:
-            self.process.send_signal(how)
-        try:
-            code = self.process.wait(10)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            code = self.process.wait()
-        self.reader.join(10)
-        self.process.stdout.close()
-        return code
-
-
-def udp_socket():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", 0))
-    return s
-
+from igdsim import FakeRouter
+from helpers import SCRIPT, Server, ks, scratch_folder, udp_socket
 
 class CommandLine(unittest.TestCase):
     def run_script(self, *args):
@@ -78,7 +36,7 @@ class CommandLine(unittest.TestCase):
     def test_port_already_in_use(self):
         server = Server()
         try:
-            r = self.run_script("--port", str(server.port))
+            r = self.run_script("--port", str(server.port), "--bind", "127.0.0.1")
             self.assertEqual(r.returncode, 1)
             self.assertIn("already in use", r.stderr)
         finally:
@@ -98,6 +56,89 @@ class CommandLine(unittest.TestCase):
             self.assertFalse(address.startswith("127."))
 
 
+class Stopping(unittest.TestCase):
+    def test_players_are_told_and_exit_is_quick(self):
+        for how in (signal.SIGINT, signal.SIGTERM):
+            server = Server()
+            socks = [udp_socket() for _ in range(4)]
+            try:
+                for i, s in enumerate(socks):
+                    s.settimeout(2)
+                    s.sendto(hello(i), ("127.0.0.1", server.port))
+                    self.assertEqual(s.recv(2048)[5], WELCOME)
+                server.process.send_signal(how)
+                server.process.send_signal(how)     # an impatient second Ctrl-C
+                for s in socks:
+                    times = []
+                    while len(times) < 3:
+                        data = s.recv(2048)
+                        if data[5] == BYE:
+                            self.assertEqual(Packet(data).reason, 0)
+                            times.append(time.monotonic())
+                self.assertEqual(server.stop(), 0)
+                self.assertNotIn("Traceback", server.text())
+            finally:
+                for s in socks:
+                    s.close()
+                server.stop()
+
+
+class Logs(unittest.TestCase):
+    def test_log_option(self):
+        with scratch_folder() as folder:
+            path = os.path.join(folder, "server.log")
+            for _ in range(2):                      # the second run appends
+                server = Server("--log", path)
+                with udp_socket() as s:
+                    s.settimeout(2)
+                    s.sendto(hello(1, tag=b"Secret"), ("127.0.0.1", server.port))
+                    s.recv(2048)
+                server.stop()
+                self.assertIn("(Secret) joined from 127.0.0.1:", server.text())
+            with open(path) as f:
+                lines = f.read().splitlines()
+            self.assertEqual([re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} [+-]\d{4}  ", "", x)
+                              for x in lines if "started" not in x],
+                             ["Player 1 (slot 0) joined", "Server stopped"] * 2)
+            self.assertEqual(sum("Server started on UDP port" in x for x in lines), 2)
+
+    def test_size_limit_keeps_the_newest_lines(self):
+        with scratch_folder() as folder:
+            path = os.path.join(folder, "server.log")
+            log = ks.LogFile(path, limit=20000)
+            for i in range(3000):
+                log.write("line %d" % i)
+                self.assertLessEqual(os.path.getsize(path), 20000)
+                self.assertEqual(os.path.getsize(path), log.size)
+            log.write("x" * 100000)                 # shortened, and still a whole line
+            self.assertLess(os.path.getsize(path), 20000)
+            log.close()
+            log = ks.LogFile(path, limit=20000)     # still accepted as our own file
+            log.write("two\nlines")
+            log.close()
+            with open(path) as f:
+                text = f.read()
+            self.assertIn("line 2999", text)
+            self.assertNotIn("line 1000\n", text)
+            self.assertTrue(text.splitlines()[-1].endswith("  lines"))
+        self.assertEqual(ks.LOG_FILE_LIMIT, 5000000)
+
+    def test_unusable_files_are_refused_and_left_alone(self):
+        with scratch_folder() as folder:
+            other = os.path.join(folder, "letter.txt")
+            with open(other, "w") as f:
+                f.write("Dear friend")
+            for path in (other, folder, os.path.join(folder, "missing", "x.log")):
+                r = subprocess.run([sys.executable, "-B", SCRIPT, "--port", "0", "--log", path],
+                                   timeout=20, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   universal_newlines=True)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("Cannot start: the log file", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+            with open(other) as f:
+                self.assertEqual(f.read(), "Dear friend")
+
+
 class InternalErrors(unittest.TestCase):
     def test_a_bug_does_not_stop_the_server(self):
         lines = []
@@ -113,7 +154,7 @@ class InternalErrors(unittest.TestCase):
 class EndToEnd(unittest.TestCase):
     def test_four_players_over_a_bad_link(self):
         """Loss, jitter, duplication and reordering in both directions on real sockets."""
-        server = Server("--bind", "127.0.0.1")
+        server = Server()
         socks = [udp_socket() for _ in range(4)]
         try:
             link = Link(random.Random(11), 0.010, 0.025, 0.05)
@@ -152,6 +193,8 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(rest[0].hashes[frame], rest[1].hashes[frame])
             leader = next(c for c in clients if c.slot == 0)
             self.assertEqual({c.save for c in clients}, {leader.own_save})
+            server.process.send_signal(signal.SIGINT)
+            run_until(lambda: all(c.bye == 0 for c in rest), 5)
         finally:
             for s in socks:
                 s.close()
@@ -167,7 +210,12 @@ class Latency(unittest.TestCase):
     SAMPLES = 3000
 
     def test_forwarding_latency(self):
-        server = Server("--bind", "127.0.0.1")
+        """With every option on, and a router that keeps the port helper busy."""
+        with scratch_folder() as folder, FakeRouter(("upnp",), twist="http drip") as router:
+            self.measure(Server("--log", os.path.join(folder, "x.log"), "--open-port",
+                                "--test-router", router.argument()))
+
+    def measure(self, server):
         socks = [udp_socket() for _ in range(4)]
         for s in socks:
             s.settimeout(2)

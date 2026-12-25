@@ -109,5 +109,6 @@ slots have reported a frame; on a mismatch it prints and sends DESYNC once per g
 - **BYE:** sent 3 times, 20 ms apart, in both directions. Client reasons: 0 left, 1 app closed,
   2 error. Server reasons: 0 server closed, 1 timed out. A client accepts BYE only with its token.
 - **Order of refusal checks:** version, ROM, build, nametag, started, full.
+- **Version 0** is reserved for connection checks: a HELLO with version 0 always gets REFUSE with reason 1.
 - HELLO has slot 0xFF and token 0. Receivers ignore flags. loaded_mask includes the leader once its
   upload has passed the CRC. LOBBY seq never restarts while the server runs.

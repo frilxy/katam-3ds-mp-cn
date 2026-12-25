@@ -122,6 +122,35 @@ class Joining(Case):
         self.assertEqual(p.nonce, 42)
         self.refused(1, hello(42, version=0))
 
+    def test_connection_check_changes_nothing(self):
+        """katam_check.py sends a HELLO with version 0. Try it in every state."""
+        def snapshot():
+            r = self.b.relay
+            return ([dict(vars(c)) if c else None for c in r.slots], r.state, r.rom, r.build,
+                    r.save_len, r.missing, r.game_id, dict(r.drops), r.lobby_seq, r.desync,
+                    list(r.goodbyes))
+
+        def check():
+            before = repr(snapshot())
+            for player in self.b.relay.clients:
+                self.refused(1, hello(7, version=0), player.addr)
+            for size in (128, 1054, 1200):
+                self.refused(1, hello(7, version=0, size=size))
+            self.assertEqual(repr(snapshot()), before)
+        check()
+        players = [self.b.join() for _ in range(4)]             # full
+        check()
+        self.b.send(players[0], START_REQ, start_req_body(b"x"))
+        check()
+        self.b.send(players[0], SAVE_CHUNK, chunk_body(b"x", 0))
+        for p in players[1:]:
+            self.b.send(p, SAVE_ACK, save_ack_body(zlib.crc32(b"x"), 1))
+        self.assertEqual(self.b.relay.state, 2)
+        self.b.play(players[0], self.b.relay.game_id, 0, [1, 2])
+        check()
+        self.assertEqual(self.logged("Connection check from 203.0.113.9"), 1)
+        self.assertEqual(self.logged("Refused"), 0)
+
     def test_refuse_rom_and_build(self):
         self.b.join()
         self.refused(2, hello(9, rom=bytes(20)))
@@ -570,7 +599,62 @@ class Leaving(Case):
         self.b.tick(5)
         self.assertTrue(self.b.relay.empty)
         self.assertEqual((self.b.relay.state, self.b.relay.rom), (0, None))
+        self.b.run(0.1)
         self.assertEqual(self.b.tick(1), [])
+
+    def test_timed_out_client_is_told_three_times(self):
+        (a, b), start = self.b.begin()
+        self.b.run(4.9, [a])
+        self.b.now += 0.2
+        out = self.b.tick()
+        times = [self.b.now] * len(of_type(out, BYE))
+        for _ in range(50):
+            got = self.b.tick(0.001)
+            out += got
+            times += [self.b.now] * len(of_type(got, BYE))
+        self.assertEqual([round(100 * (t - times[0])) for t in times], [0, 2, 4])
+        byes = of_type(out, BYE)
+        self.assertEqual({(p.reason, p.token, p.slot) for p in byes}, {(1, b.token, 0xFF)})
+        self.assertEqual(of_type(out, BYE, a.addr), [])
+        self.assertEqual(self.b.relay.goodbyes, [])
+
+    def test_last_client_is_told_too(self):
+        p = self.b.join()
+        out = self.b.tick(5)
+        self.assertTrue(self.b.relay.empty)
+        self.assertFalse(self.b.relay.idle)
+        out += self.b.run(0.1)
+        self.assertEqual([(x.type, x.token, x.reason) for x, _ in out], [(BYE, p.token, 1)] * 3)
+        self.assertTrue(self.b.relay.idle)
+
+    def test_a_client_that_left_is_not_told_anything(self):
+        a, b = self.b.join(), self.b.join()
+        for reason, text in ((0, "left"), (1, "closed the game"), (2, "left because of an error"),
+                             (77, "left")):
+            p = self.b.join()
+            out = self.b.send(p, BYE, bytes([reason])) + self.b.run(0.1, [a, b])
+            self.assertEqual(of_type(out, BYE), [])
+            self.assertTrue(self.b.lines[-1].endswith(") " + text))
+            # The client sends BYE three times; the extra ones do nothing.
+            self.assertEqual(self.b.send(p, BYE, bytes([reason])), [])
+
+    def test_server_closing_tells_everyone_within_60_ms(self):
+        players, _ = self.b.begin(4)
+        self.b.sent.clear()
+        begin = self.b.now
+
+        def sleep(seconds):
+            self.b.now += seconds
+        ks.close(self.b.relay, lambda: self.b.now, sleep)
+        self.assertLessEqual(self.b.now - begin, 0.060)
+        out = [(Packet(d), a) for d, a in self.b.sent]
+        self.assertEqual(len(out), 12)
+        for p in players:
+            self.assertEqual([(x.type, x.reason, x.token) for x, a in out if a == p.addr],
+                             [(BYE, 0, p.token)] * 3)
+
+    def test_closing_an_empty_server_does_not_wait(self):
+        ks.close(self.b.relay, lambda: self.b.now, lambda s: self.fail("waited"))
 
     def test_bye_in_the_lobby_sends_no_drop(self):
         a, b = self.b.join(), self.b.join()
@@ -623,6 +707,35 @@ class Desync(Case):
         self.assertEqual(self.logged("DESYNC at frame 60"), 1)
         self.assertEqual(self.logged("DESYNC"), 1)
 
+    def test_desync_is_sent_ten_times_100_ms_apart(self):
+        self.report(0, 59, 1)
+        self.report(1, 59, 2)
+        out = self.report(2, 59, 1)
+        first = self.b.now
+        times = {p.addr: [0] for p in self.players}
+        for _ in range(1500):
+            got = self.b.tick(0.001)
+            for p, addr in got:
+                if p.type == DESYNC:
+                    times[addr].append(round(100 * (self.b.now - first)))
+            out += got
+        for p in self.players:
+            self.assertEqual(times[p.addr], list(range(0, 100, 10)))
+            copies = of_type(out, DESYNC, p.addr)
+            self.assertEqual({x.body for x in copies}, {copies[0].body})
+            self.assertEqual({x.token for x in copies}, {p.token})
+        self.assertIsNone(self.b.relay.desync)
+
+    def test_desync_repeats_end_with_the_game(self):
+        for i in range(3):
+            self.report(i, 59, i)
+        out = self.b.send(self.players[0], BYE, b"\0") + self.b.run(0.2, self.players[1:])
+        self.assertEqual(of_type(out, DESYNC, self.players[0].addr), [])
+        self.assertTrue(of_type(out, DESYNC, self.players[1].addr))
+        for p in self.players[1:]:
+            self.b.send(p, BYE, b"\0")
+        self.assertEqual(self.b.run(0.5), [])
+
     def test_out_of_order_frames_and_a_lost_report(self):
         for i, frame in ((0, 120), (1, 60), (1, 120), (0, 60), (2, 120)):
             self.assertEqual(self.report(i, frame, 5), [])
@@ -674,6 +787,35 @@ class Logging(Case):
         self.b.now += 60
         self.b.join()
         self.assertGreaterEqual(self.logged("messages not shown"), 1)
+
+    def test_file_lines_have_slots_but_no_names_or_addresses(self):
+        for i, tag in enumerate((b"Bob", b"1.2.3.4", b"Z")):
+            p = self.b.join(tag, ("198.51.100.%d" % i, 40000 + i))
+            self.b.raw(hello(9, rom=bytes(20)), ("203.0.113.%d" % i, 50000))
+        self.b.send(p, BYE, b"\0")
+        console, file = "\n".join(self.b.lines), "\n".join(map(ks.for_file, self.b.logged))
+        for text in ("Bob", "1.2.3.4", "198.51.100.1:40001", "203.0.113.0"):
+            self.assertIn(text, console)
+            self.assertNotIn(text, file)
+        self.assertNotIn("4000", file)
+        self.assertFalse(set("\x02\x03\x1f") & set(console + file))
+        self.assertEqual(len(self.b.lines), len(self.b.logged))
+        self.assertIn("Player 1 (slot 0) joined\n", file)
+        self.assertIn("Refused a console: Your ROM", file)
+        self.assertIn("Player 3 (slot 2) left", file)
+
+    def test_no_name_or_address_in_any_game_line(self):
+        players, start = self.b.begin(3)
+        for i, p in enumerate(players):
+            self.b.send(p, CHECKSUM, checksum_body(start.game_id, 59, i))
+        self.b.run(5.1, players[1:])
+        file = "\n".join(map(ks.for_file, self.b.logged))
+        for text in ("Game started with 3 players: slot 0, slot 1, slot 2", "DESYNC at frame 59",
+                     "Player 1 (slot 0) timed out",
+                     "Player 1 (slot 0) is computer-controlled from frame 0"):
+            self.assertIn(text, file)
+        self.assertNotIn("Kirby", file)
+        self.assertNotIn("10.0.0", file)
 
     def test_refusal_memory_is_bounded(self):
         self.b.join()

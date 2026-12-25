@@ -4,8 +4,14 @@ import hashlib
 import heapq
 import os
 import random
+import re
+import signal
+import socket
 import struct
+import subprocess
 import sys
+import tempfile
+import threading
 import zlib
 
 SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -97,6 +103,8 @@ class Packet:
             self.game_id, self.cpu_frame, self.first, self.dropped, n = struct.unpack_from(
                 "<IIIBB", b)
             self.keys = struct.unpack("<%dH" % n, b[14:])
+        elif t == BYE:
+            self.reason, = b
         elif t == DESYNC:
             v = struct.unpack("<IIB3s4Q", b)
             self.game_id, self.frame, self.present, self.hashes = v[0], v[1], v[2], v[4:]
@@ -121,10 +129,15 @@ class Bench:
     def __init__(self, seed=1):
         self.now = 1000.0
         self.sent = []
-        self.lines = []
+        self.lines = []                 # as on the console
+        self.logged = []                # as the relay wrote them
         self.relay = ks.Relay(lambda data, addr: self.sent.append((data, addr)),
-                              seeded_bytes(random.Random(seed)), self.lines.append)
+                              seeded_bytes(random.Random(seed)), self.log)
         self.nonce = 0
+
+    def log(self, text):
+        self.logged.append(text)
+        self.lines.append(ks.for_console(text))
 
     def raw(self, data, addr):
         """Deliver one datagram and return [(Packet, addr)] sent in answer."""
@@ -186,6 +199,57 @@ def only(out, kind, addr=None):
     return found[0]
 
 
+SCRIPT = os.path.join(SERVER_DIR, "katam_server.py")
+
+
+class Server:
+    """The real program. Always on 127.0.0.1, so no firewall dialog appears."""
+
+    def __init__(self, *args):
+        self.process = subprocess.Popen(
+            [sys.executable, "-B", SCRIPT, "--port", "0", "--bind", "127.0.0.1"] + list(args),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.lines = []
+        self.port = None
+        for line in self.process.stdout:
+            self.lines.append(line)
+            found = re.search(r"Listening on UDP port (\d+)", line)
+            if found:
+                self.port = int(found.group(1))
+            if "Ctrl-C" in line:
+                break
+        self.reader = threading.Thread(target=lambda: self.lines.extend(self.process.stdout))
+        self.reader.start()
+
+    def text(self):
+        return "".join(self.lines)
+
+    def stop(self, how=signal.SIGINT):
+        if self.process.poll() is None:
+            self.process.send_signal(how)
+        try:
+            code = self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            code = self.process.wait()
+        self.reader.join(10)
+        self.process.stdout.close()
+        return code
+
+
+def scratch_folder():
+    """Inside the project, never in the system's temporary folder."""
+    folder = os.path.join(os.path.dirname(SERVER_DIR), "tmp")
+    os.makedirs(folder, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="server-test-", dir=folder)
+
+
+def udp_socket():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    return s
+
+
 class Link:
     """Delays, drops, duplicates and reorders packets. Time comes from the caller."""
 
@@ -233,12 +297,18 @@ class SimClient:
         self.cpu = {}                   # slot -> frame it became a CPU player
         self.checked = 0
         self.desync = None
+        self.bye = None
         self.stalls = 0
         self.stop_at = None             # stop producing new inputs at this frame
         self.silent = False
         self.corrupt_from = corrupt_from
         self.hashes = {}
         self.next_ping = 0
+        self.next_hello = 0
+        self.last_rx = None             # None until the first step
+        self.now = 0
+        self.failed = None              # "timed out" or "refused"
+        self.refused = None
 
     @property
     def frame(self):
@@ -248,26 +318,34 @@ class SimClient:
         self.send(pack(kind, self.slot, self.token, body))
 
     def leave(self):
-        self.out(BYE, b"\0")
+        for _ in range(3):
+            self.out(BYE, b"\0")
         self.silent = True
 
     def receive(self, data):
         if self.silent:
             return
         p = Packet(data)
+        if p.type == REFUSE and p.nonce == self.nonce and self.token is None:
+            self.failed, self.refused, self.silent = "refused", p.reason, True
+            return
         if p.type == WELCOME:
             if p.nonce == self.nonce:
                 assert self.token in (None, p.token), "a second slot was given"
                 self.token, self.slot = p.token, p.assigned
+                self.last_rx = self.now
             return
         if self.token is None or p.token != self.token:
             return
+        self.last_rx = self.now
         if p.type == LOBBY:
             if self.lobby is None or p.seq > self.lobby.seq:
                 self.lobby = p
+        elif p.type == BYE:
+            self.bye = p.reason
         elif p.type == PING:
             self.out(PONG, p.body)
-        elif p.type in (PONG, REFUSE):
+        elif p.type == PONG:
             pass
         elif p.type == SAVE_ACK:
             self.uploaded |= p.held
@@ -323,8 +401,19 @@ class SimClient:
         """One video frame."""
         if self.silent:
             return
+        self.now = now
+        if self.last_rx is None:
+            self.last_rx = now
+        if self.bye is not None:        # the server ended it
+            self.silent = True
+            return
+        if now - self.last_rx >= 5:
+            self.failed, self.silent = "timed out", True
+            return
         if self.token is None:
-            self.send(hello(self.nonce, tag=self.tag))
+            if now >= self.next_hello:
+                self.next_hello = now + 0.25
+                self.send(hello(self.nonce, tag=self.tag))
             return
         if now >= self.next_ping:
             self.next_ping = now + 1
@@ -341,14 +430,16 @@ class SimClient:
         first = max(0, min(list(self.acked.values()) + [len(mine) - 1]))
         if mine:
             self.out(INPUT, input_body(self.start.game_id, first, mine[first:first + 64],
-                                       [len(self.inputs.get(s, ())) for s in range(4)]))
+                                       [len(self.inputs[s]) if s in self.acked else 0
+                                        for s in range(4)]))
         while self.checked + 60 <= self.confirmed():
             self.checked += 60
             value = self.state_hash(self.checked)
-            if self.corrupt_from is not None and self.checked >= self.corrupt_from:
+            if self.corrupt_from is not None and self.checked > self.corrupt_from:
                 value ^= 1
-            self.hashes[self.checked] = value
-            self.out(CHECKSUM, checksum_body(self.start.game_id, self.checked, value))
+            frame = self.checked - 1    # the state after this frame: 59, 119, ...
+            self.hashes[frame] = value
+            self.out(CHECKSUM, checksum_body(self.start.game_id, frame, value))
 
     def step_lobby(self):
         lobby = self.lobby

@@ -101,10 +101,10 @@ class Games(unittest.TestCase):
         self.assertEqual(w.clients[0].cpu, {})
 
     def test_a_real_desync_is_caught(self):
-        w = World(8, 3, 0.060, 0.02, 0.0, corrupt=180)
+        w = World(8, 3, 0.060, 0.02, 0.0, corrupt=179)
         w.run_until(lambda: any("DESYNC" in x for x in w.lines), 60)
         w.run_until(lambda: all(c.desync for c in w.clients), 5)
-        self.assertEqual({c.desync.frame for c in w.clients}, {180})
+        self.assertEqual({c.desync.frame for c in w.clients}, {179})
 
     def test_long_session_does_not_grow(self):
         """10 minutes by default. KATAM_SOAK_MINUTES=180 plays three hours."""

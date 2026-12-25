@@ -91,8 +91,8 @@ class Fuzz(unittest.TestCase):
         present = {c.slot for c in relay.clients}
         self.assertEqual(relay.empty, not present)
         if not present:
-            self.assertEqual((relay.state, relay.rom, relay.chunks, relay.drops),
-                             (0, None, [], {}))
+            self.assertEqual((relay.state, relay.rom, relay.chunks, relay.drops, relay.desync),
+                             (0, None, [], {}, None))
         for c in relay.clients:
             self.assertIs(relay.slots[c.slot], c)
             self.assertLessEqual(len(c.keys), 8 * ks.KEEP_FRAMES)
@@ -103,6 +103,7 @@ class Fuzz(unittest.TestCase):
             self.assertNotIn(slot, present)
             self.assertTrue(waiting and waiting <= present)
         self.assertLessEqual(len(relay.chunks), 128)
+        self.assertLessEqual(len(relay.goodbyes), 4)
         self.assertLessEqual(len(relay.refuse_logged), ks.REFUSE_LOG_MAX)
         if relay.state == 1:
             self.assertGreaterEqual(len(present), 2)
@@ -137,7 +138,7 @@ class Fuzz(unittest.TestCase):
             self.check()
         # The run is only worth something if it really went through whole games.
         for kind in (WELCOME, REFUSE, LOBBY, PING, PONG, SAVE_CHUNK, SAVE_ACK, START, INPUT,
-                     DROP, DESYNC):
+                     DROP, DESYNC, BYE):
             self.assertGreater(self.counts.get(kind, 0), 0, "type %d never sent" % kind)
         for state, seen in enumerate(self.states):
             self.assertGreater(seen, 1000, "state %d hardly reached" % state)
