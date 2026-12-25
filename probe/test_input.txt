@@ -1,0 +1,3 @@
+# Wait on the result screen, take a picture, leave with START.
+30  !shot probe
+60  START

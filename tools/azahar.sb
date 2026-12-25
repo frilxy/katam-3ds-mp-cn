@@ -1,0 +1,7 @@
+(version 1)
+;; Azahar may read anything it needs but may only write inside the project.
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "ROOT")))
+(allow file-write-data file-ioctl (regex #"^/dev/"))
+(deny user-preference-write)
