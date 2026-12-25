@@ -13,7 +13,7 @@ void pacer_reset(Pacer *p) {
 }
 
 void pacer_set_speed(Pacer *p, int ppm) {
-    p->ppm = ppm > PACE_MAX_PPM ? PACE_MAX_PPM : ppm < -PACE_MAX_PPM ? -PACE_MAX_PPM : ppm;
+    p->ppm = ppm > PACE_MAX_FASTER ? PACE_MAX_FASTER : ppm < -PACE_MAX_SLOWER ? -PACE_MAX_SLOWER : ppm;
 }
 
 int pacer_step(Pacer *p, uint32_t vblanks) {

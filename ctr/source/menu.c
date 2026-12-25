@@ -50,7 +50,7 @@ void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t 
     } else if (row == 1) {
         snprintf(out, size, "Picture: %s", cfg->big_picture ? "large (1.5x)" : "sharp (1x)");
     } else {
-        snprintf(out, size, "Mac link: %s", cfg->mac_link ? "on" : "off");
+        snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
     }
 }
 

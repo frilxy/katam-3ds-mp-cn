@@ -9,6 +9,7 @@ void sound_exit(void);
 void sound_start(uint32_t rate);
 void sound_stop(void);
 void sound_write(const int16_t *stereo, size_t n);
+void sound_set_speed(int ppm); // the game now runs this much faster
 
 typedef struct {
     bool on;

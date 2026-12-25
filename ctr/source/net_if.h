@@ -1,5 +1,6 @@
 // The seam between the console shell and multiplayer. net_fake.c implements it
-// offline; the real netcode replaces that one file. Nothing here blocks.
+// offline for tests, net_real.c connects it to ../../net. Nothing here blocks,
+// except that nif_leave() may take 40 ms to say goodbye.
 #pragma once
 #include "app.h"
 
@@ -31,7 +32,7 @@ typedef struct {
 
 typedef struct {
     NifPlayer player[APP_PLAYERS];
-    int local_slot, leader_slot; // -1 = not known yet
+    int local_slot, leader_slot; // -1 = not known. While playing: whose save it is
     bool can_start; // this console may press Start now
     int start_percent; // NIF_STARTING: save transfer, 0..100
 } NifLobby;
@@ -53,7 +54,8 @@ typedef struct {
     uint32_t desyncs;
     int ping_ms;
     int speed_ppm; // speed correction the netcode wants; + = run faster
-    uint8_t cpu_mask;
+    bool redrawn; // the last nif_advance() waited, but drew a corrected picture
+    uint8_t cpu_mask; // slots nobody plays, or no longer
 } NifStats;
 
 // What rollback needs from the game. These are the app_* functions.
@@ -67,14 +69,16 @@ typedef struct {
 
 // The shell brings the console's socket service up before nif_connect() and
 // takes it down after nif_leave().
+const char *nif_missing(void); // NULL, or why this build cannot play online
 bool nif_connect(const NifConnect *c, uint64_t now_ms); // false: NIF_ERROR is set
-void nif_leave(void); // says goodbye at once; safe in any state
+void nif_leave(void); // says goodbye; safe in any state
 void nif_poll(uint64_t now_ms); // receive and send; every frame, including menus
 NifState nif_state(void);
 void nif_lobby(NifLobby *out);
 bool nif_request_start(const uint8_t *save, size_t len); // copied
 bool nif_start_info(NifStart *out);
 const char *nif_last_error(void); // one readable sentence, never NULL
+const char *nif_notice(void); // something the player should know that ends nothing; once, else NULL
 
 // Run one local frame: apply local_keys at once, roll back and replay if needed
 // (with APP_NO_VIDEO | APP_NO_AUDIO), then run the new frame with `flags`.

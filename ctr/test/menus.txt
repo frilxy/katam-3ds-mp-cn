@@ -1,55 +1,55 @@
-40 shot rom_missing
+40 shot page rom_missing
 50 Y
-70 shot main
+70 shot main main
 80 DOWN
 90 A
-100 shot online_empty
+100 shot online online_empty
 105 type 300.1.2.3
 110 A
-120 shot bad_address
+120 shot message bad_address
 125 A
 130 type 203.0.113.5:6000
 135 A
-145 shot online
+145 shot online online
 150 A
-155 shot no_tag_cancelled
+155 shot online no_tag_cancelled
 160 type Kirby Fan
 165 A
-170 shot connecting
-650 shot lobby
+170 shot connecting connecting
+650 shot lobby lobby
 655 START
-670 shot starting
+670 shot lobby starting
 760 hold RIGHT+A
 800 ZL+ZR
-1100 shot play_online
+1100 shot game play_online
 1105 X
-1115 shot play_online_1x
+1115 shot game play_online_1x
 1120 touch 60 205
-1130 shot reported
+1130 shot game reported
 1200 touch 250 205
-1240 shot ask_leave
+1240 shot game ask_leave
 1245 touch 80 140
 1250 hold -
-1260 shot left
+1260 shot online left
 1265 B
 1270 A
 1290 START
-1420 shot play_single
+1420 shot game play_single
 1425 touch 250 205
 1460 touch 80 140
 1470 DOWN
 1475 DOWN
 1480 A
-1490 shot settings
+1490 shot settings settings
 1492 DOWN
 1497 DOWN
 1502 A
-1510 shot link
+1510 shot link link
 1515 type AB12-34
 1520 DOWN
 1525 A
-1535 shot paired
+1535 shot link paired
 1540 B
 1545 B
-1550 shot main_end
+1550 shot main main_end
 1555 START

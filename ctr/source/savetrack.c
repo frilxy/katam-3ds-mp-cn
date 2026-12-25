@@ -31,5 +31,6 @@ void savetrack_written(SaveTrack *t) {
 
 bool savetrack_finish(SaveTrack *t, uint32_t frame, uint32_t confirmed, const uint8_t *current) {
     if (confirmed == frame) compare(t, frame, current);
-    return t->pending && (int32_t)(confirmed - t->copy_frame) >= 0;
+    // The copy may hold a prediction that was corrected since. Then it differs from now.
+    return t->pending && (int32_t)(confirmed - t->copy_frame) >= 0 && memcmp(current, t->copy, t->size) == 0;
 }

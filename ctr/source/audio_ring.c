@@ -58,9 +58,12 @@ void audio_ring_read(AudioRing *a, int16_t *stereo, size_t n) {
     put(&a->r, r + (uint32_t)take);
 }
 
+void audio_ring_speed(AudioRing *a, int ppm) { __atomic_store_n(&a->speed, ppm, __ATOMIC_RELAXED); }
+
 int audio_ring_ppm(const AudioRing *a) {
     int64_t err = (int64_t)a->avg - (int64_t)a->target * 256;
     int64_t ppm = err * AUDIO_MAX_PPM / ((int64_t)a->target * 128); // full correction at half the target off
     if (a->priming) return 0;
-    return ppm > AUDIO_MAX_PPM ? AUDIO_MAX_PPM : ppm < -AUDIO_MAX_PPM ? -AUDIO_MAX_PPM : (int)ppm;
+    ppm = ppm > AUDIO_MAX_PPM ? AUDIO_MAX_PPM : ppm < -AUDIO_MAX_PPM ? -AUDIO_MAX_PPM : ppm;
+    return (int)ppm + __atomic_load_n(&a->speed, __ATOMIC_RELAXED);
 }

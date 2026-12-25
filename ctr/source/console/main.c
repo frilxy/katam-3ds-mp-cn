@@ -1,8 +1,8 @@
 // The console shell: start-up checks, the menus and the frame loop.
 #include "../app.h"
+#include "../combo.h"
 #include "../config.h"
 #include "../files.h"
-#include "../graph.h"
 #include "../keys.h"
 #include "../link_if.h"
 #include "../menu.h"
@@ -13,13 +13,16 @@
 #include "../sha1.h"
 #include "build_id.h"
 #include "diag.h"
+#include "gamemem.h"
 #include "input.h"
+#include "log_draw.h"
 #include "platform.h"
 #include "screens.h"
 #include "sound.h"
 #include "video.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,8 +44,6 @@ _Static_assert(KEY_A == 1 && KEY_B == 2 && KEY_SELECT == 4 && KEY_START == 8 && 
 #define SAVE_ONLINE DIR "/online.sav" // the save this console shares when it starts a game
 #define SAVE_GUEST DIR "/online-guest.sav" // progress in games someone else started; never loaded by itself
 
-#define DEBUG_KEYS (KEY_ZL | KEY_ZR) // buttons the GBA does not have, so they cannot clash
-
 static Config cfg;
 static Menu menu;
 static uint8_t *rom;
@@ -51,7 +52,6 @@ static uint8_t rom_sha1[20];
 static const char *sound_notice;
 static char about[256], notice_text[160];
 static u64 notice_until, link_retry_at;
-static bool debug_overlay;
 
 static void notice(const char *s) {
     snprintf(notice_text, sizeof notice_text, "%s", s);
@@ -101,7 +101,7 @@ static RomStatus load_rom(const RomInfo **info) {
         return ROM_UNKNOWN;
     }
     rom_size = (size_t)st.st_size;
-    rom = malloc(rom_size);
+    rom = gamemem_rom(rom_size);
     sha1_init(&sha);
     while (rom && at < rom_size && aptMainLoop()) {
         ssize_t got = read(fd, rom + at, rom_size - at < 0x80000 ? rom_size - at : 0x80000);
@@ -117,7 +117,7 @@ static RomStatus load_rom(const RomInfo **info) {
         r = rom_identify((uint32_t)rom_size, rom_sha1, rom + 0xAC, info);
     }
     if (r != ROM_OK) {
-        free(rom);
+        gamemem_rom_free(rom);
         rom = NULL;
         rom_size = 0;
     }
@@ -149,7 +149,7 @@ static void load_about(void) {
     fclose(f);
 }
 
-// --- Mac link ---------------------------------------------------------------
+// --- Debug link ---------------------------------------------------------------
 
 static void link_apply(void) {
     link_retry_at = platform_ms() + 5000;
@@ -178,9 +178,12 @@ static struct {
     int bottom_age;
     u64 reported_until;
     uint32_t sound_gaps;
-    // for the debug overlay
-    Graph work_graph, rollback_graph;
-    float sim_ms, cpu_ms, late_ms, fps;
+    Combo combo;
+    LogScroll scroll;
+    float drag_y; // -1 = no finger on the log
+    int header_age;
+    // for the numbers above the log
+    float cpu_ms, late_ms, fps;
     uint32_t cpu_misses, gpu_misses, fps_frames;
     u64 fps_since;
 } g;
@@ -193,7 +196,6 @@ static uint32_t frame_confirmed(void) { return g.online ? g.net.confirmed : g.fr
 static void run_timed(const uint16_t keys[APP_PLAYERS], uint8_t cpu_mask, uint32_t flags) {
     const uint32_t replay = APP_NO_VIDEO | APP_NO_AUDIO;
     enum diag_timer t = (flags & replay) == replay ? DIAG_T_REPLAY : DIAG_T_SIM;
-    if (t == DIAG_T_SIM) diag_input(frame_now(), keys, cpu_mask);
     diag_timer_start(t);
     app_run_frame(keys, cpu_mask, flags);
     diag_timer_stop(t);
@@ -217,6 +219,11 @@ static void net_poll(void) {
     diag_timer_start(DIAG_T_NET);
     nif_poll(platform_ms());
     diag_timer_stop(DIAG_T_NET);
+    const char *news = nif_notice();
+    if (news) {
+        notice(news);
+        g.bottom_age = g.header_age = 0;
+    }
 }
 
 static float ms_since(u64 tick) { return (float)(svcGetSystemTick() - tick) * 1000.0f / (float)SYSCLOCK_ARM11; }
@@ -252,6 +259,9 @@ static void play_start(bool online) {
     size_t size = app_sram_size();
     memset(&g, 0, sizeof g);
     g.online = online;
+    g.drag_y = -1;
+    scroll_reset(&g.scroll);
+    log_draw_reset();
     g.saved = malloc(size);
     g.copy = malloc(size);
     AppInit in = {.rom = rom, .rom_size = rom_size, .online = online, .player_mask = 1};
@@ -294,6 +304,10 @@ static void play_start(bool online) {
 }
 
 static void play_stop(const char *why) {
+#ifdef AUTOTEST
+    SoundStats a = sound_stats();
+    autotest_play_over(frame_now(), a.gaps, a.skips, g.cpu_misses, g.gpu_misses);
+#endif
     sound_stop();
     writer_flush();
     if (savetrack_finish(&g.track, frame_now(), frame_confirmed(), app_sram()) &&
@@ -319,35 +333,29 @@ static void button(float x, float y, float w, float h, u32 colour, const char *l
     text_center(x + w / 2, y + h / 2 - 9, 0.55f, WHITE, label);
 }
 
-// Newest value on the right. The line marks `limit`; bars past it are red.
-static void draw_graph(const Graph *gr, float x, float y, float h, float full, float limit, const char *label) {
-    box(x, y, GRAPH_LEN, h, SHADE);
-    for (int i = 0; i < GRAPH_LEN; i++) {
-        float b = graph_bar(gr, i, full, h), mark = limit * h / full;
-        if (b > 0) box(x + (float)i, y + h - b, 1, b, b > mark ? RED : b > mark * 0.75f ? YELLOW : GREEN);
+// What came of the last report, for two seconds. NULL: nothing to tell.
+static const char *report_label(void) {
+    if (platform_ms() >= g.reported_until) return NULL;
+    switch (diag_report_status()) {
+    case DIAG_REPORT_SAVING: return "Saving...";
+    case DIAG_REPORT_SAVED: return "Saved";
+    case DIAG_REPORT_FAILED: return "Not saved";
+    default: return "Not in this build";
     }
-    box(x, y + h - limit * h / full, GRAPH_LEN, 1, WHITE);
-    text(x + 2, y, 0.36f, WHITE, label);
 }
 
-static void draw_debug(void) {
-    char s[512];
+// Two lines of numbers above the log.
+static const char *log_header(void) {
+    static char s[200];
     SoundStats a = sound_stats();
-    int n = snprintf(s, sizeof s,
-                     "%s  %.2f fps\nsim %.1f  cpu %.1f  gpu %.1f ms\nlate start %.1f ms  missed cpu %lu gpu %lu\n"
-                     "sound %s %.0f ms  %+d ppm  gaps %lu  skips %lu",
-                     BUILD_ID_TEXT, g.fps, g.sim_ms, g.cpu_ms, video_gpu_ms(), g.late_ms, g.cpu_misses, g.gpu_misses,
-                     a.on ? "on" : "off", a.level_ms, a.ppm, a.gaps, a.skips);
+    uint32_t free_kb = (osGetMemRegionFree(MEMREGION_APPLICATION) + (u32)mallinfo().fordblks) / 1024;
+    int n = snprintf(s, sizeof s, "%.1f fps  cpu %.1f gpu %.1f late %.1f ms  missed %lu/%lu  free %lu.%lu MB\n", g.fps, g.cpu_ms, video_gpu_ms(),
+                     g.late_ms, g.cpu_misses, g.gpu_misses, free_kb / 1024, free_kb % 1024 * 10 / 1024);
     if (g.online)
-        snprintf(s + n, sizeof s - (size_t)n,
-                 "\nframe %lu  confirmed -%lu  ping %d ms\nrollback last %d max %d  count %lu  replayed %lu\n"
-                 "stalls %lu  desyncs %lu  speed %+d ppm",
-                 g.net.frame, g.net.frame - g.net.confirmed, g.net.ping_ms, g.net.rollback_last, g.net.rollback_max,
-                 g.net.rollbacks, g.net.replayed, g.net.stalls, g.net.desyncs, g.net.speed_ppm);
-    box(0, 0, 262, g.online ? 96 : 56, SHADE);
-    text(4, 2, 0.42f, WHITE, s);
-    draw_graph(&g.work_graph, 268, 4, 44, 25, 16.7f, "frame ms");
-    if (g.online) draw_graph(&g.rollback_graph, 268, 52, 40, 14, 12, "rollback");
+        n += snprintf(s + n, sizeof s - (size_t)n, "ping %d  rollback %d/%d  stalls %lu  behind %lu  %+d ppm  ", g.net.ping_ms, g.net.rollback_last,
+                      g.net.rollback_max, g.net.stalls, g.net.frame - g.net.confirmed, g.net.speed_ppm);
+    snprintf(s + n, sizeof s - (size_t)n, "sound %.0f ms, gaps %lu", a.level_ms, a.gaps);
+    return s;
 }
 
 static void draw_nametags(void) {
@@ -370,36 +378,71 @@ static void draw_play_bottom(void) {
         button(20, 120, 130, 50, PANEL, "Leave");
         button(170, 120, 130, 50, PANEL, "Stay");
     } else {
-        bool saved = platform_ms() < g.reported_until;
+        const char *report = report_label();
         if (g.online) draw_players(&g.lobby, 6, g.net.cpu_mask, g.net.ping_ms);
         else text_center(160, 60, 0.55f, GREY, app_name);
-        text_center(160, 150, 0.45f, GREY, "X: picture size     ZL + ZR: debug");
-        button(10, 188, 170, 46, saved ? C2D_Color32(40, 120, 60, 255) : PANEL, saved ? "Saved" : "Report problem");
+        text_center(160, 150, 0.45f, GREY, "X: picture size     ZL + ZR + START + SELECT: log");
+        button(10, 188, 170, 46, report ? C2D_Color32(40, 120, 60, 255) : PANEL, report ? report : "Report problem");
         button(190, 188, 120, 46, PANEL, "Leave game");
     }
     draw_notice(138, current_notice());
 }
 
+static void report(void) {
+    diag_report("button"); // returns at once; a bundle is written in the background
+    g.reported_until = platform_ms() + 2000;
+}
+
+static bool log_touch(void) {
+    touchPosition t;
+    if (touched(LOG_REPORT_X, LOG_BOTTOM, LOG_REPORT_W, 32)) report();
+    if (touched(LOG_LEAVE_X, LOG_BOTTOM, LOG_LEAVE_W, 32)) g.asking = true, g.bottom_age = 0;
+    if (touched(LOG_LIVE_X, LOG_BOTTOM, LOG_LIVE_W, 32)) scroll_reset(&g.scroll);
+    if (!(input_held() & KEY_TOUCH)) {
+        g.drag_y = -1;
+        return false;
+    }
+    input_touch(&t);
+    if (g.drag_y >= 0) scroll_drag(&g.scroll, ((float)t.py - g.drag_y) / LOG_ROW_H, log_newest());
+    if (g.drag_y >= 0 || touched(0, LOG_TOP, 320, LOG_BOTTOM - LOG_TOP)) g.drag_y = t.py;
+    return false;
+}
+
+// Takes a new sample. Returns the buttons for the game.
+static uint16_t read_buttons(void) {
+    bool fired;
+    input_scan();
+    u32 seen = combo_step(&g.combo, input_held(), KEY_ZL | KEY_ZR, KEY_START | KEY_SELECT, &fired);
+    if (fired) {
+        cfg.log_view = !cfg.log_view;
+        log_draw_reset();
+        g.bottom_age = g.header_age = 0;
+        save_config();
+    }
+    return keys_to_gba(seen);
+}
+
 // Buttons for the shell itself. True if the player leaves.
 static bool shell_buttons(void) {
-    u32 down = input_down(), held = input_held();
-    if ((down & DEBUG_KEYS) && (held & DEBUG_KEYS) == DEBUG_KEYS) debug_overlay = !debug_overlay;
+    u32 down = input_down();
     if (down & KEY_X) {
         cfg.big_picture = !cfg.big_picture;
         save_config();
     }
+    if (cfg.log_view && !g.asking) return log_touch();
     if (!(down & KEY_TOUCH)) return false;
     if (g.asking) {
         if (touched(20, 120, 130, 50)) return true;
         if (touched(170, 120, 130, 50)) {
             g.asking = false;
+            log_draw_reset();
+            g.header_age = 0;
             if (!g.online) restart_timing();
         }
     } else if (touched(190, 188, 120, 46)) {
         g.asking = true;
     } else if (touched(10, 188, 170, 46)) {
-        diag_report("button"); // returns at once; a bundle is written in the background
-        g.reported_until = platform_ms() + 2000;
+        report();
     }
     g.bottom_age = 0;
     return false;
@@ -408,25 +451,22 @@ static bool shell_buttons(void) {
 // Runs one game frame with the newest buttons. False if online play has to wait.
 static bool simulate(uint32_t flags) {
     if (g.online) net_poll(); // remote inputs first, own buttons last
-    input_scan();
-    uint16_t own = keys_to_gba(input_held());
+#ifdef AUTOTEST
+    autotest_next(frame_now());
+#endif
+    uint16_t own = read_buttons();
     if (g.online) {
         NifStats was = g.net;
         bool ran = nif_advance(own, flags, &net_game);
         nif_stats(&g.net);
         pacer_set_speed(&g.pacer, g.net.speed_ppm);
-        int depth = g.net.rollbacks != was.rollbacks ? g.net.rollback_last : 0;
-        graph_add(&g.rollback_graph, (float)depth);
-        diag_count(DIAG_C_ROLLBACK_DEPTH, depth);
-        diag_count(DIAG_C_REPLAYED, (s32)(g.net.replayed - was.replayed));
-        diag_count(DIAG_C_STALL, (s32)(g.net.stalls - was.stalls));
-        diag_count(DIAG_C_PACING_US, g.net.speed_ppm * PACE_VBLANK_US / 1000000);
-        diag_count(DIAG_C_RTT_MS, g.net.ping_ms);
-        if (g.net.cpu_mask != was.cpu_mask) diag_event(DIAG_E_CPU_SWITCH, was.cpu_mask, g.net.cpu_mask, "CPU players");
-        if (g.net.desyncs != was.desyncs) diag_event(DIAG_E_DESYNC, (s32)g.net.confirmed, (s32)g.net.desyncs, "seen by shell");
-        if (!ran) return false;
+        sound_set_speed(g.pacer.ppm);
+        diag_count(DIAG_C_RTT_MS, g.net.ping_ms); // the netcode logs the rest itself
+        if (g.net.cpu_mask != was.cpu_mask) g.bottom_age = 0;
+        if (!ran) return g.net.redrawn;
     } else {
         const uint16_t keys[APP_PLAYERS] = {own};
+        diag_input(g.frames, keys, 0xE);
         run_timed(keys, 0xE, flags);
         g.frames++;
     }
@@ -434,6 +474,9 @@ static bool simulate(uint32_t flags) {
     const int16_t *pcm;
     size_t n = app_audio(&pcm);
     sound_write(pcm, n);
+#ifdef AUTOTEST
+    autotest_sound(pcm, n);
+#endif
     diag_timer_stop(DIAG_T_MIX);
     return true;
 }
@@ -444,8 +487,11 @@ static void draw_play(bool fresh) {
     video_top(C2D_Color32(0, 0, 0, 255));
     video_draw_picture(cfg.big_picture);
     if (g.online) draw_nametags();
-    if (debug_overlay) draw_debug();
-    if (g.bottom_age-- <= 0) { // twice a second is enough
+    if (cfg.log_view && !g.asking) {
+        bool due = g.header_age-- <= 0;
+        if (due) g.header_age = 30;
+        log_draw(&g.scroll, due ? current_notice() ? current_notice() : log_header() : NULL, report_label());
+    } else if (g.bottom_age-- <= 0) { // twice a second is enough
         draw_play_bottom();
         g.bottom_age = 30;
     }
@@ -479,6 +525,9 @@ static bool play_refresh(void) {
     if (g.worked) {
         bool cpu_missed = refreshes > 1;
         g.cpu_misses += cpu_missed;
+#ifdef AUTOTEST
+        if (cpu_missed) autotest_missed(frame_now(), refreshes, g.cpu_ms);
+#endif
         g.gpu_misses += !gpu_in_time;
         late_record(&g.late, g.work_us, cpu_missed || !gpu_in_time);
     }
@@ -501,10 +550,9 @@ static bool play_refresh(void) {
         leave = shell_buttons() || leave;
     }
     if (paused) {
-        input_scan();
+        read_buttons();
         leave = shell_buttons();
     }
-    g.sim_ms = ms_since(start);
     draw_play(fresh);
     diag_timer_start(DIAG_T_PRESENT);
     video_end();
@@ -513,7 +561,6 @@ static bool play_refresh(void) {
     g.late_ms = (float)wait / 1000.0f;
     g.work_us = (uint32_t)((g.cpu_ms + video_gpu_ms()) * 1000.0f);
     g.worked = !paused;
-    graph_add(&g.work_graph, g.cpu_ms + video_gpu_ms());
 
     SoundStats a = sound_stats();
     diag_count(DIAG_C_AUDIO_FILL, (s32)a.level);
@@ -530,7 +577,7 @@ static bool play_refresh(void) {
         savetrack_written(&g.track);
     if (aptCheckHomePressRejected()) {
         notice("HOME is off during an online game. Use the Leave game button first.");
-        g.bottom_age = 0;
+        g.bottom_age = g.header_age = 0;
     }
     if (leave) play_stop(NULL);
     return !leave;
@@ -594,14 +641,16 @@ static bool menu_frame(void) {
     NifLobby lobby;
     video_wait_refresh();
     if (platform_ms() >= link_retry_at) link_apply(); // e.g. Wi-Fi came up later
-    nif_poll(platform_ms());
+    net_poll();
     nif_lobby(&lobby);
     input_scan();
     u32 d = input_down();
     unsigned k = (d & KEY_UP ? MK_UP : 0) | (d & KEY_DOWN ? MK_DOWN : 0) | (d & KEY_A ? MK_A : 0) | (d & KEY_B ? MK_B : 0) |
                  (d & KEY_START ? MK_START : 0);
     platform_cut_off(); // the menu explains a closed session by itself
-    unsigned a = menu_update(&menu, &cfg, k, nif_state(), lobby.can_start, nif_last_error());
+    unsigned a = 0;
+    if (menu.screen == SCR_ONLINE && nif_missing()) menu_message(&menu, SCR_MAIN, nif_missing());
+    else a = menu_update(&menu, &cfg, k, nif_state(), lobby.can_start, nif_last_error());
     if (menu.screen != SCR_GAME) {
         video_begin();
         draw_menu(&menu, &cfg, &lobby, nif_state(), link_state(), about, current_notice());
@@ -628,7 +677,7 @@ static void watch(void) {
         }
     }
     if (link != (int)link_state()) {
-        diag_event(DIAG_E_NOTE, link, link_state(), "Mac link: from, to");
+        diag_event(DIAG_E_NOTE, link, link_state(), "Debug link: from, to");
         link = link_state();
     }
     int b = osGetWifiStrength(); // 0 is also "not connected"
@@ -647,11 +696,18 @@ static void run(void) {
             if (!g.online) link_apply();
         }
         if (writer_failed()) notice("A file could not be written. Check that the SD card is not full or locked.");
+        log_clock((uint32_t)platform_ms(), menu.screen == SCR_GAME ? frame_now() : 0);
         watch();
+#ifdef AUTOTEST
+        if (menu.screen != SCR_GAME) autotest_state(menu.screen, false, 0, NULL);
+#endif
         if (menu.screen == SCR_GAME) {
             diag_frame_begin(frame_now());
             play_refresh();
             diag_frame_end();
+#ifdef AUTOTEST
+            if (menu.screen == SCR_GAME) autotest_state(SCR_GAME, g.asking && !g.online, frame_now(), app_framebuffer());
+#endif
         } else if (!menu_frame()) {
             return;
         }
@@ -688,7 +744,13 @@ int main(void) {
     diag_event(DIAG_E_NOTE, sound_notice != NULL, 0, "sound: 1 = off");
     if (!writer_init()) notice("Saving will not work: not enough memory.");
 
-    if (rom_ready()) run();
+    const char *no_memory = gamemem_init();
+    if (no_memory) {
+        diag_event(DIAG_E_ASSERT, 0, 0, "memory map failed");
+        page("The game cannot run", no_memory, "START: quit", KEY_START);
+    } else if (rom_ready()) {
+        run();
+    }
 
     // Reached by START in the menu, and when the system closes the program.
     if (menu.screen == SCR_GAME) play_stop(NULL);
@@ -698,7 +760,7 @@ int main(void) {
     platform_hooks_exit();
     writer_exit();
     sound_exit();
-    free(rom);
+    gamemem_rom_free(rom);
     if (have_romfs) romfsExit();
     video_exit();
     osSetSpeedupEnable(false);

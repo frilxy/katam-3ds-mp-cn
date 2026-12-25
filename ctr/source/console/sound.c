@@ -101,6 +101,8 @@ void sound_write(const int16_t *stereo, size_t n) {
     if (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) audio_ring_write(&ring, stereo, n);
 }
 
+void sound_set_speed(int ppm) { audio_ring_speed(&ring, ppm); }
+
 SoundStats sound_stats(void) { // counters may be one update old; for display and logs only
     if (!ready || !rate) return (SoundStats){0};
     uint32_t level = audio_ring_level(&ring);

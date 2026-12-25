@@ -1,0 +1,44 @@
+35 route route.txt
+40 shot main menu
+50 DOWN
+58 A
+80 shot message multiplayer
+90 A
+110 A
+330 shot game logo
+600 stats
+900 shot game start
+1000 stats
+2900 stats
+2910 shot game walking
+2960 stats
+3460 shot game new_room
+3500 stats
+3840 stats
+3880 hold ZL+ZR+START+SELECT
+3890 hold -
+3960 shot game log_view
+3970 stats
+3980 touch 60 225
+4010 shot game log_report
+4100 stats
+4110 hold START+ZL
+4114 hold START+ZL+ZR+SELECT
+4120 hold START
+4126 hold -
+4200 shot game default_view
+4260 stats
+4270 touch 250 205
+4330 shot paused leave
+4340 touch 80 140
+4400 route route2.txt
+4410 shot main menu2
+4420 A
+4640 shot game again_logo
+4800 shot game again_file
+5400 shot game again_play
+5500 stats
+5510 touch 250 205
+5560 touch 80 140
+5620 shot main menu3
+5630 START

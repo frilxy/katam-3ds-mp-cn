@@ -14,7 +14,7 @@ typedef struct {
 
 extern const RomInfo rom_table[];
 extern const int rom_table_count;
-#define ROM_SIZE_MAX (32u << 20) // largest GBA cartridge
+#define ROM_SIZE_MAX (16u << 20) // the size of every version
 
 typedef enum {
     ROM_OK,

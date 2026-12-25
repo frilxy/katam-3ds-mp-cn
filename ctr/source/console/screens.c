@@ -14,12 +14,12 @@ void draw_notice(float y, const char *notice) {
     text_wrap(8, y + 3, 0.42f, WHITE, 304, notice);
 }
 
-static void player_row(const NifLobby *l, int i, float x, float y, float width, const char *right) {
+static void player_row(const NifLobby *l, int i, float x, float y, float width, const char *right, const char *nobody) {
     const NifPlayer *p = &l->player[i];
     char name[40];
     box(x, y, width, 28, p->present ? PANEL : C2D_Color32(38, 33, 72, 255));
     box(x, y, 8, 28, player_rgba(i));
-    snprintf(name, sizeof name, "%d  %s%s", i + 1, p->present ? p->tag : "waiting...", p->present && i == l->local_slot ? " (you)" : "");
+    snprintf(name, sizeof name, "%d  %s%s", i + 1, p->present ? p->tag : nobody, p->present && i == l->local_slot ? " (you)" : "");
     text(x + 18, y + 5, 0.6f, p->present ? player_rgba(i) : GREY, name);
     if (p->present) text(x + width - 8 - text_width(0.5f, right), y + 7, 0.5f, GREY, right);
 }
@@ -29,7 +29,7 @@ void draw_players(const NifLobby *l, float y, uint8_t cpu_mask, int ping_ms) {
         char right[16] = "";
         if (cpu_mask >> i & 1) snprintf(right, sizeof right, "CPU");
         else if (i == l->local_slot && ping_ms >= 0) snprintf(right, sizeof right, "%d ms", ping_ms);
-        player_row(l, i, 10, y, 300, right);
+        player_row(l, i, 10, y, 300, right, "computer");
     }
 }
 
@@ -41,7 +41,7 @@ static void draw_lobby(const NifLobby *l, NifState net) {
         s[0] = 0;
         if (i == l->leader_slot) n = snprintf(s, sizeof s, "can start");
         if (ping >= 0) snprintf(s + n, sizeof s - (size_t)n, "%s%d ms", n ? ", " : "", ping);
-        player_row(l, i, 20, (float)(54 + i * 34), 360, s);
+        player_row(l, i, 20, (float)(54 + i * 34), 360, s, "waiting...");
     }
     if (net == NIF_STARTING) snprintf(s, sizeof s, "Sharing the save... %d%%", l->start_percent);
     else if (l->can_start) snprintf(s, sizeof s, "START: begin the game");
@@ -65,8 +65,8 @@ static const char *link_text(LinkState s) {
 void draw_menu(const Menu *m, const Config *cfg, const NifLobby *lobby, NifState net, LinkState link, const char *about,
                const char *notice) {
     static const char *const titles[] = {
-        [SCR_MAIN] = "Amazing Mirror 3DS", [SCR_ONLINE] = "Multiplayer", [SCR_CONNECTING] = "Connecting",
-        [SCR_LOBBY] = "Lobby", [SCR_SETTINGS] = "Settings", [SCR_LINK] = "Mac link", [SCR_MESSAGE] = "Notice", [SCR_GAME] = ""};
+        [SCR_MAIN] = "Kirby & the Amazing Mirror", [SCR_ONLINE] = "Multiplayer", [SCR_CONNECTING] = "Connecting",
+        [SCR_LOBBY] = "Lobby", [SCR_SETTINGS] = "Settings", [SCR_LINK] = "Debug link", [SCR_MESSAGE] = "Notice", [SCR_GAME] = ""};
     char s[160];
     video_top(NAVY);
     if (m->screen == SCR_LOBBY) draw_lobby(lobby, net);

@@ -17,7 +17,11 @@
 #define PACE_VBLANK_TICKS (24u * 451u * 414u)
 #define PACE_VBLANK_US 16714
 #define PACE_MAX_FRAMES 2 // most game frames in one refresh; further debt is dropped
-#define PACE_MAX_PPM 20000
+// Limits for the netcode's correction. Up to 1700 ppm faster still means at most
+// one game frame per refresh; more would need two in one refresh now and then.
+// Whoever is ahead slows down instead.
+#define PACE_MAX_FASTER 1700
+#define PACE_MAX_SLOWER 20000
 
 typedef struct {
     uint64_t credit;

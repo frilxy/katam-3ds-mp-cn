@@ -1,5 +1,6 @@
-// Stand-in for port/diag: records nothing.
+// Stand-in for port/diag: only feeds the log on the bottom screen.
 #include "diag.h"
+#include "logring.h"
 
 void diag_frame_begin(uint32_t frame) { (void)frame; }
 void diag_frame_end(void) {}
@@ -13,5 +14,9 @@ void diag_remote_input(uint32_t local_frame, uint8_t slot, uint32_t frame, uint1
 void diag_hash(uint32_t frame, uint64_t total, const uint32_t *regions, int region_count) {
     (void)frame, (void)total, (void)regions, (void)region_count;
 }
-void diag_event(enum diag_event e, int32_t a, int32_t b, const char *text) { (void)e, (void)a, (void)b, (void)text; }
-void diag_report(const char *reason) { (void)reason; }
+void diag_event(enum diag_event e, int32_t a, int32_t b, const char *text) { log_event(e, a, b, text); }
+void diag_step(enum diag_step kind, uint32_t local_frame, uint32_t frame, int32_t value) {
+    (void)kind, (void)local_frame, (void)frame, (void)value;
+}
+int diag_report_status(void) { return DIAG_REPORT_NONE; }
+void diag_report(const char *reason) { (void)reason, log_event(DIAG_E_REPORT, 0, 0, "asked for; this build cannot save one"); }

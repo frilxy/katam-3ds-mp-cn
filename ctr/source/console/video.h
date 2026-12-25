@@ -35,6 +35,7 @@ void video_forget_refreshes(void); // after a pause: do not count what went by
 bool video_begin(void); // false: the GPU had not finished the previous frame in time
 void video_top(u32 clear);
 void video_bottom(u32 clear); // only when it needs redrawing; otherwise the old picture stays
+void video_bottom_keep(void); // to draw over parts of the old picture
 void video_end(void);
 float video_gpu_ms(void); // last finished frame
 

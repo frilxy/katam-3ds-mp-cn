@@ -1,0 +1,8 @@
+35 route route.txt
+40 shot main menu
+50 A
+3900 stats
+4000 touch 250 205
+4060 touch 80 140
+4120 shot main menu2
+4130 START

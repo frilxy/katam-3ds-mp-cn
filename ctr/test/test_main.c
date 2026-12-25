@@ -5,7 +5,8 @@
 #include "../source/audio_ring.h"
 #include "../source/config.h"
 #include "../source/files.h"
-#include "../source/graph.h"
+#include "../source/combo.h"
+#include "../source/logring.h"
 #include "../source/keys.h"
 #include "../source/menu.h"
 #include "../source/pacing.h"
@@ -243,14 +244,76 @@ static void test_keys(void) {
     CHECK(keys_to_gba(0x0F00FC00u) == 0); // X Y ZL ZR touch C-stick never reach the game
 }
 
-static void test_graph(void) {
-    static Graph g;
-    CHECK(graph_bar(&g, 0, 16, 32) == 0);
-    for (int i = 0; i < 1000; i++) graph_add(&g, (float)i);
-    CHECK(graph_bar(&g, GRAPH_LEN - 1, 2000, 2000) == 999 && graph_bar(&g, 0, 2000, 2000) == 1000 - GRAPH_LEN);
-    CHECK(graph_bar(&g, 5, 10, 32) == 32);
-    graph_add(&g, -3);
-    CHECK(graph_bar(&g, GRAPH_LEN - 1, 10, 32) == 0);
+static void test_combo(void) {
+    enum { ZL = 1, ZR = 2, START = 4, SEL = 8, ALL = 15, A = 16 };
+    const uint32_t key[4] = {ZL, ZR, START, SEL};
+    // Every order of pressing and every order of letting go, one sample apart.
+    for (int press = 0; press < 256; press++)
+        for (int leave = 0; leave < 256; leave++) {
+            int p[4], q[4], seen_p = 0, seen_q = 0, fired_count = 0;
+            for (int i = 0; i < 4; i++) seen_p |= 1 << (p[i] = press >> i * 2 & 3), seen_q |= 1 << (q[i] = leave >> i * 2 & 3);
+            if (seen_p != 15 || seen_q != 15) continue;
+            Combo c = {0};
+            uint32_t held = A, before = 0;
+            bool fired, shift = false;
+            for (int i = 0; i < 8; i++) {
+                if (i < 4) held |= key[p[i]];
+                else held &= ~key[q[i - 4]];
+                shift = shift || (held & (ZL | ZR)) == (ZL | ZR);
+                for (int again = 0; again < 3; again++) { // held for a while
+                    uint32_t game = combo_step(&c, held, ZL | ZR, START | SEL, &fired);
+                    fired_count += fired;
+                    CHECK(game & A);
+                    CHECK(!fired || held == (ALL | A));
+                    if (!shift) CHECK(game == held);            // no combo yet: untouched, in the same sample
+                    else CHECK(!(game & (START | SEL)));     // from then on hidden until let go
+                }
+                before = held;
+            }
+            CHECK(fired_count == 1 && before == A);
+            CHECK(combo_step(&c, A | START | SEL, ZL | ZR, START | SEL, &fired) == (A | START | SEL) && !fired); // normal again
+        }
+    Combo c = {0};
+    bool fired;
+    combo_step(&c, ALL, ZL | ZR, START | SEL, &fired); // all at once
+    CHECK(fired);
+    CHECK(combo_step(&c, START, ZL | ZR, START | SEL, &fired) == 0 && !fired); // ZL and ZR let go first: still hidden
+    CHECK(combo_step(&c, START | SEL, ZL | ZR, START | SEL, &fired) == SEL);     // pressed anew: a normal press
+    CHECK(combo_step(&c, 0, ZL | ZR, START | SEL, &fired) == 0 && combo_step(&c, START, ZL | ZR, START | SEL, &fired) == START);
+    CHECK(combo_step(&c, ALL, ZL | ZR, START | SEL, &fired) == (ZL | ZR) && fired);
+    combo_step(&c, ZL | ZR | START, ZL | ZR, START | SEL, &fired);
+    combo_step(&c, ALL, ZL | ZR, START | SEL, &fired);
+    CHECK(fired); // SELECT again, the others held
+}
+
+static void test_log(void) {
+    LogLine l;
+    char s[140];
+    LogScroll sc;
+    CHECK(log_newest() == 0 && !log_get(0, &l) && !log_get(1, &l));
+    log_clock(83456, 5000);
+    log_event(DIAG_E_SAVE, -1, 3, "write failed");
+    CHECK(log_get(1, &l) && log_level(&l) == LOG_ERROR);
+    log_format(&l, s, sizeof s);
+    CHECK(!strcmp(s, "1:23.4 #5000 save -1 3  write failed"));
+    log_event(DIAG_E_ROOM, 1, 2, NULL);
+    CHECK(log_get(2, &l) && log_level(&l) == LOG_NORMAL);
+    log_format(&l, s, sizeof s);
+    CHECK(!strcmp(s, "1:23.4 #5000 room 1 2"));
+    scroll_reset(&sc);
+    CHECK(scroll_line(&sc, LOG_ROWS - 1, 2) == 2 && scroll_line(&sc, LOG_ROWS - 2, 2) == 1 && scroll_line(&sc, 0, 2) == 0);
+    scroll_drag(&sc, 5, 2); // nothing to scroll
+    CHECK(sc.live);
+    for (int i = 0; i < 2000; i++) log_event(DIAG_E_NOTE, i, 0, "x");
+    uint32_t newest = log_newest();
+    CHECK(newest == 2002 && log_get(newest, &l) && l.a == 1999 && !log_get(newest - LOG_LINES, &l) && log_get(newest - LOG_LINES + 1, &l));
+    for (int i = 0; i < 10; i++) scroll_drag(&sc, 0.35f, newest);
+    CHECK(!sc.live && scroll_line(&sc, LOG_ROWS - 1, newest) == newest - 3);
+    CHECK(scroll_line(&sc, LOG_ROWS - 1, newest + 50) == newest - 3); // new lines do not move it
+    scroll_drag(&sc, 9999, newest);
+    CHECK(log_get(scroll_line(&sc, 0, newest), &l));
+    scroll_drag(&sc, -9999, newest);
+    CHECK(sc.live && scroll_line(&sc, LOG_ROWS - 1, newest + 1) == newest + 1);
 }
 
 static void test_pacing(void) {
@@ -281,11 +344,15 @@ static void test_pacing(void) {
     pacer_step(&p, 1);
     CHECK(pacer_step(&p, 2) == 2); // one missed refresh is made up
     CHECK(pacer_step(&p, 4000000000u) == PACE_MAX_FRAMES && pacer_step(&p, 1) <= 1); // a long stop is not
-    for (int ppm = -5000; ppm <= 5000; ppm += 2500) {
+    for (int ppm = -20000; ppm <= PACE_MAX_FASTER; ppm += 2170) {
         pacer_reset(&p);
         pacer_set_speed(&p, ppm);
         frames = 0;
-        for (int i = 0; i < 1000000; i++) frames += (uint64_t)pacer_step(&p, 1);
+        for (int i = 0; i < 1000000; i++) {
+            int n = pacer_step(&p, 1);
+            CHECK(n < 2); // never two frames in one refresh
+            frames += (uint64_t)n;
+        }
         CHECK(fabs((double)frames - 1e6 * (double)gain / (double)cost * (1 + ppm / 1e6)) < 2);
     }
 
@@ -325,6 +392,7 @@ static void audio_run(double minutes, double dsp_skew, int speed_ppm, bool hiccu
     uint32_t lo = 1u << 30, hi = 0, settled_underruns = 0, settled_skips = 0;
     bool settled = false;
     pacer_set_speed(&p, speed_ppm);
+    audio_ring_speed(&a, p.ppm);
     for (double t = 0; t < end;) {
         if (push_at >= 0 && push_at <= next_vbl && push_at <= next_dsp) {
             t = push_at;
@@ -387,8 +455,9 @@ static void test_audio(void) {
     audio_run(20, 1, 0, false);
     audio_run(5, 1.0005, 0, false);
     audio_run(5, 0.9995, 0, false);
-    audio_run(5, 1, 2000, false);
+    audio_run(5, 1, 1700, false);
     audio_run(5, 1, -2000, false);
+    audio_run(5, 1, -20000, false);
     audio_run(5, 1, 0, true);
 }
 
@@ -459,6 +528,13 @@ static void test_savetrack(void) {
     CHECK(!savetrack_finish(&t, 6, 6, mem));
     mem[3] = 2;
     CHECK(!savetrack_finish(&t, 7, 6, mem)); // online, unconfirmed: not written
+    savetrack_init(&t, saved, copy, N, mem);
+    mem[5] ^= 1;
+    savetrack_poll(&t, 16, 10, mem); // copied while still a guess
+    mem[5] ^= 3;                     // which was wrong
+    CHECK(!savetrack_finish(&t, 25, 20, mem));
+    mem[5] ^= 3;
+    CHECK(savetrack_finish(&t, 25, 20, mem));
 }
 
 static void test_files(const char *dir) {
@@ -650,7 +726,8 @@ int main(int argc, char **argv) {
     RUN(test_nametag)();
     RUN(test_config)();
     RUN(test_keys)();
-    RUN(test_graph)();
+    RUN(test_combo)();
+    RUN(test_log)();
     RUN(test_pacing)();
     RUN(test_audio)();
     RUN(test_video)();

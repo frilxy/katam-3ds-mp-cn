@@ -60,6 +60,7 @@ static void target(C3D_RenderTarget *t, u32 clear) {
 
 void video_top(u32 clear) { target(top, clear); }
 void video_bottom(u32 clear) { target(bottom, clear); }
+void video_bottom_keep(void) { C2D_SceneBegin(bottom); }
 void video_end(void) {
     C3D_FrameEnd(0);
 #ifdef AUTOTEST

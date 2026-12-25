@@ -4,9 +4,15 @@
 //
 //   60 A          press A at frame 60 for 4 frames (names joined with +)
 //   90 hold A     keep it down until "90 hold -"
+//   92 mash A 900   press it over and over until frame 900
 //   95 touch 30 200
 //   99 type 1.2.3.4       answer to the next keyboard; without one it is cancelled
-//   120 shot name         both screens to sdmc:/3ds/katam/shots/name_{top,bottom}.bmp
+//   120 shot lobby name   both screens to sdmc:/3ds/katam/shots/name_{top,bottom}.bmp
+//
+// The first word after "shot" is the screen that must be on. On "game" the game
+// must also have run, and its picture changed, since the picture before; "paused"
+// is the game without that. If not,
+// the program writes FAILED to autotest.txt and stops there.
 //
 // sdmc:/3ds/katam/autotest.txt gets a line per picture and "end" after a clean exit.
 #include "../source/console/input.h"
@@ -14,21 +20,45 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "../source/app.h"
+#include "../source/menu.h"
+#include "../source/console/sound.h"
 
 #define DIR "sdmc:/3ds/katam/"
 #define LINES 200
 
 static struct { u32 frame; char what[60]; } script[LINES];
 static int count = -1, at;
-static u32 frame, held, down, pulse, pulse_end, latched;
+static u32 frame, held, down, pulse, pulse_end, latched, mash, mash_end;
+static int loudest;
+static const char *on = "page"; // before the menu: a plain page
+static const char *const screens[] = {
+    [SCR_MAIN] = "main", [SCR_ONLINE] = "online", [SCR_CONNECTING] = "connecting", [SCR_LOBBY] = "lobby",
+    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_MESSAGE] = "message", [SCR_GAME] = "game"};
+static u32 next_game_frame, route_left, route_keys;
+static FILE *route;
+static bool in_game;
+static u32 gaps_seen;
+static u32 play_frames, shot_frames, picture_hash, changes;
 static touchPosition touch;
 static char typed[64], shot[40];
 
-static void log_line(const char *s) {
-    FILE *f = fopen(DIR "autotest.txt", "a");
+// Kept in memory during play: writing to the card would disturb what is measured.
+static char waiting[8000];
+static size_t waiting_len;
+
+static void flush(void) {
+    FILE *f = waiting_len ? fopen(DIR "autotest.txt", "a") : NULL;
     if (!f) return;
-    fprintf(f, "%lu %s\n", frame, s);
+    fwrite(waiting, 1, waiting_len, f);
     fclose(f);
+    waiting_len = 0;
+}
+
+static void log_line(const char *s) {
+    int n = snprintf(waiting + waiting_len, sizeof waiting - waiting_len, "%lu %s\n", frame, s);
+    if (n > 0 && waiting_len + (size_t)n < sizeof waiting) waiting_len += (size_t)n;
+    if (strcmp(on, "game")) flush();
 }
 
 static void load(void) {
@@ -54,6 +84,74 @@ static u32 keys(const char *s) {
     return k;
 }
 
+static void stats(void) {
+    char s[100];
+    SoundStats a = sound_stats();
+    snprintf(s, sizeof s, "stats: game frame %lu, sound gaps %lu, skips %lu, %.0f ms held", play_frames, a.gaps, a.skips, a.level_ms);
+    log_line(s);
+}
+
+static void check_screen(const char *want) {
+    char s[160];
+    bool game = !strcmp(want, "game");
+    snprintf(s, sizeof s, "%s: on %s, wanted %s; %lu game frames and %lu new pictures since the last one", shot, on, want,
+             play_frames - shot_frames, changes);
+    if (strcmp(on, want) || (game && (play_frames - shot_frames < 10 || changes < 2))) {
+        char f[180];
+        snprintf(f, sizeof f, "FAILED %s. The end", s);
+        log_line(f);
+        flush();
+        exit(1);
+    }
+    log_line(s);
+    if (game) stats();
+    shot_frames = play_frames;
+    changes = 0;
+}
+
+void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *picture) {
+    on = paused ? "paused" : screens[screen];
+    if (!picture) return;
+    if (frames < shot_frames) shot_frames = 0;
+    play_frames = frames;
+    SoundStats a = sound_stats();
+    if (a.gaps != gaps_seen) {
+        char s[60];
+        snprintf(s, sizeof s, "sound gap at game frame %lu", frames);
+        if (a.gaps > gaps_seen) log_line(s);
+        gaps_seen = a.gaps;
+    }
+    if (route && frames % 500 == 0) {
+        char s[60];
+        snprintf(s, sizeof s, "hash %lu %016llx", frames, app_state_hash());
+        log_line(s);
+    }
+    u32 h = 0;
+    for (int i = 0; i < APP_FB_W * APP_FB_H; i += 7) h = h * 31 + picture[i];
+    changes += h != picture_hash;
+    picture_hash = h;
+}
+
+// "route NAME": from the next start of the game on, the buttons come from
+// sdmc:/3ds/katam/NAME, by game frame: "frames mask" per line, mask in hex.
+static u32 route_step(void) {
+    static u32 done;
+    if (!route) return 0;
+    if (next_game_frame == 0) done = 0;
+    if (next_game_frame != done) return 0; // paused, or not in the game
+    if (!route_left && fscanf(route, "%lu %lx", &route_left, &route_keys) != 2) {
+        fclose(route);
+        route = NULL;
+        log_line("route finished");
+        return 0;
+    }
+    route_left--;
+    done++;
+    return route_keys;
+}
+
+void autotest_next(uint32_t game_frame) { next_game_frame = game_frame, in_game = true; }
+
 void input_scan(void) {
     if (count < 0) load();
     hidScanInput(); // keep the real path running too
@@ -61,16 +159,25 @@ void input_scan(void) {
     for (; at < count && script[at].frame <= frame; at++) {
         const char *w = script[at].what;
         int x, y;
+        char name[8], want[12];
         if (sscanf(w, "touch %d %d", &x, &y) == 2) {
             touch = (touchPosition){(u16)x, (u16)y};
             pulse = KEY_TOUCH, pulse_end = frame + 4;
-        } else if (!strncmp(w, "hold ", 5)) latched = keys(w + 5);
+        } else if (sscanf(w, "mash %7s %lu", name, &mash_end) == 2) mash = keys(name);
+        else if (!strncmp(w, "route ", 6)) {
+            char path[80];
+            snprintf(path, sizeof path, DIR "%s", w + 6);
+            route = fopen(path, "r"), route_left = 0;
+        }
+        else if (!strcmp(w, "stats")) stats();
+        else if (!strncmp(w, "hold ", 5)) latched = keys(w + 5);
         else if (!strncmp(w, "type ", 5)) snprintf(typed, sizeof typed, "%s", w + 5);
-        else if (!strncmp(w, "shot ", 5)) snprintf(shot, sizeof shot, "%s", w + 5);
+        else if (sscanf(w, "shot %11s %39s", want, shot) == 2) check_screen(want);
         else pulse = keys(w), pulse_end = frame + 4;
     }
     if (frame >= pulse_end) pulse = 0;
-    u32 now = pulse | latched;
+    u32 now = pulse | latched | (frame < mash_end && frame % 12 < 6 ? mash : 0) | (in_game ? route_step() : 0);
+    in_game = false;
     down = now & ~held;
     held = now;
 }
@@ -117,12 +224,32 @@ static void save_screen(gfxScreen_t screen, const char *suffix) {
 void autotest_after_frame(void) {
     if (!shot[0]) return;
     mkdir(DIR "shots", 0777);
+    flush();
     gspWaitForVBlank(); // GPU done, swapped and on display
     gspWaitForVBlank();
     save_screen(GFX_TOP, "top");
     save_screen(GFX_BOTTOM, "bottom");
-    log_line(shot);
     shot[0] = 0;
 }
 
-void autotest_end(void) { log_line("end"); }
+void autotest_end(void) { log_line("end"), flush(); }
+
+void autotest_sound(const int16_t *stereo, size_t n) {
+    for (size_t i = 0; i < n * 2; i++)
+        if (abs(stereo[i]) > loudest) loudest = abs(stereo[i]);
+}
+
+void autotest_play_over(uint32_t frames, uint32_t gaps, uint32_t skips, uint32_t cpu_misses, uint32_t gpu_misses) {
+    char s[160];
+    snprintf(s, sizeof s, "played: %lu frames, loudest sample %d, sound gaps %lu, skips %lu, missed refreshes cpu %lu gpu %lu", frames, loudest,
+             gaps, skips, cpu_misses, gpu_misses);
+    log_line(s);
+    loudest = 0;
+    flush();
+}
+
+void autotest_missed(uint32_t frames, uint32_t refreshes, float ms) {
+    char s[90];
+    snprintf(s, sizeof s, "late at game frame %lu: %lu refreshes, %.1f ms of work", frames, refreshes, ms);
+    log_line(s);
+}

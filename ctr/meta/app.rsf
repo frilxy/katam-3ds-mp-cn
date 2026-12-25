@@ -1,7 +1,7 @@
 # makerom settings for the installable .cia. The .3dsx does not use this file.
 BasicInfo:
   Title                   : AMirror3DS
-  ProductCode             : CTR-H-AMMP
+  ProductCode             : $(APP_CODE)
   Logo                    : Homebrew
 
 RomFs:
@@ -10,8 +10,8 @@ RomFs:
 TitleInfo:
   Category                : Application
   # 0xF8000-0xFEFFF is the "evaluation" range that no retail title uses.
-  # Not checked against other homebrew: a clash would replace the other app.
-  UniqueId                : 0xFB5E3
+  # The ID of a release never changes: the console would see another app.
+  UniqueId                : $(APP_UNIQUE_ID)
 
 Option:
   UseOnSD                 : true
@@ -61,7 +61,8 @@ AccessControlInfo:
   MemoryMapping:
     - 1f000000-1f5fffff:r # video memory
 
-  # The kernel calls an ordinary application may make.
+  # The kernel calls an ordinary application may make, then those of Luma3DS
+  # that put memory at the GBA's addresses. tools/check_cia.py wants the latter.
   SystemCallAccess:
     ControlMemory: 1
     QueryMemory: 2
@@ -124,6 +125,9 @@ AccessControlInfo:
     GetThreadContext: 59
     Break: 60
     OutputDebugString: 61
+    MapProcessMemoryEx: 160
+    UnmapProcessMemoryEx: 161
+    ControlMemoryUnsafe: 163
 
   # ptm:sysm is only for asking for the New 3DS clock, as the .3dsx must.
   ServiceAccessControl:

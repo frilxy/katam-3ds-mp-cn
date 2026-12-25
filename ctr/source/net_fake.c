@@ -38,6 +38,8 @@ static void fail(const char *why) {
 
 NifState nif_state(void) { return n.state; }
 const char *nif_last_error(void) { return n.error ? n.error : ""; }
+const char *nif_notice(void) { return NULL; }
+const char *nif_missing(void) { return NULL; }
 
 void nif_leave(void) {
     free(n.save);
