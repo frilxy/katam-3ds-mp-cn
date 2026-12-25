@@ -19,21 +19,22 @@ const GbamapRegion gbamap_regions[GBAMAP_NUM_REGIONS] = {
     { GBAMAP_SAVE,  0x10000,   "save" },
 };
 
-// The same pages at further addresses, as on a GBA. Not all of its mirrors: these share the
-// 1 MB sections of their originals, so they need no further page tables.
+// The same pages at further addresses, as on a GBA: a whole number of copies from base to end.
+// The ranges of EWRAM and IWRAM are complete, that of VRAM only covers its first 128 KB.
 //
 // Cache: the first-level data cache is 16 KB. Even if it were a single way indexed by
 // virtual address, only bits 12 and 13 could put two copies of one page into different
-// sets. All addresses of a page here, heap included, are equal in these bits, so there is
-// only ever one copy. The heap addresses are not used while mapped anyway.
-static const struct { u8 region; u32 offset, base, size; } kMirrors[] = {
-    { 0, 0,       GBAMAP_EWRAM + 0x40000, 0x40000 },
-    { 0, 0,       GBAMAP_EWRAM + 0x80000, 0x40000 },
-    { 0, 0,       GBAMAP_EWRAM + 0xC0000, 0x40000 },
-    { 1, 0,       GBAMAP_IWRAM + 0x8000,  0x8000 },
-    { 4, 0x10000, GBAMAP_VRAM + 0x18000,  0x8000 },
+// sets. All addresses of a page here, heap included, are equal in these bits, because the
+// copies are 32 or 256 KB apart. So there is only ever one copy in the cache. The heap
+// addresses are not used by the program while mapped anyway.
+static const struct { u8 region; u32 offset, unit, base, end; } kMirrors[] = {
+    { 0, 0,       0x40000, GBAMAP_EWRAM + 0x40000, 0x03000000 },
+    { 1, 0,       0x8000,  GBAMAP_IWRAM + 0x8000,  0x04000000 },
+    { 4, 0x10000, 0x8000,  GBAMAP_VRAM + 0x18000,  GBAMAP_VRAM + 0x20000 },
 };
 #define NUM_MIRRORS (int)(sizeof kMirrors / sizeof kMirrors[0])
+#define SECTION 0x100000u // what one second-level page table describes; the longest range of GBAMAP_BIG_CALLS
+#define MAP_LIMIT_MS 100  // for everything together; then the game starts with the copies there are
 #define COLOUR 0x4000u // backing memory starts at a multiple of this, for the same reason
 
 // --- libctru heap placement -------------------------------------------------
@@ -95,20 +96,36 @@ bool gbamap_is_emulator(void) {
 
 static GbamapRoute sRoute;       // AUTO means not mapped
 static u8 *sBacking[NUM_LOW];    // ALIAS only
-static bool sMirrored[NUM_MIRRORS];
+static struct { u32 base, end; } sRange[NUM_MIRRORS][2]; // mapped: upwards from the original, and the last copy
+static bool sBigCalls;           // GBAMAP_BIG_CALLS; off once the kernel refused one
+static u64 sStarted;             // when the mapping began, in ticks
 static u8 *sZeroPage;            // backing of the page at address 0
 static bool sRomMapped;
-static char sError[400], sWarning[300];
+static char sError[400], sWarning[400];
 
 const char *gbamap_error(void) { return sError; }
 const char *gbamap_warning(void) { return sWarning; }
 bool gbamap_has_zero_page(void) { return sZeroPage != NULL; }
 
+// Where the upper range starts, or the end if there is none.
+static u32 last_copy(int i) { return sRange[i][1].end ? sRange[i][1].base : kMirrors[i].end; }
+
 bool gbamap_has_mirrors(void) {
     for (int i = 0; i < NUM_MIRRORS; i++)
-        if (!sMirrored[i]) return false;
+        if (sRange[i][0].end != last_copy(i)) return false;
     return true;
 }
+
+int gbamap_copies(u32 base) {
+    int n = 1;
+    for (int i = 0; i < NUM_MIRRORS; i++)
+        for (int k = 0; k < 2; k++)
+            if (gbamap_regions[kMirrors[i].region].base == base)
+                n += (int)((sRange[i][k].end - sRange[i][k].base) / kMirrors[i].unit);
+    return n;
+}
+
+bool gbamap_big_calls(void) { return sBigCalls; }
 
 const char *gbamap_route_name(void) {
     return sRoute == GBAMAP_UNSAFE ? "svcControlMemoryUnsafe"
@@ -142,7 +159,7 @@ static bool range_free(const char *name, u32 base, u32 size) {
 
 static void warn(const char *what, u32 base, Result rc) {
     size_t n = strlen(sWarning);
-    snprintf(sWarning + n, sizeof sWarning - n, "%s 0x%08lX is not there (%08lX). ", what, base, rc);
+    snprintf(sWarning + n, sizeof sWarning - n, "%s 0x%08lX: not there (%08lX). ", what, base, rc);
 }
 
 // An emulator without the call reports success and maps nothing, so ask the kernel.
@@ -153,32 +170,92 @@ static bool is_mapped(u32 base, u32 size) {
            mi.base_addr + mi.size - base >= size;
 }
 
-static bool map_again(u32 base, const void *backing, u32 size, Result *rc) {
+static bool is_free(u32 base, u32 size) {
     MemInfo mi = {0};
     PageInfo pi;
-    *rc = svcQueryMemory(&mi, &pi, base);
-    if (R_FAILED(*rc) || mi.state != MEMSTATE_FREE || mi.base_addr + mi.size - base < size) return false;
+    return R_SUCCEEDED(svcQueryMemory(&mi, &pi, base)) && mi.state == MEMSTATE_FREE &&
+           mi.base_addr + mi.size - base >= size;
+}
+
+static bool map_again(u32 base, const void *backing, u32 size, bool known_free, Result *rc) {
+    *rc = 0;
+    if (!known_free && !is_free(base, size)) return false;
     *rc = lumaMapProcessMemoryEx(CUR_PROCESS_HANDLE, base, CUR_PROCESS_HANDLE, (u32)backing, size, 1 /* private */);
     return R_SUCCEEDED(*rc) && is_mapped(base, size);
 }
 
+static bool out_of_time(void) {
+    return svcGetSystemTick() - sStarted >= (u64)MAP_LIMIT_MS * (SYSCLOCK_ARM11 / 1000);
+}
+
+// Copies of mirror i, upwards from the last one that is there, until `end` or, if `timed`,
+// until the time is up. False: one was refused.
+static bool map_copies(int i, u32 end, bool timed, Result *rc) {
+    u32 *at = &sRange[i][0].end, unit = kMirrors[i].unit, first = kMirrors[i].base - unit;
+    const u8 *backing = sBacking[kMirrors[i].region] + kMirrors[i].offset;
+    bool all_free = *at < end && is_free(*at, end - *at); // usually, and then one question is enough
+    while (*at < end && !(timed && out_of_time())) {
+        // One copy per call. With GBAMAP_BIG_CALLS what is there already is mapped again as a
+        // whole, up to 1 MB: far fewer calls, and Luma flushes the caches in each. Azahar refuses
+        // that, because it only takes a source that was mapped in one piece.
+        u32 size = *at - first;
+        if (size > SECTION) size = SECTION;
+        if (size > end - *at) size = end - *at;
+        if (size > unit && sBigCalls && !map_again(*at, (const void *)first, size, all_free, rc)) sBigCalls = false;
+        if (size == unit || !sBigCalls) {
+            size = unit;
+            if (!map_again(*at, backing, size, all_free, rc)) return false;
+        }
+        *at += size;
+    }
+    return true;
+}
+
 static void map_extras(GbamapRoute route, bool zero_page) {
-    Result rc = 0;
+    Result rc = 0, why[NUM_MIRRORS] = {0};
+    bool refused[NUM_MIRRORS], stopped = false;
+    // The spare route has no backing memory that could be mapped again.
+    bool can = route == GBAMAP_ALIAS;
+    for (int i = 0; i < NUM_MIRRORS; i++) sRange[i][0].base = sRange[i][0].end = kMirrors[i].base;
+    // The most useful copies first, in case the system runs out of something: the megabyte around
+    // the original, then the last copy, where programs often look for the interrupt vector (03FFFFFC).
     for (int i = 0; i < NUM_MIRRORS; i++) {
-        // The spare route has no backing memory that could be mapped again.
-        const u8 *backing = route == GBAMAP_ALIAS ? sBacking[kMirrors[i].region] : NULL;
-        sMirrored[i] = backing && map_again(kMirrors[i].base, backing + kMirrors[i].offset, kMirrors[i].size, &rc);
-        if (!sMirrored[i]) warn("Mirror", kMirrors[i].base, rc);
+        u32 near = (kMirrors[i].base & ~(SECTION - 1)) + SECTION;
+        refused[i] = !can || !map_copies(i, near < kMirrors[i].end ? near : kMirrors[i].end, false, &why[i]);
+    }
+    for (int i = 0; can && i < NUM_MIRRORS; i++) {
+        u32 last = kMirrors[i].end - kMirrors[i].unit;
+        if (sRange[i][0].end < last &&
+            map_again(last, sBacking[kMirrors[i].region] + kMirrors[i].offset, kMirrors[i].unit, false, &rc))
+            sRange[i][1].base = last, sRange[i][1].end = kMirrors[i].end;
+    }
+    for (int i = 0; i < NUM_MIRRORS; i++) {
+        if (!refused[i]) refused[i] = !map_copies(i, last_copy(i), true, &why[i]);
+        if (refused[i]) warn("Mirrors from", sRange[i][0].end, why[i]);
+        else if (sRange[i][0].end != last_copy(i)) stopped = true;
+    }
+    if (stopped) {
+        size_t n = strlen(sWarning);
+        snprintf(sWarning + n, sizeof sWarning - n, "Mirrors: stopped after %d ms with EWRAM %d of 64, IWRAM %d of 512. ",
+                 MAP_LIMIT_MS, gbamap_copies(GBAMAP_EWRAM), gbamap_copies(GBAMAP_IWRAM));
     }
     if (!zero_page) return;
     // Neither Luma nor libctru documents whether the kernel accepts address 0.
     sZeroPage = memalign(COLOUR, 0x1000);
     if (sZeroPage) memset(sZeroPage, 0, 0x1000);
-    if (!sZeroPage || !map_again(0, sZeroPage, 0x1000, &rc)) {
+    if (!sZeroPage || !map_again(0, sZeroPage, 0x1000, false, &rc)) {
         free(sZeroPage);
         sZeroPage = NULL;
         warn("Page", 0, rc);
     }
+}
+
+// In one call, or one copy after the other if that does not work.
+static bool unmap_copies(u32 base, u32 size, u32 unit) {
+    if (R_SUCCEEDED(lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, base, size)) && is_free(base, size)) return true;
+    for (u32 a = base; a < base + size; a += unit)
+        if (!is_free(a, unit)) lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, a, unit);
+    return is_free(base, size);
 }
 
 // Before unmap_low(): it frees the memory behind the mirrors. Memory that is still
@@ -186,11 +263,12 @@ static void map_extras(GbamapRoute route, bool zero_page) {
 static void unmap_extras(void) {
     if (sZeroPage && R_SUCCEEDED(lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, 0, 0x1000))) free(sZeroPage);
     sZeroPage = NULL;
-    for (int i = NUM_MIRRORS - 1; i >= 0; i--) {
-        if (sMirrored[i] && R_FAILED(lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, kMirrors[i].base, kMirrors[i].size)))
-            sBacking[kMirrors[i].region] = NULL;
-        sMirrored[i] = false;
-    }
+    for (int i = NUM_MIRRORS - 1; i >= 0; i--)
+        for (int k = 1; k >= 0; k--) {
+            u32 base = sRange[i][k].base, size = sRange[i][k].end - base;
+            if (size && !unmap_copies(base, size, kMirrors[i].unit)) sBacking[kMirrors[i].region] = NULL;
+            sRange[i][k].base = sRange[i][k].end = 0;
+        }
 }
 
 static void unmap_low(GbamapRoute route, int count) {
@@ -242,18 +320,22 @@ static void flush_by_reading(void) {
     for (u32 a = GBAMAP_ROM; a < GBAMAP_ROM + 0x20000; a += 32) (void)*(volatile u32 *)a;
 }
 
+static bool is_mirror(int i, u32 a) {
+    return (a >= sRange[i][0].base && a < sRange[i][0].end) || (a >= sRange[i][1].base && a < sRange[i][1].end);
+}
+
 const char *gbamap_check_mirrors(void) {
     static u32 kept[64];
     const char *wrong = NULL;
-    for (int first = 0; first < NUM_MIRRORS;) {
-        // All addresses of one block of pages: the original and the mirrors that follow in the table.
-        const GbamapRegion *r = &gbamap_regions[kMirrors[first].region];
-        u32 view[1 + NUM_MIRRORS] = { r->base + kMirrors[first].offset }, size = kMirrors[first].size;
-        int views = 1, next = first;
-        for (; next < NUM_MIRRORS && kMirrors[next].region == kMirrors[first].region; next++)
-            if (sMirrored[next]) view[views++] = kMirrors[next].base;
-        first = next;
-        int pages = (int)(size >> 12);
+    for (int i = 0; i < NUM_MIRRORS; i++) {
+        // The original and, where they exist, the first copies, those at 1 MB and 8 MB, and the last.
+        const GbamapRegion *r = &gbamap_regions[kMirrors[i].region];
+        u32 unit = kMirrors[i].unit, first = kMirrors[i].base - unit, view[8] = { first };
+        const u32 try[] = { first + unit, first + 2 * unit, first + 3 * unit, first + SECTION, first + 8 * SECTION,
+                            kMirrors[i].end - unit };
+        int views = 1, pages = (int)(unit >> 12);
+        for (int k = 0; k < (int)(sizeof try / sizeof try[0]); k++)
+            if (is_mirror(i, try[k]) && try[k] != view[views - 1]) view[views++] = try[k];
 #define WORD(v, p) (*(volatile u32 *)(view[v] + ((u32)(p) << 12) + ((u32)(p) * 68 & 0xFFC)))
         for (int p = 0; p < pages; p++) kept[p] = WORD(0, p);
         for (int writer = 0; writer < views; writer++) {
@@ -278,8 +360,11 @@ bool gbamap_init(GbamapRoute route) {
 #ifdef AUTOTEST
     zero_page = false;
 #endif
-    route &= ~GBAMAP_NO_ZERO_PAGE;
+    bool big_calls = route & GBAMAP_BIG_CALLS;
+    route &= ~(GBAMAP_NO_ZERO_PAGE | GBAMAP_BIG_CALLS);
     if (sRoute != GBAMAP_AUTO) return true;
+    sBigCalls = big_calls;
+    sStarted = svcGetSystemTick();
     sError[0] = sWarning[0] = 0;
     if (!gbamap_luma_version() && !gbamap_is_emulator()) {
         fail("Luma3DS was not found. The low GBA addresses need its system calls.");

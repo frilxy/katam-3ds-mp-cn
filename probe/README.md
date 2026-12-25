@@ -55,11 +55,13 @@ To remove it: System Settings > Data Management > Nintendo 3DS > Software, or FB
 | Question | Emulator | Console |
 |---|---|---|
 | All 8 regions map at the original addresses; every word reads back | yes | open |
-| Mirrors of EWRAM, IWRAM and VRAM show the same memory | yes; caches are not modelled | open |
+| 64 copies of EWRAM, 512 of IWRAM and 2 of the upper VRAM show the same memory, every page | yes; caches are not modelled | open |
+| Mapping up to 1 MB of copies in one call (not used by the game) | refused | open; the probe tries it last |
+| Memory the kernel uses for the page tables of the copies | not modelled | open; the probe reports it |
 | A page at address 0 | accepted | open; not documented |
 | Nothing else occupies 02000000-0A000000 at launch | yes | open |
 | Memory stays intact with GPU, sound, sockets and a second thread running | yes | open |
-| Unmaps cleanly, maps a second time, exits with START | yes | open |
+| Unmaps cleanly, maps and unmaps 50 times, exits with START | yes | open |
 | ROM can be made read-only after loading | accepted; not tested with a write | open |
 | `.cia` installs and starts in 124 MB mode | yes | open |
 | UDP to a server | yes, on loopback | open |
@@ -82,10 +84,21 @@ Define `__ctru_heap_size` or `__ctru_linear_heap_size` to change that.
   Reads past the end of the ROM land in the save area.
 - EWRAM to OAM: Luma's `svcMapProcessMemoryEx` maps heap pages a second time at the GBA address.
   `svcControlMemoryUnsafe` is the fallback.
-- Mirrors, because the original game reads them: EWRAM again at 02040000, 02080000 and 020C0000,
-  IWRAM at 03008000, the upper 32 KB of VRAM at 06018000. The same heap pages are mapped again, so
-  this costs no memory. Other GBA mirrors are left out: they would need more page tables, or repeat
-  every 1 KB, which 4 KB pages cannot do.
+- Mirrors, because the original game reads them: EWRAM 64 times over 02000000-02FFFFFF, IWRAM 512
+  times over 03000000-03FFFFFF, the upper 32 KB of VRAM again at 06018000. The same heap pages are
+  mapped again, so this costs no memory of the app. Left out: VRAM above 06020000, and I/O, palette
+  and OAM, which repeat every 1 KB; 4 KB pages cannot do that.
+- Each megabyte of the two ranges needs a page table of 1 KB in the kernel, 30 more than without the
+  far mirrors. This follows from the ARMv6 table format; where the kernel takes them from is not
+  documented. All 512 copies of IWRAM cost 15 of these, the last copy alone would cost 1.
+- One call maps one copy, 583 calls in all, and Luma flushes the caches in each. So there is a time
+  limit: the first megabyte of each range and its last copy are always tried, then the rest of EWRAM
+  and the rest of IWRAM while less than 100 ms have passed since the mapping began.
+- `GBAMAP_BIG_CALLS` maps what is there already again as a whole, up to 1 MB: about 47 calls. Azahar
+  refuses this, so it is only an experiment in the probe.
+- What is missing, refused or left out for time, is named in `gbamap_warning()`; the game still starts.
+- Nothing else uses 02000000-03FFFFFF in an app of this size: it is the upper part of the range for
+  program code, which starts at 00100000. The probe checks that it is empty at launch.
 - Cache aliases are safe, see below.
 - One zeroed page at address 0, for fields read through a NULL pointer. Luma's
   `svcMapProcessMemoryEx` has no lower limit of its own; it asks the kernel whether the range is
@@ -120,8 +133,8 @@ page's addresses differ in the index bits above the page offset (its "colour").
 
 | Memory | Addresses | Apart | In 16 KB steps | Same colour |
 |---|---|---|---|---|
-| EWRAM | 02000000, 02040000, 02080000, 020C0000 | 256 KB | 16 | yes |
-| IWRAM | 03000000, 03008000 | 32 KB | 2 | yes |
+| EWRAM | 02000000 + n x 00040000, n = 0 to 63 | 256 KB | 16 | yes |
+| IWRAM | 03000000 + n x 00008000, n = 0 to 511 | 32 KB | 2 | yes |
 | VRAM, upper 32 KB | 06010000, 06018000 | 32 KB | 2 | yes |
 
 The heap pages behind them are not used through their own address while mapped:
@@ -133,9 +146,10 @@ The heap pages behind them are not used through their own address while mapped:
 - They start at multiples of 16 KB, so even such an access would have the same colour.
 - Luma flushes the whole data cache after each mapping and unmapping.
 
-`gbamap_check_mirrors()` tests all this on the machine at every start: it loads every address of a
-page into the cache, writes through one and reads through the others, at once and again after 128 KB
-of other reads.
+`gbamap_check_mirrors()` tests this on the machine at every start. For the original, the first three
+copies, one at 1 MB, one at 8 MB and the last, as far as they exist, it loads every address of a page
+into the cache, writes through one and reads through the others, at once and again after 128 KB of
+other reads. The probe also reads every page of every copy.
 
 ### Alternative: relocation (not built)
 

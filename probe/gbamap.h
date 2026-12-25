@@ -28,6 +28,7 @@ typedef enum {
     // May be added to any of these: leaves address 0 unmapped, so that an emulator reports
     // every access through a NULL pointer. Always so if gbamap.c is compiled with -DAUTOTEST.
     GBAMAP_NO_ZERO_PAGE = 0x100,
+    GBAMAP_BIG_CALLS = 0x200,  // up to 1 MB of mirrors per call. Never seen to work; for the probe
 } GbamapRoute;
 
 typedef struct {
@@ -46,18 +47,24 @@ const char *gbamap_error(void);
 const char *gbamap_route_name(void);
 
 // Reads the original game makes and a GBA answers. Without these they stop a console:
-//  - Mirrors: EWRAM again at 02040000, 02080000 and 020C0000, IWRAM at 03008000, the
-//    upper 32 KB of VRAM at 06018000. The same pages, so no extra memory.
+//  - Mirrors: EWRAM again in all of 02000000-02FFFFFF, IWRAM in all of 03000000-03FFFFFF,
+//    the upper 32 KB of VRAM at 06018000. The same pages, so no extra memory. The first
+//    megabyte of each and the last copy are always tried, the others while less than 100 ms
+//    have passed since the mapping began.
 //  - One zeroed page at address 0, for fields read through a NULL pointer. Only a safety
-//    net, and left out of test builds, see GBAMAP_NO_ZERO_PAGE. It is ordinary memory that nobody saves or compares: a write there would stay.
-// Neither is needed for gbamap_init() to succeed. gbamap_warning() says what is missing.
-bool gbamap_has_mirrors(void);
+//    net, and left out of test builds, see GBAMAP_NO_ZERO_PAGE. It is ordinary memory that
+//    nobody saves or compares: a write there would stay.
+// Neither is needed for gbamap_init() to succeed. gbamap_warning() says what is missing and why.
+bool gbamap_has_mirrors(void);     // every copy
+int  gbamap_copies(u32 base);      // of GBAMAP_EWRAM (up to 64) or GBAMAP_IWRAM (up to 512), original included
+bool gbamap_big_calls(void);       // GBAMAP_BIG_CALLS was given and not refused
 bool gbamap_has_zero_page(void);
 const char *gbamap_warning(void); // "" if everything is there
 
-// Writes through each address of a mirrored page and reads through all the others, before
-// and after pushing the data out of the first-level cache. Puts everything back. Returns
-// NULL, or the name of the area that is wrong. gbamap_init() has done it once.
+// For the original and, of those that exist, the first three copies, two further up and the last:
+// writes through each address of a page and reads through the others, before and after pushing
+// the data out of the first-level cache. Puts everything back. Returns NULL, or the name of the
+// area that is wrong. gbamap_init() has done it once.
 const char *gbamap_check_mirrors(void);
 
 // Optional, after loading the ROM: make a stray write to it crash at once.

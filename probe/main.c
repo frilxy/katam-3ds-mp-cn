@@ -135,16 +135,43 @@ static int window_blocks(void) {
     return n;
 }
 
+static bool mapped(u32 addr) {
+    MemInfo mi; PageInfo pi;
+    return R_SUCCEEDED(svcQueryMemory(&mi, &pi, addr)) && mi.state != MEMSTATE_FREE;
+}
+
+// Every page of every copy: a mark of its own in the original, read through all addresses.
+static void test_copies(const char *name, u32 first, u32 unit) {
+    int bad = 0, there = 0, all = 0x1000000 / unit;
+    for (u32 p = 0; p < unit; p += 0x1000) *(volatile u32 *)(first + p) = first ^ p ^ 0x5A17C3FF;
+    for (u32 a = first; a < first + 0x1000000; a += unit) {
+        if (!mapped(a)) continue;
+        there++;
+        for (u32 p = 0; p < unit; p += 0x1000)
+            if (*(volatile u32 *)(a + p) != (first ^ p ^ 0x5A17C3FF)) bad++;
+    }
+    for (u32 p = 0; p < unit; p += 0x1000) *(volatile u32 *)(first + p) = 0;
+    check(!bad && there == gbamap_copies(first), "%s: %d of %d copies are there, %d wrong pages", name, there, all, bad);
+}
+
 // The addresses a GBA answers beyond its eight areas.
 static void test_extras(void) {
     if (*gbamap_warning()) say("[INFO] %s", gbamap_warning());
-    check(gbamap_has_mirrors(), "mirrors of EWRAM, IWRAM and VRAM are mapped");
+    check(mapped(0x02040000) && mapped(0x02080000) && mapped(0x020C0000) && mapped(0x02FC0000) && mapped(0x03008000) &&
+          mapped(0x030F8000) && mapped(0x03FF8000) && mapped(0x06018000), "the mirrors that are always tried are mapped");
     const char *wrong = gbamap_check_mirrors();
     check(!wrong, "every mirror shows the same memory%s%s", wrong ? ", but not in " : "", wrong ? wrong : "");
-    if (gbamap_has_mirrors()) {
+    test_copies("EWRAM", GBAMAP_EWRAM, 0x40000);
+    test_copies("IWRAM", GBAMAP_IWRAM, 0x8000);
+    if (mapped(0x02080000)) {
         *(volatile u32 *)0x02009D24 = 0x12345678;
         check(*(volatile u8 *)0x02089D26 == 0x34, "02089D26 reads as 02009D26");
         *(volatile u32 *)0x02009D24 = 0;
+    }
+    if (mapped(0x03FF8000)) {
+        *(volatile u32 *)0x03007FFC = 0x08000101;
+        check(*(volatile u32 *)0x03FFFFFC == 0x08000101, "03FFFFFC reads as 03007FFC");
+        *(volatile u32 *)0x03007FFC = 0;
     }
     volatile u32 null = 0; // hides from the compiler that this is a NULL pointer
     if (gbamap_has_zero_page()) check(*(volatile u8 *)(null + 0xC4) == 0, "000000C4 reads as 0");
@@ -248,6 +275,24 @@ static bool test_route(GbamapRoute route, const char *name) {
           "low regions are as fast as heap (cached)");
     free(a); free(b);
     return true;
+}
+
+// The same map with up to 1 MB of mirrors per call. The game does not do this. Last of the mapping
+// tests, because no emulator accepts it and nobody knows what a console does.
+static void test_big_calls(void) {
+    say("--- Large mapping calls (experiment, the game does not use them)");
+    u64 t = svcGetSystemTick();
+    bool ok = gbamap_init(GBAMAP_ALIAS | GBAMAP_BIG_CALLS);
+    t = svcGetSystemTick() - t;
+    if (!ok) say("[INFO] large calls: accepted but WRONG: %s", gbamap_error());
+    else if (!gbamap_big_calls()) say("[INFO] large calls: refused");
+    else {
+        say("[INFO] large calls: accepted, %.2f ms", us(t) / 1000);
+        test_copies("EWRAM", GBAMAP_EWRAM, 0x40000);
+        test_copies("IWRAM", GBAMAP_IWRAM, 0x8000);
+    }
+    gbamap_exit();
+    check(window_blocks() == 0 && zero_page_free(), "unmaps cleanly after them");
 }
 
 // --- everything running at once ---------------------------------------------
@@ -570,9 +615,29 @@ int main(void) {
         list_map("Memory while mapped:");
         gbamap_exit();
         check(window_blocks() == 0 && zero_page_free(), "unmaps cleanly");
-        bool again = gbamap_init(GBAMAP_AUTO);
-        gbamap_exit();
-        check(again && window_blocks() == 0 && zero_page_free(), "maps and unmaps a second time");
+        // Again and again: does the kernel get everything back that it uses for a mapping?
+        u32 base = osGetMemRegionFree(MEMREGION_BASE), system = osGetMemRegionFree(MEMREGION_SYSTEM);
+        s32 app = (s32)osGetMemRegionFree(MEMREGION_APPLICATION);
+        u64 in = 0, out = 0;
+        int done = 0, ewram = 0, iwram = 0;
+        for (; done < 50; done++) {
+            u64 t = svcGetSystemTick();
+            if (!gbamap_init(GBAMAP_AUTO)) break;
+            in += svcGetSystemTick() - t;
+            if (!done) report_memory("while mapped again");
+            ewram = gbamap_copies(GBAMAP_EWRAM), iwram = gbamap_copies(GBAMAP_IWRAM);
+            t = svcGetSystemTick();
+            gbamap_exit();
+            out += svcGetSystemTick() - t;
+            if (window_blocks() || !zero_page_free()) break;
+        }
+        check(done == 50, "maps and unmaps %d of 50 times", done);
+        if (done) say("[INFO] map, clear and check %.2f ms, unmap %.2f ms", us(in) / done / 1000, us(out) / done / 1000);
+        say("[INFO] copies in the last one: EWRAM %d of 64, IWRAM %d of 512", ewram, iwram);
+        say("[INFO] memory not returned: app %ld, system %ld, base %ld bytes",
+            app - (s32)osGetMemRegionFree(MEMREGION_APPLICATION), (s32)(system - osGetMemRegionFree(MEMREGION_SYSTEM)),
+            (s32)(base - osGetMemRegionFree(MEMREGION_BASE)));
+        test_big_calls();
     }
     report_memory("at the end");
     say("RESULT: %d passed, %d failed", sPass, sFail);
