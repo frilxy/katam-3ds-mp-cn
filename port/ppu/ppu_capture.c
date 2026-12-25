@@ -1,0 +1,34 @@
+// See ppu_capture.h.
+#include "ppu_capture.h"
+
+#include <string.h>
+
+typedef uint32_t __attribute__((may_alias)) Word;
+
+void ppu_capture_line(PpuLine *l, const volatile void *io, uint16_t dispcnt, const int32_t ax[2], const int32_t ay[2]) {
+    const volatile Word *s = io;
+    Word *d = (Word *)(void *)l->io;
+    for (int i = 0; i < 22; i++) d[i] = s[i];
+    l->io[0] = dispcnt;
+    l->ax[0] = ax[0];
+    l->ax[1] = ax[1];
+    l->ay[0] = ay[0];
+    l->ay[1] = ay[1];
+}
+
+void ppu_capture_memory(PpuCapture *c, const void *vram, const void *pal, const void *oam) {
+    memcpy(c->pal, pal, sizeof c->pal);
+    memcpy(c->oam, oam, sizeof c->oam);
+    c->vram = vram;
+}
+
+void ppu_capture_freeze_vram(PpuCapture *c, void *buf) {
+    memcpy(buf, c->vram, PPU_VRAM_SIZE);
+    c->vram = buf;
+}
+
+int ppu_capture_draw(const PpuCapture *c, PpuFrame *f, PpuWork *w, uint32_t fix, uint16_t *out, size_t stride) {
+    ppu_begin(f, c->vram, c->pal, c->oam, fix);
+    ppu_work_begin(w, f);
+    return ppu_lines(w, f, c->line, 0, PPU_H, out, stride);
+}

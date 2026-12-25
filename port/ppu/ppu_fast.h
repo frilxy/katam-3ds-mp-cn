@@ -1,0 +1,98 @@
+// Fast software renderer for GBA graphics (modes 0 to 2, all sprites).
+//
+// Pure: a line of pixels depends only on VRAM, palette, OAM and one PpuLine. Nothing is read
+// from fixed addresses, there are no globals, and nothing the game can see is written. The
+// scanline side effects (VCOUNT, DISPSTAT, HBlank DMA, interrupts) live in ppu_port.c.
+//
+// Pixel-identical to katam-port's platform/ppu.c unless PPU_FIX_* flags are set.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PPU_W 240
+#define PPU_H 160
+#define PPU_VRAM_SIZE 0x18000
+#define PPU_PAL_SIZE 0x400
+#define PPU_OAM_SIZE 0x400
+
+// Output format, chosen when compiling.
+//
+// RGBA5551 (default): R in bits 15-11, G 10-6, B 5-1, bit 0 = 1. It is GPU_RGBA5551 /
+// GX_TRANSFER_FMT_RGB5A1 / GSP_RGB5_A1_OES, so the picture goes to the GPU as it is. It keeps
+// exactly the GBA's 5 bits per channel; RGB565 would add a green bit that has no source.
+// The spare bit also serves as a marker while a line is being blended.
+//
+// BGR555: the GBA's own order, bit 15 = 0, for ctr/source/video_conv.c as it is today.
+#define PPU_FMT_RGBA5551 0
+#define PPU_FMT_BGR555 1
+#ifndef PPU_FORMAT
+#define PPU_FORMAT PPU_FMT_RGBA5551
+#endif
+
+// Everything that can differ between two scanlines, 104 bytes.
+typedef struct {
+    uint16_t io[44];   // I/O registers 0x00 to 0x57, index = offset / 2
+    int32_t ax[2];     // internal X and Y of BG2 and BG3 on this line, 20.8 fixed point
+    int32_t ay[2];
+} PpuLine;
+
+// Corrections of the reference towards real GBA behaviour. Off by default.
+enum {
+    PPU_FIX_BACKDROP_FADE = 1, // BLDCNT bit 5: the backdrop fades with everything else
+    PPU_FIX_OBJ_TILE_WRAP = 2, // sprite tile numbers wrap at 1024 instead of vanishing
+    PPU_FIX_OBJ_Y_WRAP = 4,    // 128-line sprites below y = 128 come back in at the top
+};
+
+typedef struct {
+    int16_t x, y;       // top left of the box on screen
+    uint8_t w, h;       // sprite size in pixels
+    uint8_t box_w, box_h; // twice that for double-size affine sprites
+    uint16_t attr;      // what a pixel of this sprite looks like in the sprite line
+    uint16_t tile;
+    uint8_t mode, affine, is256, flip; // flip: 1 = horizontal, 2 = vertical
+    int16_t pa, pb, pc, pd;
+} PpuSprite;
+
+// Built once per picture, then only read, so several cores can share it.
+typedef struct {
+    const uint8_t *vram; // 4-byte aligned. Must not change until the last line is drawn
+    uint32_t fix;
+    uint16_t pal[512];   // output format, marker bit clear
+    uint32_t line_sprites[PPU_H][4]; // bit i = sprite i covers this line
+    PpuSprite sprite[128];
+} PpuFrame;
+
+// Scratch memory for one line at a time. One per core.
+typedef struct {
+    // Lines have room for a tile past each edge.
+    uint16_t line[2][8 + PPU_W + 8];
+    uint32_t deep[2][PPU_W];
+    uint16_t obj[8 + PPU_W + 8];
+    uint8_t obj_window[8 + PPU_W + 8];
+    uint16_t fade_pal[2][512];
+    uint16_t mark_pal[512];
+    const PpuFrame *pal_owner;
+    uint32_t fade_key;
+} PpuWork;
+
+// vram: 96 KB. pal, oam: 512 half-words each. pal and oam are not needed after this returns.
+void ppu_begin(PpuFrame *f, const void *vram, const uint16_t *pal, const uint16_t *oam, uint32_t fix);
+
+// Call before the first line of each picture, on the core that owns w.
+void ppu_work_begin(PpuWork *w, const PpuFrame *f);
+
+// Draw line y (0 to 159). out: 240 pixels, 4-byte aligned. Returns 1 if the line asks for a
+// bitmap mode (3 to 7), which draws sprites only, as the reference does.
+int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *out);
+
+// Draw lines y0 to y1 - 1 to out + y * stride (stride in pixels, even).
+int ppu_lines(PpuWork *w, const PpuFrame *f, const PpuLine lines[PPU_H], int y0, int y1,
+              uint16_t *out, size_t stride);
+
+#ifdef __cplusplus
+}
+#endif
