@@ -24,7 +24,8 @@
 #   tools/azahar.sh -n b -t 60 -i p2.txt -r 3ds/katam/log.txt -u END game.3dsx &
 #   wait
 #
-# Exit status: 0 result found (or no -r given), 1 no result in time, 2 cannot run.
+# Exit status: 0 result found (or no -r given), 1 no result in time, 2 cannot run,
+# 3 the program crashed (stopped at the first exception, which is printed).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 APP=$ROOT/third_party/azahar/azahar-macos-arm64-2127.1.1/Azahar.app/Contents/MacOS/azahar
@@ -161,6 +162,7 @@ PY
     [ -n "$file" ] || { cat "$BASE/$name/install.log"; die "title $id is not on the emulated SD card after installing"; }
 fi
 
+rm -f "$data/log/azahar_log.txt"
 marker=$BASE/$name/started
 touch "$marker"
 start "$BASE/$name/console.log" "$limit" "$file"
@@ -173,6 +175,9 @@ while [ $((SECONDS - begun)) -lt "$limit" ]; do
     if [ -n "$result" ] && [ -f "$sd/$result" ] && { [ -z "$until" ] || grep -qF -- "$until" "$sd/$result"; }; then
         why="result found"; status=0
     fi
+    # A crashed program repeats its exception for ever, filling the log and leaving a
+    # dialog on the screen. The first report is the one that matters.
+    if grep -aqm1 'LogException' "$data/log/azahar_log.txt" 2>/dev/null; then why="the program CRASHED"; status=3; fi
     case $why in time*) ;; *) break ;; esac
     mb=$(( $(ps -p "$pid" -o rss= 2>/dev/null || echo 0) / 1024 ))
     [ "$mb" -gt "$peak" ] && peak=$mb
@@ -186,8 +191,16 @@ if [ -n "$result" ]; then
     elif [ -s "$sd/$result" ] && ! LC_ALL=C grep -Iq . "$sd/$result"; then echo "(binary, $(stat -f %z "$sd/$result") bytes)"
     else cat "$sd/$result"; fi
 fi
+if [ $status = 3 ]; then
+    echo "=== first exception"
+    grep -am1 -B2 -A20 'LogException' "$data/log/azahar_log.txt"
+fi
 echo "=== emulator log, warnings and errors (last 25): $data/log/azahar_log.txt"
-grep -E "<(Warning|Error|Critical)>" "$data/log/azahar_log.txt" 2>/dev/null | tail -25
+grep -aE "<(Warning|Error|Critical)>" "$data/log/azahar_log.txt" 2>/dev/null | tail -25
+# A crash loop writes 100 MB in a second; its start is enough.
+if [ "$(stat -f %z "$data/log/azahar_log.txt" 2>/dev/null || echo 0)" -gt 5000000 ]; then
+    head -c 1000000 "$data/log/azahar_log.txt" >"$data/log/trimmed" && mv "$data/log/trimmed" "$data/log/azahar_log.txt"
+fi
 shots=$(find "$sd/3ds/katam/shots" -name '*.bmp' -newer "$marker" 2>/dev/null)
 [ -z "$shots" ] || { echo "=== screenshots:"; echo "$shots"; }
 echo "=== $why after $((SECONDS - begun))s, peak memory $peak MB, instance $name"
