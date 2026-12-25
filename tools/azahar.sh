@@ -26,6 +26,7 @@
 #
 # Exit status: 0 result found (or no -r given), 1 no result in time, 2 cannot run,
 # 3 the program crashed (stopped at the first exception, which is printed).
+# 4 it touched unmapped memory, which only the emulator survives.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 APP=$ROOT/third_party/azahar/azahar-macos-arm64-2127.1.1/Azahar.app/Contents/MacOS/azahar
@@ -190,6 +191,13 @@ if [ -n "$result" ]; then
     if [ ! -f "$sd/$result" ]; then echo "(not written)"
     elif [ -s "$sd/$result" ] && ! LC_ALL=C grep -Iq . "$sd/$result"; then echo "(binary, $(stat -f %z "$sd/$result") bytes)"
     else cat "$sd/$result"; fi
+fi
+# The emulator answers reads outside mapped memory with 0. A console stops there.
+wild=$(grep -ac 'unmapped \(Read\|Write\)' "$data/log/azahar_log.txt" 2>/dev/null)
+if [ "${wild:-0}" -gt 0 ] && [ $status != 3 ]; then
+    echo "=== FAILED: $wild accesses to unmapped memory would crash a console. The first ones:"
+    grep -am5 'unmapped \(Read\|Write\)' "$data/log/azahar_log.txt"
+    status=4
 fi
 if [ $status = 3 ]; then
     echo "=== first exception"
