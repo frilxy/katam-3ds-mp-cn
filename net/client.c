@@ -1,0 +1,517 @@
+#include "client.h"
+
+#include <string.h>
+
+enum {
+    HELLO_MS = 250,
+    REQUEST_MS = 250,
+    PING_MS = 1000,
+    TIMEOUT_MS = 5000,
+    CHUNK_EVERY_MS = 8,         /* about 1 Mbit/s while uploading */
+    CHUNK_BURST = 4,
+    CHUNK_RESEND_MIN_MS = 300,
+    CHUNK_STRAGGLER_MS = 1000,
+    BYE_COPIES = 3,
+    BYE_MS = 20
+};
+
+static int bit(const uint8_t *map, unsigned i) { return map[i / 8] >> (i % 8) & 1; }
+static void set_bit(uint8_t *map, unsigned i) { map[i / 8] |= (uint8_t)(1u << (i % 8)); }
+
+static int is_connected(const kn_client *c)
+{
+    return c->state >= KN_LOBBY_JOINED && c->state <= KN_PLAYING;
+}
+
+static void send_msg(kn_client *c, kn_msg *m)
+{
+    uint8_t buf[KN_MAX_DATAGRAM];
+    m->token = m->type == KN_HELLO ? 0 : c->token;
+    m->slot = m->type == KN_HELLO ? KN_SLOT_NONE : c->slot;
+    size_t n = kn_encode(m, buf, sizeof buf);
+    if (!n)
+        return;
+    c->stats.packets_out++;
+    c->stats.bytes_out += (uint32_t)n;
+    c->cfg.send(c->cfg.send_user, buf, n);
+}
+
+static kn_msg new_msg(kn_type type)
+{
+    kn_msg m;
+    memset(&m, 0, sizeof m);
+    m.type = (uint8_t)type;
+    return m;
+}
+
+int kn_client_init(kn_client *c, const kn_client_config *cfg)
+{
+    memset(c, 0, sizeof *c);
+    c->cfg = *cfg;
+    c->cfg.tag[KN_TAG_MAX] = 0;
+    c->state = KN_IDLE;
+    c->slot = KN_SLOT_NONE;
+    if (!cfg->save_buf || !cfg->send || !cfg->event || !kn_tag_valid(c->cfg.tag, strlen(c->cfg.tag)))
+        return -1;
+    return 0;
+}
+
+int kn_client_join(kn_client *c, uint32_t nonce, uint32_t now)
+{
+    if (is_connected(c) || c->state == KN_JOINING)
+        return -1;
+    kn_client_config cfg = c->cfg;
+    if (kn_client_init(c, &cfg) != 0)
+        return -1;
+    c->nonce = nonce;
+    c->last_rx = now;
+    c->state = KN_JOINING;
+    kn_client_update(c, now);
+    return 0;
+}
+
+/* ---- save transfer ---- */
+
+static void forget_save(kn_client *c)
+{
+    c->save_len = c->save_crc = 0;
+    c->chunk_total = c->chunk_done = c->chunk_next = 0;
+    c->save_ready = c->ack_due = 0;
+    memset(c->bitmap, 0, sizeof c->bitmap);
+    memset(c->chunk_sent, 0, sizeof c->chunk_sent);
+}
+
+int kn_client_can_start(const kn_client *c)
+{
+    unsigned n = 0;
+    for (int i = 0; i < KN_SLOTS; i++)
+        n += c->lobby.present_mask >> i & 1;
+    return c->state == KN_LOBBY_JOINED && c->have_lobby && c->lobby.state == KN_LOBBY_WAITING &&
+           c->lobby.leader_slot == c->slot && n >= 2;
+}
+
+int kn_client_start(kn_client *c, const uint8_t *save, uint32_t len, uint32_t now)
+{
+    if (!kn_client_can_start(c) || len < 1 || len > KN_SAVE_MAX)
+        return -1;
+    forget_save(c);
+    memmove(c->cfg.save_buf, save, len);
+    c->save_len = len;
+    c->save_crc = kn_crc32(c->cfg.save_buf, len);
+    c->chunk_total = kn_chunk_count(len);
+    c->save_ready = 1;
+    c->request_sent = 0;
+    c->state = KN_REQUESTING;
+    kn_client_update(c, now);
+    return 0;
+}
+
+static void upload(kn_client *c, uint32_t now)
+{
+    uint32_t resend = 2 * c->rtt_ms > CHUNK_RESEND_MIN_MS ? 2 * c->rtt_ms : CHUNK_RESEND_MIN_MS;
+    uint32_t budget = (now - c->upload_clock) / CHUNK_EVERY_MS;
+    if (budget > CHUNK_BURST) {
+        budget = CHUNK_BURST;
+        c->upload_clock = now;
+    } else {
+        c->upload_clock += budget * CHUNK_EVERY_MS;
+    }
+    for (unsigned tried = 0; tried < c->chunk_total && budget; tried++) {
+        unsigned i = c->chunk_next;
+        c->chunk_next = (c->chunk_next + 1) % c->chunk_total;
+        if (bit(c->bitmap, i) || (bit(c->chunk_sent, i) && now - c->chunk_sent_at[i] < resend))
+            continue;
+        kn_msg m = new_msg(KN_SAVE_CHUNK);
+        m.u.chunk.save_crc32 = c->save_crc;
+        m.u.chunk.save_len = c->save_len;
+        m.u.chunk.index = (uint16_t)i;
+        m.u.chunk.count = (uint16_t)c->chunk_total;
+        m.u.chunk.data_len = (uint16_t)kn_chunk_len(c->save_len, i);
+        m.u.chunk.data = c->cfg.save_buf + (size_t)i * KN_CHUNK_SIZE;
+        send_msg(c, &m);
+        set_bit(c->chunk_sent, i);
+        c->chunk_sent_at[i] = now;
+        budget--;
+    }
+}
+
+/* Chunks count only after LOBBY announced the transfer. Acking one earlier and
+ * then seeing a delayed "waiting" LOBBY would lose a chunk the server believes
+ * we hold. Whatever is not acked is sent again. */
+static void on_chunk(kn_client *c, const kn_msg *m, uint32_t now)
+{
+    if (c->state != KN_DOWNLOADING)
+        return;
+    if (c->chunk_total == 0 || m->u.chunk.save_crc32 != c->save_crc ||
+        m->u.chunk.save_len != c->save_len) {
+        /* A straggler from an abandoned transfer must not wipe the current one. */
+        if (c->chunk_total != 0 && now - c->chunk_good_at < CHUNK_STRAGGLER_MS)
+            return;
+        forget_save(c);
+        c->save_crc = m->u.chunk.save_crc32;
+        c->save_len = m->u.chunk.save_len;
+        c->chunk_total = m->u.chunk.count;
+    }
+    c->chunk_good_at = now;
+    unsigned i = m->u.chunk.index;
+    c->ack_due = 1;
+    if (bit(c->bitmap, i))
+        return;
+    memcpy(c->cfg.save_buf + (size_t)i * KN_CHUNK_SIZE, m->u.chunk.data, m->u.chunk.data_len);
+    set_bit(c->bitmap, i);
+    if (++c->chunk_done < c->chunk_total)
+        return;
+    if (kn_crc32(c->cfg.save_buf, c->save_len) == c->save_crc) {
+        c->save_ready = 1;
+    } else {        /* start over; the server resends what we do not ack */
+        memset(c->bitmap, 0, sizeof c->bitmap);
+        c->chunk_done = 0;
+    }
+}
+
+static void on_save_ack(kn_client *c, const kn_msg *m)
+{
+    if (c->state != KN_UPLOADING || m->u.save_ack.save_crc32 != c->save_crc)
+        return;
+    for (unsigned i = 0; i < c->chunk_total; i++) {
+        if (bit(m->u.save_ack.bitmap, i) && !bit(c->bitmap, i)) {
+            set_bit(c->bitmap, i);
+            c->chunk_done++;
+        }
+    }
+}
+
+/* ---- incoming ---- */
+
+static void on_lobby(kn_client *c, const kn_lobby_msg *l)
+{
+    if (c->have_lobby && (int32_t)(l->seq - c->lobby.seq) <= 0)
+        return;
+    c->lobby = *l;
+    c->have_lobby = 1;
+    if (l->state == KN_LOBBY_SENDING) {
+        if (c->state == KN_REQUESTING) {
+            c->state = KN_UPLOADING;
+        } else if (c->state == KN_LOBBY_JOINED) {
+            forget_save(c);
+            c->state = KN_DOWNLOADING;
+        }
+    } else if (l->state == KN_LOBBY_WAITING) {
+        /* The start was abandoned because too few players were left. A state 0
+         * while still REQUESTING normally means the request has not arrived. */
+        if (c->state == KN_UPLOADING || c->state == KN_DOWNLOADING ||
+            (c->state == KN_REQUESTING && (l->present_mask & (l->present_mask - 1)) == 0)) {
+            forget_save(c);
+            c->state = KN_LOBBY_JOINED;
+        }
+    }
+}
+
+static void fail(kn_client *c, uint32_t now)
+{
+    kn_client_leave(c, KN_BYE_ERROR, now);
+    c->state = KN_FAILED;
+}
+
+static void on_start(kn_client *c, const kn_msg *m, uint32_t now)
+{
+    if (c->state == KN_PLAYING) {
+        if (m->u.start.game_id != c->game_id)
+            return;
+    } else {
+        int waiting = c->state == KN_REQUESTING || c->state == KN_UPLOADING || c->state == KN_DOWNLOADING;
+        if (!waiting || !c->save_ready || m->u.start.save_crc32 != c->save_crc ||
+            !(m->u.start.player_mask >> c->slot & 1))
+            return;
+        c->game_id = m->u.start.game_id;
+        c->player_mask = m->u.start.player_mask;
+        kn_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.type = KN_EV_START;
+        ev.u.start.seed = m->u.start.seed;
+        ev.u.start.my_slot = c->slot;
+        ev.u.start.player_mask = c->player_mask;
+        ev.u.start.save = c->cfg.save_buf;
+        ev.u.start.save_len = c->save_len;
+        c->state = KN_PLAYING;
+        if (c->cfg.event(c->cfg.event_user, &ev) != 0) {
+            fail(c, now);
+            return;
+        }
+    }
+    kn_msg a = new_msg(KN_START_ACK);
+    a.u.start_ack.game_id = c->game_id;
+    send_msg(c, &a);
+}
+
+/* A peer sends one INPUT per tick, each normally one frame longer. */
+static void count_input(kn_client *c, int slot, uint32_t end)
+{
+    if (end < c->input_end[slot]) {
+        c->stats.input_late++;
+    } else if (end > c->input_end[slot]) {
+        c->input_skipped += end - c->input_end[slot] - 1;
+        c->input_end[slot] = end;
+    }
+    c->stats.input_lost = c->input_skipped > c->stats.input_late ? c->input_skipped - c->stats.input_late : 0;
+}
+
+static void on_drop(kn_client *c, const kn_drop_msg *d, uint32_t now)
+{
+    if (c->state != KN_PLAYING || d->game_id != c->game_id || d->slot == c->slot ||
+        !(c->player_mask >> d->slot & 1))
+        return;
+    kn_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = KN_EV_DROP;
+    ev.u.drop = d;
+    if (c->cfg.event(c->cfg.event_user, &ev) != 0) {
+        fail(c, now);
+        return;
+    }
+    c->dropped_mask |= (uint8_t)(1u << d->slot);
+    kn_msg a = new_msg(KN_DROP_ACK);
+    a.u.drop_ack.game_id = d->game_id;
+    a.u.drop_ack.slot = d->slot;
+    send_msg(c, &a);
+}
+
+void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
+{
+    kn_msg m;
+    kn_err err = kn_decode(&m, data, len);
+    c->stats.packets_in++;
+    c->stats.bytes_in += (uint32_t)len;
+
+    if (c->state == KN_JOINING) {
+        if (err == KN_OK && m.type == KN_WELCOME && m.u.welcome.nonce == c->nonce) {
+            c->token = m.token;
+            c->slot = m.u.welcome.slot;
+            c->last_rx = now;
+            c->state = KN_LOBBY_JOINED;
+        } else if ((err == KN_OK || err == KN_ERR_VERSION) && m.type == KN_REFUSE &&
+                   m.u.refuse.nonce == c->nonce) {
+            c->refuse_reason = m.u.refuse.reason;
+            for (unsigned i = 0; i < m.u.refuse.text_len; i++) {
+                char ch = m.u.refuse.text[i];
+                c->refuse_text[i] = ch >= 32 && ch < 127 ? ch : '?';
+            }
+            c->state = KN_REFUSED;
+        }
+        return;
+    }
+    if (!is_connected(c))
+        return;
+    if (err != KN_OK || m.token != c->token || (m.type != KN_INPUT && m.slot != KN_SLOT_NONE)) {
+        c->stats.rejected++;
+        return;
+    }
+    c->last_rx = now;
+
+    switch (m.type) {
+    case KN_LOBBY:
+        on_lobby(c, &m.u.lobby);
+        break;
+    case KN_PING: {
+        kn_msg r = new_msg(KN_PONG);
+        r.u.ping.stamp = m.u.ping.stamp;
+        send_msg(c, &r);
+        break;
+    }
+    case KN_PONG: {
+        uint32_t rtt = now - m.u.ping.stamp;
+        if (rtt > TIMEOUT_MS)
+            break;
+        c->rtt_ms = c->have_rtt ? (c->rtt_ms * 3 + rtt + 2) / 4 : rtt;
+        c->have_rtt = 1;
+        break;
+    }
+    case KN_SAVE_CHUNK:
+        on_chunk(c, &m, now);
+        break;
+    case KN_SAVE_ACK:
+        on_save_ack(c, &m);
+        break;
+    case KN_START:
+        on_start(c, &m, now);
+        break;
+    case KN_INPUT:
+        if (c->state == KN_PLAYING && m.u.input.game_id == c->game_id && m.slot != c->slot &&
+            (c->player_mask >> m.slot & 1)) {
+            count_input(c, m.slot, m.u.input.first_frame + m.u.input.count);
+            kn_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.type = KN_EV_INPUT;
+            ev.u.input.slot = m.slot;
+            ev.u.input.msg = &m.u.input;
+            c->cfg.event(c->cfg.event_user, &ev);
+        }
+        break;
+    case KN_DROP:
+        on_drop(c, &m.u.drop, now);
+        break;
+    case KN_DESYNC:
+        if (c->state == KN_PLAYING && m.u.desync.game_id == c->game_id && !c->desync) {
+            c->desync = 1;
+            c->desync_info = m.u.desync;
+            kn_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.type = KN_EV_DESYNC;
+            ev.u.desync = &m.u.desync;
+            c->cfg.event(c->cfg.event_user, &ev);
+        }
+        break;
+    case KN_BYE:
+        c->server_bye_reason = m.u.bye.reason;
+        c->state = KN_SERVER_ENDED;
+        break;
+    default:        /* WELCOME repeats, late REFUSE, client-only types */
+        break;
+    }
+}
+
+/* ---- outgoing ---- */
+
+static void send_bye(kn_client *c, uint32_t now)
+{
+    kn_msg m = new_msg(KN_BYE);
+    m.u.bye.reason = c->bye_reason;
+    send_msg(c, &m);
+    c->byes_left--;
+    c->last_bye = now;
+}
+
+void kn_client_leave(kn_client *c, kn_client_bye reason, uint32_t now)
+{
+    if (is_connected(c)) {
+        c->bye_reason = (uint8_t)reason;
+        c->byes_left = BYE_COPIES;
+        send_bye(c, now);
+    }
+    c->state = KN_LEFT;
+}
+
+int kn_client_flushed(const kn_client *c) { return c->byes_left == 0; }
+
+void kn_client_update(kn_client *c, uint32_t now)
+{
+    if (c->byes_left && now - c->last_bye >= BYE_MS)
+        send_bye(c, now);
+    if (c->state != KN_JOINING && !is_connected(c))
+        return;
+    if (now - c->last_rx >= TIMEOUT_MS) {
+        c->state = KN_TIMED_OUT;
+        return;
+    }
+    if (c->state == KN_JOINING) {
+        if (!c->hello_sent || now - c->last_hello >= HELLO_MS) {
+            kn_msg m = new_msg(KN_HELLO);
+            m.u.hello.nonce = c->nonce;
+            memcpy(m.u.hello.rom_sha1, c->cfg.rom_sha1, 20);
+            memcpy(m.u.hello.build_hash, c->cfg.build_hash, 16);
+            m.u.hello.tag.len = (uint8_t)strlen(c->cfg.tag);
+            memcpy(m.u.hello.tag.text, c->cfg.tag, m.u.hello.tag.len);
+            send_msg(c, &m);
+            c->hello_sent = 1;
+            c->last_hello = now;
+        }
+        return;
+    }
+    if (!c->ping_sent || now - c->last_ping >= PING_MS) {
+        kn_msg m = new_msg(KN_PING);
+        m.u.ping.stamp = now;
+        send_msg(c, &m);
+        c->ping_sent = 1;
+        c->last_ping = now;
+    }
+    if (c->state == KN_REQUESTING && (!c->request_sent || now - c->last_request >= REQUEST_MS)) {
+        kn_msg m = new_msg(KN_START_REQ);
+        m.u.start_req.save_len = c->save_len;
+        m.u.start_req.save_crc32 = c->save_crc;
+        send_msg(c, &m);
+        c->request_sent = 1;
+        c->last_request = now;
+        c->upload_clock = now;
+    }
+    if (c->state == KN_UPLOADING && c->chunk_done < c->chunk_total)
+        upload(c, now);
+    if (c->state == KN_DOWNLOADING && c->ack_due) {     /* one ack for all chunks since last time */
+        kn_msg m = new_msg(KN_SAVE_ACK);
+        m.u.save_ack.save_crc32 = c->save_crc;
+        memcpy(m.u.save_ack.bitmap, c->bitmap, KN_BITMAP_SIZE);
+        send_msg(c, &m);
+        c->ack_due = 0;
+    }
+}
+
+void kn_client_send_input(kn_client *c, kn_input_msg *in)
+{
+    if (c->state != KN_PLAYING)
+        return;
+    kn_msg m = new_msg(KN_INPUT);
+    in->game_id = c->game_id;
+    m.u.input = *in;
+    send_msg(c, &m);
+}
+
+void kn_client_send_checksum(kn_client *c, uint32_t frame, uint64_t hash)
+{
+    if (c->state != KN_PLAYING)
+        return;
+    kn_msg m = new_msg(KN_CHECKSUM);
+    m.u.checksum.game_id = c->game_id;
+    m.u.checksum.frame = frame;
+    m.u.checksum.hash = hash;
+    send_msg(c, &m);
+}
+
+/* ---- for the UI ---- */
+
+kn_state kn_client_state(const kn_client *c) { return c->state; }
+int kn_client_slot(const kn_client *c) { return c->slot < KN_SLOTS ? c->slot : -1; }
+int kn_client_leader(const kn_client *c) { return c->have_lobby ? c->lobby.leader_slot : -1; }
+uint8_t kn_client_present(const kn_client *c) { return c->lobby.present_mask; }
+const kn_client_stats *kn_client_get_stats(const kn_client *c) { return &c->stats; }
+int kn_client_rtt_ms(const kn_client *c) { return c->have_rtt ? (int)c->rtt_ms : -1; }
+
+const char *kn_client_tag(const kn_client *c, int slot)
+{
+    if (slot < 0 || slot >= KN_SLOTS)
+        return "";
+    return c->lobby.tags[slot].text;
+}
+
+void kn_client_save_progress(const kn_client *c, unsigned *done, unsigned *total)
+{
+    *done = c->chunk_done;
+    *total = c->chunk_total;
+}
+
+const char *kn_client_error_text(const kn_client *c)
+{
+    switch (c->state) {
+    case KN_TIMED_OUT:
+        return c->slot == KN_SLOT_NONE ? "No answer from the server" : "Connection to the server lost";
+    case KN_SERVER_ENDED:
+        return c->server_bye_reason == KN_BYE_TIMED_OUT ? "The server lost contact with this console"
+                                                       : "The server was closed";
+    case KN_LEFT:
+        return "You left the session";
+    case KN_FAILED:
+        return "The game could not continue in sync";
+    case KN_REFUSED:
+        if (c->refuse_text[0])
+            return c->refuse_text;
+        switch (c->refuse_reason) {
+        case KN_REFUSE_VERSION: return "Server uses a different protocol version";
+        case KN_REFUSE_ROM:     return "Your ROM differs from the other players'";
+        case KN_REFUSE_BUILD:   return "Your game build differs from the other players'";
+        case KN_REFUSE_FULL:    return "The session is full";
+        case KN_REFUSE_STARTED: return "The game has already started";
+        case KN_REFUSE_TAG:     return "The server does not accept this nametag";
+        default:                return "The server refused the connection";
+        }
+    default:
+        return "";
+    }
+}

@@ -1,0 +1,536 @@
+/* Deterministic simulation: 2-4 real clients, the test relay, bad links and
+ * drifting clocks, all in one process on virtual time. Every client must reach
+ * the same confirmed states as a reference run that has no network at all.
+ *
+ *   test_sim [frames per case]      default 36000 (10 minutes of play) */
+#include "../session.h"
+#include "relay.h"
+#include "toy.h"
+
+#include <math.h>
+
+#define FRAME_US (1e6 / 59.7275)
+enum { MAX_FRAMES = 400000, MAX_PACKETS = 20000 };
+
+typedef enum { NO_FAULT, SAY_BYE, GO_SILENT, OUTAGE } fault_kind;
+typedef struct { int client; fault_kind kind; uint32_t at_frame, ms; } fault;
+
+typedef struct {
+    const char *name;
+    int players;
+    double delay, jitter, loss;     /* player to player: ms, +-ms, fraction */
+    double link[KN_SLOTS];          /* if set: each player's own ms to the server */
+    double drift[KN_SLOTS];         /* clock speed error, 0.01 = 1% fast */
+    int max_rollback, save_interval, slow_only, record;
+    kn_pace_mode pace;
+    fault faults[3];
+    uint32_t frames;
+    double max_stall_pct;           /* asserted when > 0 */
+} sim_case;
+
+typedef struct { kn_trace *ev; size_t n, cap; } recording;
+
+typedef struct {
+    int id, used, alive;
+    kn_session s;
+    uint8_t save_buf[KN_SAVE_MAX];
+    toy_state live, snap[KN_RB_MAX_SLOTS];
+    double next_tick, period, clock_rate;
+    uint32_t clock_base;
+    double outage_until;
+    uint16_t expect_key;
+    int live_seen, sent_input;
+    uint32_t confirmed_done;
+    uint64_t *log, *confirmed;      /* hash of the state at each frame */
+    recording rec;
+    double pace_sum, started_at, finished_at;
+    uint32_t play_ticks;
+} client_t;
+
+typedef struct { double at; uint64_t order; int to, from; size_t len; int next_free; uint8_t data[KN_MAX_DATAGRAM]; } packet;
+
+static const sim_case *K;
+static client_t C[KN_SLOTS];
+static relay Rl;
+static packet *pool;
+static int heap[MAX_PACKETS], heap_n, free_head;
+static uint64_t R, order;
+static double T;
+static uint32_t frames_default = 36000;
+static uint16_t *truth[KN_SLOTS];
+
+/* ---- network ---- */
+
+static int before(int a, int b)
+{
+    return pool[a].at < pool[b].at || (pool[a].at == pool[b].at && pool[a].order < pool[b].order);
+}
+
+static void push(int p)
+{
+    int i = heap_n++;
+    while (i && before(p, heap[(i - 1) / 2])) { heap[i] = heap[(i - 1) / 2]; i = (i - 1) / 2; }
+    heap[i] = p;
+}
+
+static int pop(void)
+{
+    int top = heap[0], p = heap[--heap_n], i = 0;
+    for (;;) {
+        int k = 2 * i + 1;
+        if (k >= heap_n) break;
+        if (k + 1 < heap_n && before(heap[k + 1], heap[k])) k++;
+        if (!before(heap[k], p)) break;
+        heap[i] = heap[k];
+        i = k;
+    }
+    heap[i] = p;
+    return top;
+}
+
+static double unit(void) { return (double)(rnd(&R) >> 11) / 9007199254740992.0; }
+
+static double hop_ms(int client)
+{
+    double base = K->link[client] > 0 ? K->link[client] : K->delay / 2;
+    double d = base + (unit() - 0.5) * K->jitter;
+    if (unit() < 0.005) d += unit() * 40;       /* a straggler, overtaken by later packets */
+    return d < 0.1 ? 0.1 : d;
+}
+
+static void transmit(int to, int from, const uint8_t *data, size_t len)
+{
+    int client = to < 0 ? from : to;
+    if (unit() < 1 - sqrt(1 - K->loss) || T < C[client].outage_until) return;
+    for (int copies = unit() < 0.01 ? 2 : 1; copies; copies--) {
+        CHECK(free_head >= 0, "too many packets in flight");
+        int p = free_head;
+        free_head = pool[p].next_free;
+        pool[p].at = T + hop_ms(client) * 1000;
+        pool[p].order = order++;
+        pool[p].to = to;
+        pool[p].from = from;
+        pool[p].len = len;
+        memcpy(pool[p].data, data, len);
+        push(p);
+    }
+}
+
+static void client_send(void *u, const uint8_t *d, size_t n)
+{
+    client_t *c = u;
+    if (d[5] == KN_INPUT) c->sent_input = 1;
+    transmit(-1, c->id, d, n);
+}
+
+static void relay_send(void *u, uint64_t addr, const uint8_t *d, size_t n) { (void)u; transmit((int)addr, -1, d, n); }
+
+/* ---- game ---- */
+
+static void g_save(void *u, int s) { client_t *c = u; c->snap[s] = c->live; }
+static void g_load(void *u, int s) { client_t *c = u; c->live = c->snap[s]; }
+static uint64_t g_sum(void *u, int s) { client_t *c = u; return toy_hash(&c->snap[s]); }
+
+static void g_advance(void *u, const uint16_t in[4], uint8_t cpu, int replay)
+{
+    client_t *c = u;
+    if (!replay) {
+        /* Zero local input delay: the buttons read in this very tick are the
+         * ones this frame runs on, and they were already on their way. */
+        c->live_seen++;
+        CHECK(in[c->s.client.slot] == c->expect_key, "local input is not applied at once");
+        CHECK(c->sent_input, "input was not sent before simulating");
+    }
+    toy_advance(&c->live, in, cpu);
+    CHECK(c->live.frame <= MAX_FRAMES);
+    c->log[c->live.frame] = toy_hash(&c->live);
+    CHECK(c->live.frame > c->confirmed_done || c->log[c->live.frame] == c->confirmed[c->live.frame],
+          "a confirmed state changed later");
+}
+
+static int g_start(void *u, const uint8_t *save, uint32_t len, uint32_t seed, uint8_t slot, uint8_t mask)
+{
+    client_t *c = u;
+    (void)slot; (void)mask;
+    toy_init(&c->live, save, len, seed);
+    c->log[0] = c->confirmed[0] = toy_hash(&c->live);
+    c->confirmed_done = 0;
+    c->started_at = T;
+    return 0;
+}
+
+static void on_trace(void *u, const kn_trace *ev)
+{
+    recording *r = u;
+    if (r->n == r->cap) {
+        r->cap = r->cap ? r->cap * 2 : 4096;
+        r->ev = realloc(r->ev, r->cap * sizeof *r->ev);
+        CHECK(r->ev);
+    }
+    r->ev[r->n++] = *ev;
+}
+
+/* ---- replaying a recorded session without any network ---- */
+
+typedef struct { toy_state live, snap[KN_RB_MAX_SLOTS]; } replay_game;
+static void p_save(void *u, int s) { replay_game *g = u; g->snap[s] = g->live; }
+static void p_load(void *u, int s) { replay_game *g = u; g->live = g->snap[s]; }
+static uint64_t p_sum(void *u, int s) { replay_game *g = u; return toy_hash(&g->snap[s]); }
+static void p_advance(void *u, const uint16_t in[4], uint8_t cpu, int replay) { replay_game *g = u; (void)replay; toy_advance(&g->live, in, cpu); }
+
+static void check_replay(const client_t *c, const uint8_t *save, uint32_t len)
+{
+    static replay_game g;
+    static kn_rollback rb;
+    static recording again;
+    const kn_rb_stats *a = &c->s.rb.stats, *b = &rb.stats;
+    if (!c->rec.n) return;
+    again.n = 0;
+    toy_init(&g.live, save, len, Rl.seed);
+    kn_rb_config rc = c->s.rb.cfg;
+    rc.cb = (kn_rb_callbacks){ p_save, p_load, p_advance, p_sum, &g };
+    rc.trace = on_trace;
+    rc.trace_user = &again;
+    CHECK(kn_rb_init(&rb, &rc) == 0);
+    for (size_t i = 0; i < c->rec.n; i++)
+        CHECK(kn_rb_replay_event(&rb, &c->rec.ev[i]) == 0, "event %zu type %d", i, c->rec.ev[i].type);
+    CHECK(again.n == c->rec.n, "%zu events replayed as %zu", c->rec.n, again.n);
+    for (size_t i = 0; i < again.n; i++) {
+        kn_trace x = c->rec.ev[i], y = again.ev[i];
+        if (x.type == KN_TR_FRAME) x.value = y.value = 0;   /* pacing depends on acks */
+        CHECK(x.type == y.type && x.local_frame == y.local_frame && x.frame == y.frame && x.hash == y.hash &&
+              x.value == y.value && !memcmp(x.keys, y.keys, sizeof x.keys) && x.slot == y.slot && x.cpu_mask == y.cpu_mask,
+              "event %zu type %d/%d", i, x.type, y.type);
+    }
+    CHECK(rb.frame == c->s.rb.frame && toy_hash(&g.live) == toy_hash(&c->live));
+    CHECK(a->rollbacks == b->rollbacks && a->replayed_frames == b->replayed_frames && a->max_depth == b->max_depth &&
+          a->stalls == b->stalls && a->saves == b->saves && a->loads == b->loads);
+}
+
+/* ---- one client ---- */
+
+static uint32_t client_ms(const client_t *c) { return c->clock_base + (uint32_t)(uint64_t)(T * c->clock_rate / 1000); }
+
+static void client_tick(client_t *c)
+{
+    kn_session *s = &c->s;
+    int playing = kn_client_state(&s->client) == KN_PLAYING;
+    uint32_t f = s->rb.frame;
+    for (int i = 0; i < 3 && playing; i++) {
+        const fault *ft = &K->faults[i];
+        if (ft->kind == NO_FAULT || ft->client != c->id || f < ft->at_frame) continue;
+        if (ft->kind == SAY_BYE) { kn_client_leave(&s->client, KN_BYE_LEFT, client_ms(c)); c->alive = 0; return; }
+        if (ft->kind == GO_SILENT) { c->alive = 0; return; }
+        if (ft->kind == OUTAGE && c->outage_until == 0) c->outage_until = T + ft->ms * 1000.0;
+    }
+    int hold = playing && f >= K->frames;
+    uint16_t key = playing && !hold ? truth[s->client.slot][f] : 0;
+    c->expect_key = key;
+    c->live_seen = c->sent_input = 0;
+    kn_frame_result r = kn_session_frame(s, client_ms(c), hold ? NULL : &key);
+
+    double period = c->period;
+    if (playing && kn_client_state(&s->client) == KN_PLAYING) {
+        CHECK(c->live_seen == (r == KN_FRAME_ADVANCED) && s->rb.frame == f + (uint32_t)c->live_seen);
+        CHECK(c->live.frame == s->rb.frame);
+        uint32_t conf = kn_rb_confirmed_frame(&s->rb);
+        CHECK(conf >= c->confirmed_done && conf <= s->rb.frame);
+        for (uint32_t k = c->confirmed_done + 1; k <= conf; k++) c->confirmed[k] = c->log[k];
+        c->confirmed_done = conf;
+        int32_t ppm = kn_rb_pace_ppm(&s->rb);
+        if (K->slow_only && ppm < 0) ppm = 0;
+        period *= 1 + ppm / 1e6;
+        if (!hold) { c->play_ticks++; c->pace_sum += abs(ppm); }
+        else if (c->finished_at == 0) c->finished_at = T;
+    }
+    if (kn_client_state(&s->client) > KN_PLAYING) c->alive = 0;
+    c->next_tick += period;
+}
+
+/* ---- one case ---- */
+
+static void run_case(const sim_case *kase, uint64_t seed, int print)
+{
+    static uint8_t save[3000];
+    static sim_case local;
+    local = *kase;
+    if (!local.frames) local.frames = frames_default;
+    K = &local;
+    CHECK(K->frames < MAX_FRAMES);
+    R = seed;
+    T = 0;
+    order = 0;
+    heap_n = 0;
+    free_head = 0;
+    for (int i = 0; i < MAX_PACKETS; i++) pool[i].next_free = i + 1 < MAX_PACKETS ? i + 1 : -1;
+    for (int s = 0; s < KN_SLOTS; s++) {
+        uint16_t held = 0;
+        for (uint32_t f = 0; f < K->frames; f++) {      /* about 6 button changes per second */
+            if (rnd_below(&R, 10) == 0) held ^= (uint16_t)(1u << rnd_below(&R, 10));
+            truth[s][f] = held;
+        }
+    }
+    for (size_t i = 0; i < sizeof save; i++) save[i] = (uint8_t)rnd(&R);
+
+    relay_init(&Rl, rnd(&R), relay_send, NULL);
+    for (int i = 0; i < K->players; i++) {
+        client_t *c = &C[i];
+        uint64_t *log = c->log, *confirmed = c->confirmed;
+        recording rec = c->rec;
+        memset(c, 0, sizeof *c);
+        c->log = log;
+        c->confirmed = confirmed;
+        c->rec = rec;
+        c->rec.n = 0;
+        c->id = i;
+        c->used = c->alive = 1;
+        c->clock_rate = 1 + K->drift[i];
+        c->clock_base = (uint32_t)rnd(&R);
+        c->period = FRAME_US / c->clock_rate;
+        c->next_tick = i * 30000.0 + unit() * FRAME_US;
+        kn_session_config sc;
+        kn_client_config cc;
+        memset(&sc, 0, sizeof sc);
+        memset(&cc, 0, sizeof cc);
+        sc.game = (kn_rb_callbacks){ g_save, g_load, g_advance, g_sum, c };
+        sc.start = g_start;
+        sc.max_rollback = (uint8_t)K->max_rollback;
+        sc.save_interval = (uint8_t)K->save_interval;
+        sc.pace = K->pace;
+        sc.trace = K->record ? on_trace : NULL;
+        sc.trace_user = &c->rec;
+        snprintf(cc.tag, sizeof cc.tag, "P%d", i);
+        cc.save_buf = c->save_buf;
+        cc.send = client_send;
+        cc.send_user = c;
+        CHECK(kn_session_init(&c->s, &sc, &cc) == 0);
+        CHECK(kn_client_join(&c->s.client, (uint32_t)rnd(&R), client_ms(c)) == 0);
+    }
+    for (int i = K->players; i < KN_SLOTS; i++) C[i].used = C[i].alive = 0;
+
+    double next_relay = 0, next_sample = 0, spread_sum = 0, spread_max = 0, begun = 0;
+    uint32_t samples = 0;
+    double limit = (K->frames * 3.0 + 6000) * FRAME_US;
+    for (;;) {
+        CHECK(T < limit, "case \"%s\" did not finish: frames %u %u %u %u", K->name,
+              C[0].s.rb.frame, C[1].s.rb.frame, C[2].s.rb.frame, C[3].s.rb.frame);
+        double t = next_relay;
+        int who = -1;
+        for (int i = 0; i < K->players; i++)
+            if (C[i].alive && C[i].next_tick < t) { t = C[i].next_tick; who = i; }
+        if (heap_n && pool[heap[0]].at <= t) {          /* arrivals before ticks */
+            int p = pop();
+            T = pool[p].at;
+            if (pool[p].to < 0) relay_recv(&Rl, (uint64_t)pool[p].from, pool[p].data, pool[p].len, (uint32_t)(T / 1000));
+            else if (C[pool[p].to].alive) kn_session_recv(&C[pool[p].to].s, pool[p].data, pool[p].len, client_ms(&C[pool[p].to]));
+            pool[p].next_free = free_head;
+            free_head = p;
+            continue;
+        }
+        T = t;
+        if (who >= 0) {
+            client_t *c = &C[who];
+            client_tick(c);
+            if (kn_client_can_start(&c->s.client)) {
+                int n = 0;
+                for (int m = kn_client_present(&c->s.client); m; m &= m - 1) n++;
+                if (n == K->players) CHECK(kn_client_start(&c->s.client, save, sizeof save, client_ms(c)) == 0);
+            }
+            continue;
+        }
+        relay_update(&Rl, (uint32_t)(T / 1000));
+        next_relay += 5000;
+
+        int done = 1, alive = 0, playing = 1;
+        uint32_t lo = UINT32_MAX, hi = 0;
+        for (int i = 0; i < K->players; i++) {
+            if (!C[i].alive) continue;
+            alive++;
+            playing &= kn_client_state(&C[i].s.client) == KN_PLAYING;
+            uint32_t f = C[i].s.rb.frame;
+            if (f < lo) lo = f;
+            if (f > hi) hi = f;
+            done &= C[i].confirmed_done == K->frames;
+        }
+        CHECK(alive, "everyone left");
+        if (playing && begun == 0) begun = T;
+        if (playing && lo < K->frames && T > begun + 10e6 && T >= next_sample) {
+            spread_sum += hi - lo;
+            if (hi - lo > spread_max) spread_max = hi - lo;
+            samples++;
+            next_sample = T + 50000;
+        }
+        if (playing && done) break;
+    }
+
+    /* ---- compare with a run that never saw a network ---- */
+    toy_state ref;
+    toy_init(&ref, save, sizeof save, Rl.seed);
+    for (uint32_t f = 0; f <= K->frames; f++) {
+        uint64_t h = toy_hash(&ref);
+        for (int i = 0; i < K->players; i++) {
+            const client_t *c = &C[i];
+            uint32_t upto = c->confirmed_done;
+            /* A leaver knows its own last inputs, the server may not. */
+            const relay_client *rc = &Rl.c[c->s.client.slot];
+            if (!c->alive && rc->cpu_frame < upto) upto = rc->cpu_frame;
+            if (f <= upto)
+                CHECK(c->confirmed[f] == h, "case \"%s\" seed %llu: client %d differs from the reference at frame %u",
+                      K->name, (unsigned long long)seed, i, f);
+        }
+        uint16_t in[4] = { 0 };
+        uint8_t cpu = 0;
+        for (int s = 0; s < KN_SLOTS; s++) {
+            if ((Rl.player_mask >> s & 1) && !(Rl.c[s].dead && f >= Rl.c[s].cpu_frame)) in[s] = f < K->frames ? truth[s][f] : 0;
+            else cpu |= (uint8_t)(1u << s);
+        }
+        toy_advance(&ref, in, cpu);
+    }
+    CHECK(Rl.desyncs == 0 && Rl.gaps == 0 && Rl.contradictions == 0 && Rl.overruns == 0 && Rl.bad_packets == 0,
+          "desyncs %u gaps %u contradictions %u overruns %u bad %u", Rl.desyncs, Rl.gaps, Rl.contradictions, Rl.overruns, Rl.bad_packets);
+    CHECK(Rl.checks_compared >= K->frames / 60 / 2, "only %u checksums compared", Rl.checks_compared);
+
+    double rollbacks = 0, replayed = 0, stalls = 0, ticks = 0, pace = 0, seconds = 0;
+    uint32_t max_depth = 0, worst_a = 0, worst_s = 0, n = 0;
+    int r = K->max_rollback ? K->max_rollback : 12, k = K->save_interval ? K->save_interval : 1;
+    for (int i = 0; i < K->players; i++) {
+        const kn_rb_stats *st = &C[i].s.rb.stats;
+        CHECK(C[i].s.bad_inputs == 0 && C[i].s.client.stats.rejected == 0);
+        CHECK(st->max_depth <= (uint32_t)(r + k - 1) && st->worst_advances <= (uint32_t)(r + k));
+        CHECK(st->worst_saves <= (uint32_t)(k == 1 ? r : r / k + 3), "saves %u", st->worst_saves);
+        check_replay(&C[i], save, sizeof save);
+        if (K->delay <= 100 && K->loss > 0.05 && C[i].alive && !K->faults[0].kind) {
+            double lost = C[i].s.client.stats.input_lost / ((K->players - 1) * (double)K->frames);
+            CHECK(lost > K->loss * 0.7 && lost < K->loss * 1.3, "loss counter says %.3f", lost);
+        }
+        if (st->worst_saves > worst_s) worst_s = st->worst_saves;
+        if (st->worst_advances > worst_a) worst_a = st->worst_advances;
+        if (st->max_depth > max_depth) max_depth = st->max_depth;
+        if (!C[i].alive) continue;
+        rollbacks += st->rollbacks;
+        replayed += st->replayed_frames;
+        stalls += st->stalls;
+        ticks += C[i].play_ticks;
+        pace += C[i].pace_sum;
+        seconds += (C[i].finished_at - C[i].started_at) / 1e6;
+        n++;
+    }
+    double stall_pct = 100 * stalls / ticks;
+    if (print)
+        printf("%-26s %d %4.0f %3.0f %3.0f%% | %6.1f %5.2f %4u %6.2f | %6.0f %6.2f%% %6.2f | %5.2f %4.0f %6.2f%% | %3u %3u\n",
+               K->name, K->players, K->delay, K->jitter, K->loss * 100,
+               60 * rollbacks / seconds, rollbacks ? replayed / rollbacks : 0, max_depth, replayed / (n * (double)K->frames),
+               stalls / n, stall_pct, n * K->frames / seconds,
+               samples ? spread_sum / samples : 0, spread_max, pace / ticks / 1e4, worst_a, worst_s);
+    fflush(stdout);
+    if (K->max_stall_pct > 0) CHECK(stall_pct <= K->max_stall_pct, "stalled %.2f%% of ticks", stall_pct);
+}
+
+static void header(const char *title)
+{
+    printf("\n%s\n%-26s %s %4s %3s %4s | %6s %5s %4s %6s | %6s %7s %6s | %5s %4s %7s | %3s %3s\n", title,
+           "case", "P", "ms", "+-", "loss", "rb/min", "depth", "max", "replay", "stalls", "stall", "fps",
+           "lead", "max", "pace", "adv", "sav");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) frames_default = (uint32_t)strtoul(argv[1], NULL, 10);
+    CHECK(frames_default >= 600 && frames_default < MAX_FRAMES);
+    int quick = frames_default < 36000;
+    pool = malloc(sizeof *pool * MAX_PACKETS);
+    for (int i = 0; i < KN_SLOTS; i++) {
+        truth[i] = malloc(sizeof **truth * (MAX_FRAMES + 1));
+        C[i].log = malloc(sizeof(uint64_t) * (MAX_FRAMES + 2));
+        C[i].confirmed = malloc(sizeof(uint64_t) * (MAX_FRAMES + 2));
+    }
+
+    printf("Per client, %u frames per case. rb/min: rollbacks per minute. depth/max: frames replayed per\n"
+           "rollback. replay: replayed frames per frame. stalls: ticks without a new frame. lead: frames\n"
+           "between the furthest-ahead and furthest-behind player (mean, max). pace: mean speed\n"
+           "correction. adv/sav: most advance and save calls in one tick.\n", frames_default);
+
+    header("Distance and loss (1% duplicated and 0.5% stragglers up to +40 ms, per hop)");
+    static const double delays[] = { 50, 100, 150, 200 };
+    for (int p = 2; p <= 4; p++)
+        for (int d = 0; d < 4; d++)
+            for (int l = 0; l < 2; l++) {
+                sim_case c = { .name = "equal distance", .players = p, .delay = delays[d], .jitter = 10, .loss = l ? 0.10 : 0.02 };
+                if (d < 2) c.max_stall_pct = 1;
+                run_case(&c, 1000 + (uint64_t)(p * 100 + d * 10 + l), 1);
+            }
+
+    header("Clocks that run at different speeds");
+    static const double drifts[] = { 0.001, 0.003, 0.01 };
+    for (int i = 0; i < 3; i++) {
+        sim_case c = { .name = i == 0 ? "drift 0.1%" : i == 1 ? "drift 0.3%" : "drift 1%", .players = 2, .delay = 100, .jitter = 10, .loss = 0.02,
+                       .drift = { drifts[i], 0 }, .max_stall_pct = 1 };
+        run_case(&c, 2000 + (uint64_t)i, 1);
+        c.players = 4;
+        c.drift[1] = drifts[i] / 2; c.drift[2] = 0; c.drift[3] = -drifts[i] / 2;
+        run_case(&c, 2010 + (uint64_t)i, 1);
+    }
+    {
+        sim_case c = { .name = "drift 1%, slow-only pace", .players = 4, .delay = 100, .jitter = 10, .loss = 0.02,
+                       .drift = { 0.005, 0, -0.005, 0.002 }, .slow_only = 1, .max_stall_pct = 1 };
+        run_case(&c, 2020, 1);
+        c.name = "drift 1%, no pacing"; c.pace = KN_PACE_OFF; c.slow_only = 0; c.max_stall_pct = 0;
+        run_case(&c, 2020, 1);
+    }
+
+    header("Players at unequal distance: 20, 20 and 120 ms from the server (one way)");
+    {
+        sim_case c = { .name = "pace: pairwise acks", .players = 3, .delay = 140, .jitter = 6, .loss = 0.02, .link = { 20, 20, 120 } };
+        run_case(&c, 3000, 1);
+        c.name = "pace: advantage field"; c.pace = KN_PACE_FIELD;
+        run_case(&c, 3000, 1);
+    }
+
+    header("Other rollback limits and save intervals");
+    {
+        sim_case c = { .name = "limit 8", .players = 2, .delay = 100, .jitter = 10, .loss = 0.02, .max_rollback = 8 };
+        run_case(&c, 4000, 1);
+        c.name = "limit 16"; c.delay = 200; c.max_rollback = 16;
+        run_case(&c, 4001, 1);
+        c.name = "limit 12, save every 2nd"; c.delay = 150; c.max_rollback = 12; c.save_interval = 2;
+        run_case(&c, 4002, 1);
+        c.name = "limit 12, save every 4th"; c.save_interval = 4; c.players = 4;
+        run_case(&c, 4003, 1);
+    }
+
+    header("Recorded, then replayed from the trace alone: same rollbacks, stalls and hashes");
+    {
+        sim_case c = { .name = "record and replay", .players = 3, .delay = 200, .jitter = 20, .loss = 0.10, .record = 1 };
+        run_case(&c, 4100, 1);
+    }
+
+    /* ---- players leaving at awkward moments; each session is replayed too ---- */
+    int runs = 0;
+    static const uint32_t moments[] = { 0, 1, 5, 11, 12, 13, 59, 60, 61, 119, 120, 300, 777 };
+    for (int seed = 0; seed < (quick ? 2 : 12); seed++)
+        for (unsigned m = 0; m < sizeof moments / sizeof *moments; m++)
+            for (int kind = 0; kind < 6; kind++) {
+                sim_case c = { .name = "leaver", .players = 2 + (seed + (int)m) % 3, .delay = 50.0 * (1 + seed % 4), .jitter = 20,
+                               .loss = 0.10, .frames = 1500, .save_interval = 1 + (seed / 2) % 3, .record = 1 };
+                if ((kind == 2 || kind == 3) && c.players < 3) c.players = 3;
+                c.faults[0].client = (seed + kind) % c.players;
+                c.faults[0].at_frame = moments[m];
+                c.faults[0].kind = kind % 2 ? GO_SILENT : SAY_BYE;
+                if (kind == 2 || kind == 3) {           /* two at about the same time */
+                    c.faults[1] = c.faults[0];
+                    c.faults[1].client = (c.faults[0].client + 1) % c.players;
+                    c.faults[1].at_frame += (uint32_t)seed % 4;
+                    c.faults[1].kind = seed % 2 ? GO_SILENT : SAY_BYE;
+                }
+                if (kind == 4) { c.faults[0].kind = OUTAGE; c.faults[0].ms = 3000; }    /* comes back */
+                if (kind == 5) { c.faults[0].kind = OUTAGE; c.faults[0].ms = 7000; }    /* too late */
+                run_case(&c, 5000 + (uint64_t)(seed * 1000 + (int)m * 10 + kind), 0);
+                int gone = 0;
+                for (int i = 0; i < K->players; i++) gone += !C[i].alive;
+                CHECK(gone == (kind == 4 ? 0 : kind == 2 || kind == 3 ? 2 : 1), "gone %d kind %d", gone, kind);
+                runs++;
+            }
+    printf("\n%d games with players leaving, dying, two at once, or losing the network for 3 s and 7 s: all converged\n", runs);
+    printf("test_sim: ok\n");
+    return 0;
+}
