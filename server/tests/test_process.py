@@ -1,5 +1,6 @@
 """The real program in its own process, over real loopback sockets."""
 import os
+import pty
 import random
 import re
 import select
@@ -8,6 +9,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import unittest
 import zlib
@@ -15,6 +17,21 @@ import zlib
 from helpers import *
 from igdsim import FakeRouter
 from helpers import SCRIPT, Server, ks, scratch_folder, udp_socket
+
+
+def join(sock, port, nonce=1, **kw):
+    """HELLO, WELCOME, and the first packet that makes us a player. Returns the WELCOME."""
+    sock.settimeout(2)
+    sock.sendto(hello(nonce, **kw), ("127.0.0.1", port))
+    welcome = None
+    while True:
+        p = Packet(sock.recv(2048))
+        if p.type == WELCOME and p.nonce == nonce:
+            welcome = p
+            sock.sendto(pack(PING, p.assigned, p.token, b"join"), ("127.0.0.1", port))
+        elif welcome and p.token == welcome.token and p.type == LOBBY:
+            return welcome
+
 
 class CommandLine(unittest.TestCase):
     def run_script(self, *args):
@@ -63,9 +80,7 @@ class Stopping(unittest.TestCase):
             socks = [udp_socket() for _ in range(4)]
             try:
                 for i, s in enumerate(socks):
-                    s.settimeout(2)
-                    s.sendto(hello(i), ("127.0.0.1", server.port))
-                    self.assertEqual(s.recv(2048)[5], WELCOME)
+                    join(s, server.port, i)
                 server.process.send_signal(how)
                 server.process.send_signal(how)     # an impatient second Ctrl-C
                 for s in socks:
@@ -83,6 +98,166 @@ class Stopping(unittest.TestCase):
                 server.stop()
 
 
+    def test_closed_terminal(self):
+        server = Server()
+        with udp_socket() as s:
+            join(s, server.port)
+            code = server.stop(signal.SIGHUP)
+            self.assertEqual(code, 0)
+            while s.recv(2048)[5] != BYE:
+                pass
+
+    def test_nohup(self):
+        old = signal.signal(signal.SIGHUP, signal.SIG_IGN)          # inherited by the server
+        try:
+            server = Server()
+        finally:
+            signal.signal(signal.SIGHUP, old)
+        server.process.send_signal(signal.SIGHUP)
+        with udp_socket() as s:
+            join(s, server.port)
+        self.assertEqual(server.stop(), 0)
+
+
+class Output(unittest.TestCase):
+    def test_paused_terminal_does_not_stop_the_game(self):
+        """Ctrl-S holds back everything the server prints."""
+        master, slave = pty.openpty()
+        process = subprocess.Popen(
+            [sys.executable, "-B", SCRIPT, "--port", "0", "--bind", "127.0.0.1"],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        text = bytearray()
+
+        def read():
+            try:
+                while True:
+                    data = os.read(master, 4096)
+                    if not data:
+                        return
+                    text.extend(data)
+            except OSError:
+                pass
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            end = time.monotonic() + 10
+            while b"Ctrl-C" not in text and time.monotonic() < end:
+                time.sleep(0.02)
+            port = int(re.search(rb"UDP port (\d+)", bytes(text)).group(1))
+            with udp_socket() as player, udp_socket() as other:
+                token = join(player, port).token
+                os.write(master, b"\x13")
+                time.sleep(0.1)
+                for i in range(40):
+                    p = join(other, port, 10 + i)
+                    other.sendto(pack(BYE, p.assigned, p.token, b"\0"), ("127.0.0.1", port))
+                    player.sendto(pack(PING, 0, token, b"%04d" % i), ("127.0.0.1", port))
+                    while True:
+                        data = player.recv(2048)        # raises after 2 s
+                        if data[5] == PONG and data[16:] == b"%04d" % i:
+                            break
+                begin = time.monotonic()
+                process.send_signal(signal.SIGINT)
+                process.wait(10)
+                self.assertLess(time.monotonic() - begin, 5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            os.close(master)
+
+    def test_writer(self):
+        go, written = threading.Event(), []
+
+        def slow(text, when):
+            go.wait(5)
+            written.append(text)
+        writer = ks.Writer(slow, limit=5)
+        begin = time.monotonic()
+        for i in range(100):
+            writer("line %d" % i)
+        self.assertLess(time.monotonic() - begin, 0.5)
+        writer.close(patience=0.1)                      # gives up, does not hang
+        self.assertEqual(written, [])
+        go.set()
+        writer.close()
+        self.assertEqual(written[0], "line 0")
+        self.assertIn(len(written), (6, 7))
+        self.assertTrue(any("messages not shown" in x for x in written))
+
+    def test_everything_waiting_is_written_at_the_end(self):
+        written = []
+        writer = ks.Writer(lambda text, when: written.append(text) or time.sleep(0.001))
+        for i in range(300):
+            writer("line %d" % i)
+        writer.close()
+        self.assertEqual(len(written), 300)
+
+    def test_broken_output_is_harmless(self):
+        def broken(text, when):
+            raise OSError
+        writer = ks.Writer(broken)
+        writer("a")
+        writer("b")
+        writer.close()
+        self.assertFalse(writer.thread.is_alive())
+
+
+class PacketInfo(unittest.TestCase):
+    """Answering from the address a packet came to."""
+
+    def setUp(self):
+        self.sock = udp_socket()
+        self.addCleanup(self.sock.close)
+        if not ks.ask_for_packet_info(self.sock):
+            self.skipTest("not available on this system")
+        self.peer = udp_socket()
+        self.addCleanup(self.peer.close)
+        self.peer.settimeout(2)
+
+    def test_round_trip(self):
+        self.peer.sendto(b"hi", self.sock.getsockname())
+        data, addr = ks.make_receiver(self.sock, True)()
+        self.assertEqual((data, addr), (b"hi", self.peer.getsockname() + (b"\x7f\0\0\1",)))
+        ks.make_sender(self.sock)(b"answer", addr)
+        self.assertEqual(self.peer.recvfrom(99), (b"answer", self.sock.getsockname()))
+
+    def test_address_that_is_gone(self):
+        ks.make_sender(self.sock)(b"x", self.peer.getsockname() + (bytes((192, 0, 2, 1)),))
+        self.assertEqual(self.peer.recv(99), b"x")
+
+    def test_answer_comes_from_the_address_that_was_called(self):
+        """Linux only: there all of 127.0.0.0/8 is this computer."""
+        if not sys.platform.startswith("linux"):
+            self.skipTest("this system has only one loopback address")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+            server.bind(("0.0.0.0", 0))
+            self.assertTrue(ks.ask_for_packet_info(server))
+            self.peer.sendto(b"hi", ("127.0.0.2", server.getsockname()[1]))
+            _, addr = ks.make_receiver(server, True)()
+            ks.make_sender(server)(b"x", addr)
+            self.assertEqual(self.peer.recvfrom(9)[1][0], "127.0.0.2")
+
+    def test_whole_server(self):
+        lines, stop = [], []
+        relay = ks.Relay(ks.make_sender(self.sock), log=lines.append)
+        thread = threading.Thread(target=ks.serve, args=(self.sock, relay), kwargs={
+            "stopped": lambda: bool(stop), "packet_info": True})
+        thread.start()
+        try:
+            join(self.peer, self.sock.getsockname()[1])
+            self.peer.sendto(hello(9, version=0), self.sock.getsockname())
+            while self.peer.recv(2048)[5] != REFUSE:
+                pass
+        finally:
+            stop.append(1)
+            thread.join()
+        text = "\n".join(map(ks.for_console, lines))
+        self.assertIn("joined from 127.0.0.1:%d" % self.peer.getsockname()[1], text)
+        self.assertNotIn("error", text)
+
+
 class Logs(unittest.TestCase):
     def test_log_option(self):
         with scratch_folder() as folder:
@@ -90,9 +265,7 @@ class Logs(unittest.TestCase):
             for _ in range(2):                      # the second run appends
                 server = Server("--log", path)
                 with udp_socket() as s:
-                    s.settimeout(2)
-                    s.sendto(hello(1, tag=b"Secret"), ("127.0.0.1", server.port))
-                    s.recv(2048)
+                    join(s, server.port, tag=b"Secret")
                 server.stop()
                 self.assertIn("(Secret) joined from 127.0.0.1:", server.text())
             with open(path) as f:
@@ -223,8 +396,7 @@ class Latency(unittest.TestCase):
         try:
             tokens = []
             for i, s in enumerate(socks):
-                s.sendto(hello(i), target)
-                w = self.wait(s, WELCOME)
+                w = join(s, server.port, i)
                 self.assertEqual(w.assigned, i)
                 tokens.append(w.token)
 

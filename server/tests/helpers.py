@@ -164,12 +164,18 @@ class Bench:
             out += self.tick(0.01)
         return out
 
-    def join(self, tag=b"Kirby", addr=None, **kw):
+    def knock(self, tag=b"Kirby", addr=None, **kw):
+        """HELLO and WELCOME. The server has not seen the token yet."""
         self.nonce += 1
         addr = addr or ("10.0.0.%d" % self.nonce, 5000 + self.nonce)
         out = self.raw(hello(self.nonce, tag=tag, **kw), addr)
         w = only(out, WELCOME)
         return Player(addr, self.nonce, w.assigned, w.token)
+
+    def join(self, *args, **kw):
+        player = self.knock(*args, **kw)
+        self.send(player, PING, bytes(4))
+        return player
 
     def begin(self, count=2, save=b"save" * 700):
         """Join `count` players and go through the save transfer. Returns players, START."""

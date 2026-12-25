@@ -35,6 +35,16 @@ Python. Install it, or get Python from python.org.
 
        sudo ufw allow 27885/udp
 
+   With `firewalld` (Fedora and similar), until the next restart:
+
+       sudo firewall-cmd --add-port=27885/udp
+
+A Linux desktop may suspend while you play. This prevents it on systems with systemd:
+
+    systemd-inhibit --what=idle:sleep python3 katam_server.py
+
+If that is refused, switch off automatic suspend in the power settings instead.
+
 If you connect over SSH, start it inside `tmux` or `screen`. Otherwise the server stops when
 the connection closes.
 
@@ -61,12 +71,16 @@ Some routers can open the port on request. Start the server like this:
 It prints one of these:
 
 - **Opened**, with the address to give to your friends. The port is closed again when you stop the
-  server. If the computer crashes, the router closes it by itself within an hour.
+  server. If the computer crashes, the router should close it by itself within an hour. A router
+  that only makes permanent openings is not used.
 - **Not supported**, or **refused**. Forward the port by hand as above. Many routers have a switch
   for this, with a name like "UPnP", "NAT-PMP" or "Allow automatic port sharing". On some it is
   set for each computer.
 - **A warning** that friends still cannot connect, because your router has no public address of
   its own.
+
+If the server cannot confirm that the port was closed, it says so. This can take up to 12 seconds
+with a slow router.
 
 The server talks only to your own router, opens only its own port, and never replaces a rule that
 belongs to another device. Without `--open-port` it does not contact the router at all.
@@ -76,8 +90,8 @@ belongs to another device. Without `--open-port` it does not contact the router 
 Do this before you play. It needs no 3DS, and it does not take a player slot or disturb a game.
 
 1. The host starts the server.
-2. The friend copies `katam_check.py` to their computer (Mac or Linux) and runs it at home, with the
-   host's public address:
+2. The friend copies `katam_check.py` to their computer (Mac or Linux), opens a terminal at home,
+   types `cd ` and the folder with the file, and then runs it with the host's public address:
 
        python3 katam_check.py 203.0.113.7
 
@@ -97,6 +111,8 @@ in its firewall and use its public address.
 ## While you play
 
 - The window shows who joins, leaves, or is refused and why.
+- **Check the names before Player 1 starts the game.** There is no password, so anyone who knows the
+  address and has the same game can join. If you see a stranger, restart the server.
 - Player 1 starts the game. Nobody can join after that.
 - For a new game, everyone leaves and joins again. The server does not need a restart.
 - Press **Ctrl-C** to stop the server. This ends the game for everyone, and their consoles are
@@ -111,6 +127,9 @@ in its firewall and use its public address.
 | It works at home but not from outside, and the rule is right | Compare the router's own internet address with your public one. If they differ, your provider shares one address between customers. Ask them for a public IPv4 address, or let someone else host. |
 | "Refused: ... ROM" or "... build" | Everyone needs the same game version and the same build of the 3DS app. |
 | "timed out" | That console lost its connection for 5 seconds. Its Kirby is now computer-controlled. |
+| "no progress with the save" | That console was still connected but stopped receiving or sending the save, so it was removed. If two or more players are left, the game starts without it. |
+| "no new inputs" | That console was still connected but its game stood still for 15 seconds while the others waited for it. Its Kirby is now computer-controlled. |
+| "messages not shown" | Too much happened at once, or the window was paused (Ctrl-S pauses it, Ctrl-Q continues). The game is not affected. |
 | "DESYNC" | The consoles no longer agree on the game. Note the whole line and start a new game. |
 
 ## Options

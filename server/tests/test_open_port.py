@@ -1,10 +1,15 @@
 """--open-port against simulated routers on loopback: good, limited, broken and hostile."""
+import builtins
+import io
 import os
 import signal
 import socket
+import subprocess
+import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 from helpers import *
 from helpers import Server, ks, scratch_folder, udp_socket
@@ -76,7 +81,7 @@ class Opening(Case):
         self.assertEqual(opener.renew(), ks.RETRY_AFTER)
         self.assertIn("did not renew", self.lines[-1])
         opener.close()
-        self.assertIn("within an hour", self.lines[-1])
+        self.assertIn("may stay open for up to an hour", self.lines[-1])
 
     def test_only_our_own_port_and_machine(self):
         with FakeRouter(("upnp",)) as router:
@@ -133,6 +138,208 @@ class Opening(Case):
             self.assertIsNone(self.opener(router).open())
         self.assertIn("does not support", self.text())
         self.assertIn("The server works", self.text())
+
+
+class ImperfectRouters(Case):
+    """Whatever the router does wrong, no open port may stay behind without a word."""
+
+    def router(self, **replaced):
+        kind = type("Router", (FakeRouter,), replaced)
+        router = kind(("upnp",))
+        self.addCleanup(router.stop)
+        return router
+
+    def forgetful(self):
+        def set_rule(router, port, client, inside, label, lease):
+            FakeRouter.set_rule(router, port, client, inside, "", lease)
+        return self.router(set_rule=set_rule)
+
+    def test_router_that_forgets_the_label(self):
+        router = self.forgetful()
+        for renewals in (0, 2):
+            opener = self.opener(router)
+            opener.open()
+            self.assertIn("opened", self.text())
+            for _ in range(renewals):
+                router.rules[PORT][3] = 1
+                opener.renew()
+                self.assertEqual(router.rules[PORT][3], 3600)
+            opener.close()
+            self.assertEqual(router.rules, {})
+            self.assertIn("closed the port again", self.lines[-1])
+
+    def test_rule_with_a_time_limit_is_replaced_when_it_ends(self):
+        router = self.forgetful()
+        router.set_rule(PORT, "127.0.0.1", PORT, "", 100)       # left by a crash
+        opener = self.opener(router)
+        self.assertEqual(opener.open(), 50)
+        router.rules.clear()
+        opener.renew()
+        self.assertEqual(router.rules[PORT][3], 3600)
+        opener.close()
+        self.assertEqual(router.rules, {})
+
+    def test_nothing_is_left_open_when_the_check_fails(self):
+        def soap(router, head, body):
+            if "GetSpecific" in head and router.rules:
+                return router.fault(501)
+            return FakeRouter.soap(router, head, body)
+        router = self.router(soap=soap)
+        opener = self.opener(router)
+        self.assertIsNone(opener.open())
+        self.assertEqual(router.rules, {})
+        self.assertNotIn("may stay open", self.text())
+
+    def test_nothing_is_left_open_without_an_answer(self):
+        """The router adds the rule but its answer never comes."""
+        def soap(router, head, body):
+            answer = FakeRouter.soap(router, head, body)
+            if "AddPortMapping" in head:
+                time.sleep(0.8)
+            return answer
+        router = self.router(soap=soap)
+        self.assertIsNone(self.opener(router).open())
+        self.assertEqual(router.rules, {})
+
+    def test_deletion_that_cannot_be_confirmed(self):
+        def soap(router, head, body):
+            if "Delete" in head:
+                return router.fault(501)
+            return FakeRouter.soap(router, head, body)
+        opener = self.opener(self.router(soap=soap))
+        opener.open()
+        opener.close()
+        self.assertIn("may stay open for up to an hour", self.lines[-1])
+
+        def lying(router, port):
+            pass                        # says yes and keeps the rule
+        opener = self.opener(self.router(drop_rule=lying))
+        opener.open()
+        opener.close()
+        self.assertIn("may stay open for up to an hour", self.lines[-1])
+
+    def test_permanent_rule_is_deleted_and_refused(self):
+        def set_rule(router, port, client, inside, label, lease):
+            FakeRouter.set_rule(router, port, client, inside, label, 0)
+        router = self.router(set_rule=set_rule)
+        self.assertIsNone(self.opener(router).open())
+        self.assertEqual(router.rules, {})
+        self.assertIn("refused to open the port: it only makes permanent openings", self.text())
+
+    def test_endless_pcp_and_pmp_leases_are_refused(self):
+        def pcp(router, data):
+            reply = bytearray(FakeRouter.pcp(router, data))
+            if data[4:8] != bytes(4):
+                reply[4:8] = b"\xff" * 4
+            return bytes(reply)
+
+        def pmp(router, data):
+            reply = FakeRouter.pmp(router, data)
+            return reply[:12] + b"\xff" * 4 if data[1] and data[8:12] != bytes(4) else reply
+        for way, replaced in (("pcp", {"pcp": pcp}), ("pmp", {"pmp": pmp})):
+            with type("Router", (FakeRouter,), replaced)((way,)) as router:
+                self.lines.clear()
+                self.assertIsNone(self.opener(router).open())
+                self.assertEqual(router.rules, {})
+                self.assertIn("permanent openings", self.text())
+
+    def test_unreadable_answer_is_not_taken_for_a_no(self):
+        with FakeRouter(("pcp",), twist="pmp short") as router:
+            self.assertIsNone(self.opener(router).open())
+            self.assertTrue(not router.rules or "may stay open" in self.text())
+
+    def test_failed_renewal_and_then_the_end(self):
+        router = self.router()
+        opener = self.opener(router)
+        opener.open()
+        with mock.patch.object(router, "soap", lambda head, body: router.fault(501)):
+            self.assertEqual(opener.renew(), ks.RETRY_AFTER)
+        opener.close()
+        self.assertEqual(router.rules, {})
+        self.assertIn("closed the port again", self.lines[-1])
+
+    def test_another_rule_in_place_of_ours_is_not_deleted(self):
+        router = self.router()
+        opener = self.opener(router)
+        opener.open()
+        FakeRouter.set_rule(router, PORT, "192.168.1.77", 5000, "xbox", 0)
+        opener.renew()
+        opener.close()
+        self.assertEqual(router.rules, {PORT: ["192.168.1.77", 5000, "xbox", 0]})
+
+    def test_stopping_while_it_opens(self):
+        router = self.router()
+        opener = self.opener(router)
+        asked = []
+        opener.ended = lambda seconds: asked.append(1) or len(asked) > 4
+        self.assertIsNone(opener.open())
+        opener.close()
+        self.assertEqual(router.rules, {})
+        self.assertNotIn("does not support", self.text())
+
+    def test_new_home_address(self):
+        router = self.router()
+        opener = self.opener(router)
+        opener.place = ("127.0.0.1", "127.0.0.1")
+        opener.open()
+        places = [None, ("127.0.0.1", "127.0.0.9")]
+        opener.locate = lambda: places.pop(0)
+        self.assertEqual(opener.renew(), ks.RETRY_AFTER)        # no network for a moment
+        self.assertIn("connection to the router is gone", self.lines[-1])
+        self.assertEqual(len(router.rules), 1)
+        opened = []
+        with mock.patch.object(ks.PortOpener, "open", lambda o: opened.append(o.place)):
+            opener.renew()
+        self.assertEqual(router.rules, {})                      # the old one is gone
+        self.assertEqual(opened, [("127.0.0.1", "127.0.0.9")])
+        self.assertIn("home network is now 127.0.0.9", self.text())
+        self.assertNotIn("127.0.0.9", ks.for_file("\n".join(self.lines)))
+
+    def test_helper_that_has_to_be_killed(self):
+        helper = ks.HelperProcess.__new__(ks.HelperProcess)
+        helper.partial = b""
+        for code, killed in (("import time; time.sleep(60)", True),
+                             ("import sys; sys.stdin.read()", False),
+                             ("import os; os.kill(os.getpid(), 9)", True)):
+            helper.process = subprocess.Popen([sys.executable, "-I", "-c", code],
+                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            time.sleep(0.2)
+            self.assertEqual(helper.stop(patience=1), [ks.MAY_STAY_OPEN] if killed else [])
+
+
+class Routes(unittest.TestCase):
+    def gateway(self, *routes):
+        table = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+        table += "".join("%s 0 0 0\n" % r for r in routes)
+        with mock.patch.object(ks.sys, "platform", "linux"), \
+                mock.patch.object(builtins, "open", lambda *a: io.StringIO(table)):
+            return ks.default_gateway()
+
+    def test_linux(self):
+        home = "eth0 00000000 0101A8C0 0003 0 0 100 00000000"
+        wifi = "wlan0 00000000 0201A8C0 0003 0 0 600 00000000"
+        lan = "eth0 0001A8C0 00000000 0001 0 0 100 00FFFFFF"
+        half = "tun0 00000000 0100080A 0003 0 0 0 00000080"
+        other_half = "wg0 00000080 00000000 0001 0 0 0 00000080"
+        self.assertEqual(self.gateway(lan, wifi, home), "192.168.1.1")
+        self.assertIsNone(self.gateway(half, other_half, home, lan))
+        self.assertIsNone(self.gateway(home, other_half))
+        self.assertIsNone(self.gateway(lan))
+        quarter = "tun0 00000000 0100080A 0003 0 0 0 000000C0"
+        self.assertEqual(self.gateway(quarter, home), "192.168.1.1")
+        self.assertIsNone(self.gateway("eth0 junk"))
+
+    def test_mac(self):
+        ways = {"default": "192.168.1.1", "1.0.0.1": "192.168.1.1", "129.0.0.1": "192.168.1.1"}
+        with mock.patch.object(ks.sys, "platform", "darwin"), \
+                mock.patch.object(ks, "mac_gateway", lambda target: ways[target]):
+            self.assertEqual(ks.default_gateway(), "192.168.1.1")
+            ways["129.0.0.1"] = "10.8.0.1"
+            self.assertIsNone(ks.default_gateway())
+
+    def test_message(self):
+        with mock.patch.object(ks, "default_gateway", lambda: None):
+            self.assertIn("is a VPN on?", ks.way_out("0.0.0.0")[1])
 
 
 class OutsideAddress(Case):
@@ -252,6 +459,22 @@ class WholeProgram(unittest.TestCase):
             finally:
                 server.stop(signal.SIGKILL)
             self.wait_for(lambda: not router.rules, "the port to close")
+
+    def test_service_manager_that_signals_every_process(self):
+        for way in ("pcp", "upnp"):
+            with self.subTest(way), FakeRouter((way,)) as router:
+                server = self.start(router)
+                try:
+                    self.wait_for(lambda: "8.8.4.4" in server.text(), "the address")
+                    helper = subprocess.run(["pgrep", "-P", str(server.process.pid)],
+                                            stdout=subprocess.PIPE).stdout.split()
+                    self.assertEqual(len(helper), 1)
+                    for number in (signal.SIGHUP, signal.SIGTERM):
+                        os.kill(int(helper[0]), number)
+                finally:
+                    self.assertEqual(server.stop(signal.SIGTERM), 0)
+                self.assertEqual(router.rules, {})
+                self.assertIn("closed the port again", server.text())
 
     def test_failure_does_not_stop_the_server(self):
         def check(case):

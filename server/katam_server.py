@@ -12,6 +12,7 @@ import errno
 import hmac
 import ipaddress
 import os
+import queue
 import re
 import secrets
 import select
@@ -20,6 +21,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.parse
@@ -103,9 +105,15 @@ BYE_COPIES = 3
 CLOSE_WITHIN = 0.060     # longest delay on exit, to tell the players
 CHUNK_RESEND = 0.500     # longer than an overseas round trip
 TIMEOUT = 5.0
+STALL = 15.0             # without progress, while the others wait for it
+HOLD_SLOT = 2.0          # how long a slot waits for the first packet with the token
+MAX_JOINING = 64         # clients remembered that have not sent one yet
+PROBE_COPIES = 3         # PINGs to a new address after each packet from it
+MAX_PROBES = 4           # new addresses tried at a time, per player
 
 LOG_BURST = 40           # join/leave/refuse lines allowed at once...
-LOG_PER_SECOND = 1.0     # ...and how fast that allowance refills
+GAME_LOG_BURST = 20      # ...lines about games, which have their own allowance...
+LOG_PER_SECOND = 1.0     # ...and how fast both refill
 REFUSE_LOG_EVERY = 30.0  # do not repeat the same refusal sooner than this
 REFUSE_LOG_MAX = 256
 LOG_FILE_LIMIT = 5000000
@@ -140,14 +148,18 @@ def chunk_count(save_len):
 class Client:
     """One occupied slot."""
 
-    def __init__(self, slot, addr, nonce, tag, token, now):
+    def __init__(self, slot, addr, nonce, tag, token, rom, build, now):
         self.slot = slot
         self.addr = addr
         self.hello_addr = addr
         self.nonce = nonce
         self.tag = tag
         self.token = token              # 8 bytes, as on the wire
+        self.rom, self.build = rom, build
+        self.joined_at = now
         self.last_rx = now
+        self.progress_at = now          # when it last brought the transfer or game along
+        self.probes = {}                # unproven address -> [stamp, copies left, next time]
         self.next_ping = now + PING_EVERY
         self.clear_save()
         self.clear_game()
@@ -163,6 +175,7 @@ class Client:
     def clear_save(self):
         self.loaded = False
         self.held = 0                   # bit i set: this client holds chunk i
+        self.acked = 0                  # every chunk it ever acknowledged
         self.chunk_sent = {}            # chunk index -> time last sent
 
     def clear_game(self):
@@ -174,10 +187,29 @@ class Client:
         self.checksums = {}             # frame -> hash, not yet compared
 
 
+class Allowance:
+    """Limits how many log lines strangers can cause."""
+
+    def __init__(self, burst):
+        self.burst = self.credit = float(burst)
+        self.time = None
+
+    def take(self, now):
+        if self.time is not None:
+            self.credit = min(self.burst, self.credit
+                              + max(0.0, now - self.time) * LOG_PER_SECOND)
+        self.time = now
+        if self.credit < 1.0:
+            return False
+        self.credit -= 1.0
+        return True
+
+
 class Relay:
     """The protocol. Call handle() per datagram and tick() about every 10 ms.
 
-    send(data, addr) must not block. rand(n) returns n unpredictable bytes.
+    send(data, addr) must not block. rand(n) returns n unpredictable bytes. An address is a
+    tuple that starts with IP and port; the relay only compares it and hands it back to send.
     """
 
     def __init__(self, send, rand=secrets.token_bytes, log=lambda text: None):
@@ -185,10 +217,11 @@ class Relay:
         self.rand = rand
         self.log = log
         self.slots = [None] * MAX_PLAYERS
+        self.joining = []               # clients that have not shown yet that WELCOME arrived
         self.lobby_seq = 0
         self.next_lobby = 0.0
-        self.log_credit = float(LOG_BURST)
-        self.log_time = None
+        self.log_allowance = Allowance(LOG_BURST)
+        self.game_log_allowance = Allowance(GAME_LOG_BURST)
         self.log_hidden = 0
         self.refuse_logged = {}
         self.goodbyes = []              # [packet, address, copies left, time of the next]
@@ -225,7 +258,7 @@ class Relay:
 
     @property
     def idle(self):
-        return self.empty and not self.goodbyes
+        return self.empty and not self.goodbyes and not self.joining
 
     def leader(self):
         for c in self.slots:
@@ -240,20 +273,18 @@ class Relay:
     def random_u32(self):
         return int.from_bytes(self.rand(4), "little")
 
-    def say(self, now, text):
+    def say(self, now, text, allowance=None):
         """Log a line that strangers can trigger, so it is rate limited."""
-        if self.log_time is not None:
-            self.log_credit = min(float(LOG_BURST), self.log_credit
-                                  + max(0.0, now - self.log_time) * LOG_PER_SECOND)
-        self.log_time = now
-        if self.log_credit < 1.0:
+        if not (allowance or self.log_allowance).take(now):
             self.log_hidden += 1
             return
-        self.log_credit -= 1.0
         if self.log_hidden:
             self.log("(%d messages not shown)" % self.log_hidden)
             self.log_hidden = 0
         self.log(text)
+
+    def say_game(self, now, text):
+        self.say(now, text, self.game_log_allowance)
 
     # ---- incoming packets -------------------------------------------------
 
@@ -285,10 +316,39 @@ class Relay:
             return
         client = self.slots[slot]
         if client is None or not hmac.compare_digest(data[8:16], client.token):
-            return
+            client = self.confirm(slot, data[8:16], now)
+            if client is None:
+                return
         client.last_rx = now
-        client.addr = addr              # follows the player if their router remaps them
+        if addr != client.addr:
+            self.on_new_address(client, addr, data, now)
         self.HANDLERS[kind](self, client, data, now)
+
+    def on_new_address(self, client, addr, data, now):
+        """Follow a player whose router remapped them, once the new address has answered.
+
+        Source addresses can be forged, so until then everything still goes to the old one. The
+        packet itself counts at once: it has the token.
+        """
+        probe = client.probes.get(addr)
+        if probe is None:
+            if len(client.probes) >= MAX_PROBES:
+                del client.probes[next(iter(client.probes))]
+            probe = client.probes[addr] = [self.rand(4), 0, now]
+        elif data[5] == PONG and data[HEAD:] == probe[0]:
+            client.addr = addr
+            client.probes.clear()
+            return
+        probe[1] = PROBE_COPIES
+        self.send_probes(client, now)
+
+    def send_probes(self, client, now):
+        for addr, probe in client.probes.items():
+            if probe[1] and now >= probe[2]:
+                probe[1] -= 1
+                probe[2] = now + RESEND_EVERY
+                self.send(MAGIC + bytes((VERSION, PING, SERVER_SLOT, 0)) + client.token
+                          + probe[0], addr)
 
     def on_hello(self, data, addr, now):
         nonce, rom, build, tag_len, tag = S_HELLO.unpack_from(data, HEAD)
@@ -297,9 +357,8 @@ class Relay:
             return
         if data[6] != SERVER_SLOT or data[8:16] != bytes(8):
             return
-        for c in self.clients:
+        for c in self.clients + self.joining:
             if c.nonce == nonce and addr in (c.hello_addr, c.addr):
-                c.last_rx = now
                 self.welcome(c, addr)
                 return
         # Problems the player must fix come before ones that pass with time.
@@ -318,15 +377,39 @@ class Relay:
         if reason:
             self.refuse(addr, nonce, reason, now)
             return
+        # Anyone can send a HELLO with a forged source address. Until the client has used its
+        # token it gets nothing but WELCOME, decides nothing, and its slot can go to another.
+        self.joining = [c for c in self.joining if c.addr != addr][1 - MAX_JOINING:]
+        held = {c.slot: c.joined_at for c in self.joining if now - c.joined_at < HOLD_SLOT}
+        slot = min((i for i, c in enumerate(self.slots) if c is None),
+                   key=lambda i: (held.get(i, float("-inf")), i))
         token = self.rand(8)
-        while token == bytes(8) or any(token == c.token for c in self.clients):
+        while token == bytes(8) or any(token == c.token for c in self.clients + self.joining):
             token = self.rand(8)
-        client = Client(self.slots.index(None), addr, nonce, tag[:tag_len], token, now)
-        self.slots[client.slot] = client
-        self.rom, self.build = rom, build
-        self.say(now, "%s joined%s" % (client.name, private(" from %s:%d" % addr, "")))
+        client = Client(slot, addr, nonce, tag[:tag_len], token, rom, build, now)
+        self.joining.append(client)
         self.welcome(client, addr)
+
+    def confirm(self, slot, token, now):
+        """The first packet with the token of a joining client makes it a player."""
+        for client in self.joining:
+            if client.slot == slot and hmac.compare_digest(token, client.token):
+                break
+        else:
+            return None
+        self.joining.remove(client)
+        if (self.state != IN_LOBBY or self.slots[slot] is not None
+                or (self.rom is not None and client.rom != self.rom)
+                or (self.build is not None and client.build != self.build)):
+            # Another player was faster. The next HELLO gets a REFUSE with the reason.
+            self.say_goodbye(client, TIMED_OUT, now)
+            return None
+        self.slots[slot] = client
+        self.rom, self.build = client.rom, client.build
+        client.last_rx = now
+        self.say(now, "%s joined%s" % (client.name, private(" from %s:%d" % client.addr[:2], "")))
         self.send_lobby(now)
+        return client
 
     def welcome(self, client, addr):
         self.send(MAGIC + bytes((VERSION, WELCOME, SERVER_SLOT, 0)) + client.token
@@ -371,6 +454,7 @@ class Relay:
         self.save_crc = save_crc
         self.chunks = [None] * chunk_count(save_len)
         self.missing = len(self.chunks)
+        client.progress_at = now
         self.say(now, "%s pressed Start. Sending the save to everyone." % client.name)
         self.send_lobby(now)
 
@@ -385,6 +469,7 @@ class Relay:
         if self.chunks[index] is None:
             self.chunks[index] = bytes(data[CHUNK_HEAD:])
             self.missing -= 1
+            client.progress_at = now
         if self.missing == 0 and not self.save_ready:
             if zlib.crc32(b"".join(self.chunks)) & 0xFFFFFFFF != crc:
                 self.back_to_lobby(now, "The save arrived damaged")
@@ -392,6 +477,8 @@ class Relay:
                 return
             self.save_ready = True
             client.loaded = True
+            for c in self.clients:
+                c.progress_at = now
             self.send_lobby(now)
         held = sum(1 << i for i, chunk in enumerate(self.chunks) if chunk is not None)
         self.send_to(client, SAVE_ACK, S_SAVE_ACK.pack(crc, held.to_bytes(16, "little")))
@@ -402,7 +489,15 @@ class Relay:
                 or crc != self.save_crc):
             return
         everything = (1 << len(self.chunks)) - 1
-        client.held |= int.from_bytes(bitmap, "little") & everything
+        acked = int.from_bytes(bitmap, "little") & everything
+        if acked & ~client.acked:
+            client.acked |= acked
+            client.progress_at = now
+        if acked:
+            client.held |= acked        # an older ack may arrive late: take nothing back
+        else:                           # its copy was damaged and it threw everything away
+            client.held = 0
+            client.chunk_sent = {}
         if client.held == everything:
             client.loaded = True
             self.start_if_ready(now)
@@ -428,6 +523,12 @@ class Relay:
                      S_CHUNK.pack(self.save_crc, self.save_len, best, len(self.chunks),
                                   len(chunk)) + chunk)
 
+    def stalled(self, client, now):
+        """True if everyone is waiting for this client's part of the save transfer."""
+        waited_for = not client.loaded if self.save_ready else client is self.uploader
+        return (self.state == SENDING_SAVE and waited_for
+                and now - client.progress_at >= STALL)
+
     def back_to_lobby(self, now, why):
         self.say(now, "%s. Back to the lobby." % why)
         self.state = IN_LOBBY
@@ -448,11 +549,27 @@ class Relay:
         self.start_body = S_START.pack(self.game_id, self.random_u32(), mask, self.save_crc)
         self.state = IN_GAME
         self.clear_save()               # everyone has it; free the memory
-        self.log("Game started with %d players: %s"
-                 % (len(players), ", ".join(c.short_name for c in players)))
+        self.say_game(now, "Game started with %d players: %s"
+                      % (len(players), ", ".join(c.short_name for c in players)))
         for c in players:
+            c.progress_at = now
             c.next_start = now + RESEND_EVERY
             self.send_to(c, START, self.start_body)
+
+    def holding_up(self, now):
+        """The player everyone else waits for, once that has lasted too long, or None.
+
+        The others stop at the rollback limit, so they stand still too. The one to blame is
+        furthest behind.
+        """
+        players = self.clients
+        if self.state != IN_GAME or len(players) < 2:
+            return None
+        last = min(players, key=lambda c: (c.next_frame, c.progress_at))
+        if (now - last.progress_at < STALL
+                or max(c.next_frame for c in players) == last.next_frame):
+            return None
+        return last
 
     def on_start_ack(self, client, data, now):
         if self.state == IN_GAME and S_U32.unpack_from(data, HEAD)[0] == self.game_id:
@@ -483,6 +600,7 @@ class Relay:
         if end > client.next_frame:
             client.keys += keys[known:]
             client.next_frame = end
+            client.progress_at = now
             if len(client.keys) > 2 * 4 * KEEP_FRAMES:
                 del client.keys[:-2 * KEEP_FRAMES]
                 client.base = end - KEEP_FRAMES
@@ -515,7 +633,7 @@ class Relay:
         if len({hashes[c.slot] for c in players}) == 1:
             return
         self.desync_sent = True
-        self.log("DESYNC at frame %d: the games no longer match. %s" % (
+        self.say_game(now, "DESYNC at frame %d: the games no longer match. %s" % (
             frame, ", ".join("%s %016x" % (c.name, hashes[c.slot]) for c in players)))
         body = S_DESYNC.pack(self.game_id, frame, sum(1 << c.slot for c in players), *hashes)
         for c in players:
@@ -553,8 +671,8 @@ class Relay:
             self.drops[slot] = [body, {c.slot for c in players}, now + RESEND_EVERY]
             for c in players:
                 self.send_to(c, DROP, body)
-            self.log("%s is computer-controlled from frame %d"
-                     % (client.name, client.next_frame))
+            self.say_game(now, "%s is computer-controlled from frame %d"
+                          % (client.name, client.next_frame))
             for frame in sorted(players[0].checksums):
                 self.compare_checksums(frame, now)
         self.send_lobby(now)
@@ -602,6 +720,18 @@ class Relay:
             if now - c.last_rx >= TIMEOUT:
                 self.remove(c, "timed out (nothing heard for %d seconds)" % TIMEOUT, now)
                 self.say_goodbye(c, TIMED_OUT, now)
+            elif self.stalled(c, now):
+                self.remove(c, "was removed (no progress with the save for %d seconds)"
+                            % STALL, now)
+                self.say_goodbye(c, TIMED_OUT, now)
+        stuck = self.holding_up(now)
+        if stuck:
+            for c in self.clients:      # they could not go on, so they get a new chance
+                c.progress_at = now
+            self.remove(stuck, "was removed (no new inputs for %d seconds)" % STALL, now)
+            self.say_goodbye(stuck, TIMED_OUT, now)
+        if self.joining:
+            self.joining = [c for c in self.joining if now - c.joined_at < TIMEOUT]
         if self.goodbyes:
             self.repeat_goodbyes(now)
         if self.empty:
@@ -612,6 +742,8 @@ class Relay:
             if now >= c.next_ping:
                 c.next_ping = now + PING_EVERY
                 self.send_to(c, PING, S_U32.pack(int(now * 1000) & 0xFFFFFFFF))
+            if c.probes:
+                self.send_probes(c, now)
             if self.state == SENDING_SAVE and self.save_ready and not c.loaded:
                 self.send_chunk(c, now)
             elif self.state == IN_GAME and not c.started and now >= c.next_start:
@@ -639,22 +771,70 @@ class Relay:
 
 # ---- the real network -----------------------------------------------------
 
+PACKET_INFO = 8 if sys.platform.startswith("linux") else 26     # IP_PKTINFO on Linux, macOS
+S_PACKET_INFO = struct.Struct("@I4s4s")     # interface, our address, destination in the packet
+
+
+def ask_for_packet_info(sock):
+    """Have the socket report which of our addresses each packet was sent to.
+
+    A computer with several addresses must answer from that one: players ignore answers from
+    another address. Returns False if this system cannot do it.
+    """
+    try:
+        sock.setsockopt(socket.IPPROTO_IP, PACKET_INFO, 1)
+        return hasattr(sock, "recvmsg")
+    except OSError:
+        return False
+
+
+def make_receiver(sock, packet_info=False):
+    """A function that returns (data, address). With packet_info the address is
+    (IP, port, our own IP as 4 bytes)."""
+    if not packet_info:
+        return lambda: sock.recvfrom(2048)
+
+    def receive():
+        data, extra, _, addr = sock.recvmsg(2048, 64)
+        for level, kind, info in extra:
+            if level == socket.IPPROTO_IP and kind == PACKET_INFO and len(info) == 12:
+                _, ours, destination = S_PACKET_INFO.unpack(info)
+                if ours == bytes(4):    # macOS leaves this one empty
+                    ours = destination
+                if ours[0] < 224:       # not a broadcast or multicast address
+                    return data, addr + (ours,)
+        return data, addr
+    return receive
+
+
 def make_sender(sock):
     def send(data, addr):
         try:
+            if len(addr) == 3:
+                try:
+                    sock.sendmsg([data], [(socket.IPPROTO_IP, PACKET_INFO,
+                                           S_PACKET_INFO.pack(0, addr[2], bytes(4)))], 0,
+                                 addr[:2])
+                    return
+                except BlockingIOError:
+                    return
+                except OSError:
+                    addr = addr[:2]     # we no longer have that address
             sock.sendto(data, addr)
         except OSError:
             pass    # like a lost packet: whatever matters is sent again
     return send
 
 
-def serve(sock, relay, clock=time.monotonic, stopped=lambda: False, side=None):
+def serve(sock, relay, clock=time.monotonic, stopped=lambda: False, side=None,
+          packet_info=False):
     """Relay packets until stopped() is true. Packets always go before anything else.
 
     side is an optional (file number, function), called when there is something to read. The
     function returns False when it wants no more.
     """
     sock.setblocking(False)
+    receive = make_receiver(sock, packet_info)
     watched = [sock] + ([side[0]] if side else [])
     next_tick = 0.0
     while not stopped():
@@ -663,7 +843,7 @@ def serve(sock, relay, clock=time.monotonic, stopped=lambda: False, side=None):
         if sock in ready:
             for _ in range(64):         # a flood must not keep timers from running
                 try:
-                    data, addr = sock.recvfrom(2048)
+                    data, addr = receive()
                 except BlockingIOError:
                     break
                 except OSError:
@@ -701,7 +881,7 @@ def lan_addresses():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         try:
             # connect() on a UDP socket only picks a route; nothing is sent.
-            s.connect(("10.255.255.255", 9))
+            s.connect(("192.0.2.1", 9))
             found.append(s.getsockname()[0])
         except OSError:
             pass
@@ -723,6 +903,7 @@ def lan_addresses():
 # the server. It talks to the home router only, and checks everything the router says.
 
 LEASE = 3600                    # seconds; the router forgets the opening after that
+MAX_LEASE = 86400               # a router may choose a longer time, but not an endless one
 RETRY_AFTER = 60
 OUR_LABEL = "katam-3ds"
 MAX_REPLY = 100000              # bytes of one router reply over HTTP
@@ -733,10 +914,16 @@ UPNP_SERVICES = ("urn:schemas-upnp-org:service:WANIPConnection:2",
                  "urn:schemas-upnp-org:service:WANIPConnection:1",
                  "urn:schemas-upnp-org:service:WANPPPConnection:1")
 NO_SUCH_MAPPING = 714
+ONLY_PERMANENT = ("it only makes permanent openings, which would stay after the server has "
+                  "stopped")
 
 
 class NotSupported(Exception):
     """The router does not offer this way of opening a port."""
+
+
+class Stopped(Exception):
+    """The server is stopping."""
 
 
 class Refused(Exception):
@@ -749,8 +936,9 @@ class UpnpError(Exception):
         self.code = code
 
 
-def ask(sock, request, understand):
-    """Send a request a few times. understand(reply) returns None to ignore a reply."""
+def ask(sock, request, understand, strange=lambda: None):
+    """Send a request a few times. understand(reply) returns None to ignore a reply, and then
+    strange() is called."""
     for wait in ASK_WAITS:
         end = time.monotonic() + wait
         try:
@@ -763,6 +951,7 @@ def ask(sock, request, understand):
                 answer = understand(sock.recv(2048))
                 if answer is not None:
                     return answer
+                strange()
         except socket.timeout:
             pass
         except OSError:                 # nothing listens there
@@ -771,9 +960,26 @@ def ask(sock, request, understand):
 
 
 class PortMethod:
-    def __init__(self, gateway, local, port, pmp_port, ssdp):
+    """One way to open the port. open() returns (public address, seconds it lasts). If it raises
+    before anything was open, undo() makes sure that nothing is."""
+
+    def __init__(self, gateway, local, port, pmp_port, ssdp, ended=lambda seconds: False):
         self.gateway, self.local, self.port = gateway, local, port
-        self.pmp_port, self.ssdp = pmp_port, ssdp
+        self.pmp_port, self.ssdp, self.ended = pmp_port, ssdp, ended
+        self.added = False              # the router may have a rule that we asked for
+
+    def check_running(self):
+        if self.ended(0):
+            raise Stopped
+
+    def undo(self):
+        """False if the port may still be open."""
+        if not self.added:
+            return True
+        try:
+            return self.close()
+        except Exception:
+            return False
 
     def udp(self):
         """A socket that can only send to, and only hears from, the router."""
@@ -811,8 +1017,11 @@ class Pcp(PortMethod):
                     or reply[40:42] != packet[40:42]):
                 return None
             return reply
+
+        def strange():                  # it may have opened the port all the same
+            self.added = True
         with self.udp() as sock:
-            return ask(sock, packet, understand)
+            return ask(sock, packet, understand, strange)
 
     def open(self):
         reply = self.request(LEASE)
@@ -824,12 +1033,14 @@ class Pcp(PortMethod):
             raise Refused("the port is already used by something else")
         if not isinstance(reply, bytes):
             raise NotSupported
+        self.added = True
         lifetime, = struct.unpack("!I", reply[4:8])
         if struct.unpack("!H", reply[42:44])[0] != self.port:
-            self.close()
             raise Refused("the port is already used by something else")
         if not lifetime:
             raise NotSupported
+        if lifetime > MAX_LEASE:
+            raise Refused(ONLY_PERMANENT)
         ip = reply[44:60]
         return (socket.inet_ntoa(ip[12:]) if ip[:12] == bytes(10) + b"\xff\xff" else None,
                 lifetime)
@@ -855,8 +1066,11 @@ class NatPmp(PortMethod):
             if len(reply) != size or (opcode == 1 and reply[8:10] != body[2:4]):
                 return None
             return reply
+
+        def strange():                  # it may have opened the port all the same
+            self.added = self.added or opcode == 1
         with self.udp() as sock:
-            return ask(sock, bytes((0, opcode)) + body, understand)
+            return ask(sock, bytes((0, opcode)) + body, understand, strange)
 
     def change(self, outside, lifetime):
         reply = self.request(1, struct.pack("!HHHI", 0, self.port, outside, lifetime), 16)
@@ -864,12 +1078,15 @@ class NatPmp(PortMethod):
 
     def open(self):
         ip = socket.inet_ntoa(self.request(0, b"", 12)[8:12])
+        self.check_running()
         outside, lifetime = self.change(self.port, LEASE)
+        self.added = True
         if outside != self.port:        # the router gives another port if ours is taken
-            self.close()
             raise Refused("the port is already used by something else")
         if not lifetime:
             raise NotSupported
+        if lifetime > MAX_LEASE:
+            raise Refused(ONLY_PERMANENT)
         return ip, lifetime
 
     def close(self):
@@ -882,6 +1099,7 @@ class Upnp(PortMethod):
 
     service = None                      # (port, path, service type)
     keep = False                        # the rule was made by hand: leave it alone
+    lease = None                        # of the rule that current() saw; 0 is permanent
 
     def local_url(self, url):
         """(port, path) of a URL on the router, or an error. No other host is ever asked."""
@@ -1027,6 +1245,8 @@ class Upnp(PortMethod):
             raise
         if rule.get("NewInternalClient") != self.local:
             return "other"
+        lease = rule.get("NewLeaseDuration", "")
+        self.lease = int(lease) if re.match(r"[0-9]{1,10}\Z", lease) else None
         if rule.get("NewPortMappingDescription") == OUR_LABEL:
             return "ours"
         return "same" if rule.get("NewInternalPort") == str(self.port) else "other"
@@ -1034,25 +1254,24 @@ class Upnp(PortMethod):
     def open(self):
         if self.service is None:
             self.service = self.find_service()
+        self.check_running()
         try:
             rule = self.current()
             if rule == "other":
                 raise Refused("the port is already forwarded to another computer or program")
-            self.keep = rule == "same"
-            if not self.keep:
-                self.call("AddPortMapping", ("NewRemoteHost", ""),
-                          ("NewExternalPort", self.port), ("NewProtocol", "UDP"),
-                          ("NewInternalPort", self.port), ("NewInternalClient", self.local),
-                          ("NewEnabled", 1), ("NewPortMappingDescription", OUR_LABEL),
-                          ("NewLeaseDuration", LEASE))
-                if self.current() not in ("ours", "same"):
-                    raise NotSupported          # it said yes and did nothing
+            # Some routers forget the label, so remember which rule is ours.
+            self.keep = rule == "same" and not self.added
+            if self.keep:
+                lasts = min(self.lease or LEASE, LEASE)     # if it ends, ours replaces it
+            else:
+                self.check_running()
+                self.add()
+                lasts = LEASE
         except UpnpError as error:
             if error.code == 718:
                 raise Refused("the port is already forwarded to another computer or program")
             if error.code == 725:
-                raise Refused("it only makes permanent openings, which this program does not "
-                              "ask for")
+                raise Refused(ONLY_PERMANENT)
             raise Refused("it does not allow this computer to open ports (error %d)"
                           % error.code)
         try:
@@ -1060,13 +1279,46 @@ class Upnp(PortMethod):
             ip = ip if len(ip) <= 15 else None
         except Exception:               # the port is open; only the address is missing
             ip = None
-        return ip, LEASE
+        return ip, lasts
+
+    def add(self):
+        had = self.added
+        self.added = True               # even without an answer, the router may have done it
+        try:
+            self.call("AddPortMapping", ("NewRemoteHost", ""),
+                      ("NewExternalPort", self.port), ("NewProtocol", "UDP"),
+                      ("NewInternalPort", self.port), ("NewInternalClient", self.local),
+                      ("NewEnabled", 1), ("NewPortMappingDescription", OUR_LABEL),
+                      ("NewLeaseDuration", LEASE))
+        except UpnpError:
+            self.added = had            # a clear no
+            raise
+        if self.current() not in ("ours", "same"):
+            raise NotSupported          # it said yes and did nothing
+        if self.lease == 0:
+            raise Refused(ONLY_PERMANENT)
 
     def close(self):
-        if not self.keep and self.current() == "ours":
+        """Delete our rule. True if it is gone."""
+        if self.keep:
+            return True
+        if self.service is None:        # a restarted router may have moved it
+            self.service = self.find_service()
+        try:
+            rule = self.current()
+        except UpnpError:               # it cannot look rules up, but it may still delete ours
+            rule = "ours" if self.added else None
+        if rule is None or rule == "other" or (rule == "same" and not self.added):
+            return True
+        try:
             self.call("DeletePortMapping", ("NewRemoteHost", ""),
                       ("NewExternalPort", self.port), ("NewProtocol", "UDP"))
-        return True
+        except UpnpError as error:
+            return error.code == NO_SUCH_MAPPING
+        try:
+            return self.current() not in ("ours", "same")
+        except Exception:
+            return True                 # it did confirm the deletion
 
 
 def in_network(ip, *networks):
@@ -1099,46 +1351,89 @@ def describe_outside(ip):
 
 
 def default_gateway():
-    """The router's address from this machine's own tables. Sends nothing."""
+    """The router's address from this machine's own tables. Sends nothing.
+
+    None if there is none, or if a VPN takes over all traffic with two half-internet routes.
+    """
     try:
         if sys.platform.startswith("linux"):
             routes = []
             with open("/proc/net/route") as f:
                 for line in f.readlines()[1:]:
                     field = line.split()
-                    if field[1] == "00000000" and int(field[3], 16) & 2:
+                    target, flags, mask = field[1], int(field[3], 16), field[7]
+                    if target in ("00000000", "00000080") and mask == "00000080" and flags & 1:
+                        return None     # 0.0.0.0/1 or 128.0.0.0/1
+                    if target == mask == "00000000" and flags & 2:
                         routes.append((int(field[6]),
                                        socket.inet_ntoa(struct.pack("<I", int(field[2], 16)))))
             return min(routes)[1] if routes else None
-        text = subprocess.run(["/sbin/route", "-n", "get", "default"], timeout=3,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
-        found = re.search(rb"gateway: (\d+\.\d+\.\d+\.\d+)\s", text)
-        return found.group(1).decode("ascii") if found else None
+        # An address in each half of the internet must take the default route too.
+        ways = [mac_gateway(target) for target in ("default", "1.0.0.1", "129.0.0.1")]
+        return ways[0] if ways.count(ways[0]) == 3 else None
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
 
 
-class PortOpener:
-    """Opens the port, keeps it open and closes it. say(line) gets plain text."""
+def mac_gateway(target):
+    text = subprocess.run(["/sbin/route", "-n", "get", target], timeout=3,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    found = re.search(rb"gateway: (\d+\.\d+\.\d+\.\d+)\s", text)
+    return found.group(1).decode("ascii") if found else None
 
-    def __init__(self, gateway, local, port, say, pmp_port=5351,
-                 ssdp=(("239.255.255.250", 1900),)):
-        self.args = (gateway, local, port, pmp_port, tuple(ssdp))
+
+def way_out(bind):
+    """((router, this computer), None), or (None, why the port cannot be opened)."""
+    gateway = default_gateway()
+    if gateway is None or not is_home_address(gateway):
+        return None, ("this computer's way to the internet is not a home router (is a VPN on?)")
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((gateway, 9))  # picks our address; nothing is sent
+            local = sock.getsockname()[0]
+    except OSError:
+        return None, "the network is not connected"
+    if bind not in ("0.0.0.0", local):
+        return None, ("the server listens on %s only, and the router is reached from %s"
+                      % (private(bind, "one address"), private(local, "another")))
+    return (gateway, local), None
+
+
+MAY_STAY_OPEN = ("Could not confirm that the router closed the port. It may stay open for up to an "
+                 "hour. You can check on the router's settings page.")
+
+
+class PortOpener:
+    """Opens the port, keeps it open and closes it. say(line) gets plain text.
+
+    ended(seconds) waits up to that long and returns True when the server is stopping. locate(),
+    if given, returns the current (gateway, local) or None.
+    """
+
+    def __init__(self, gateway, local, port, say, pmp_port=5351, ssdp=None,
+                 ended=lambda seconds: False, locate=None):
+        self.place = (gateway, local)
         self.port, self.say = port, say
+        self.pmp_port, self.ssdp = pmp_port, ssdp
+        self.ended, self.locate = ended, locate
         self.method = None
         self.outside = None
 
     def open(self):
         """Try every way. Returns seconds until the next call, or None if there is no hope."""
-        refused = None
+        refused, clean = None, True
+        gateway, local = self.place
         for way in (Pcp, NatPmp, Upnp):
-            method = way(*self.args)
+            if self.ended(0):
+                break
+            method = way(gateway, local, self.port, self.pmp_port,
+                         self.ssdp or (("239.255.255.250", 1900), (gateway, 1900)), self.ended)
             try:
                 outside, lifetime = method.open()
-            except Refused as error:
-                refused = error
-            except Exception:           # not offered, or the reply made no sense
-                pass
+            except Exception as error:  # not offered, or the reply made no sense
+                clean = method.undo() and clean
+                if isinstance(error, Refused):
+                    refused = error
             else:
                 self.method, self.outside = method, outside
                 self.say("Your router has %s UDP port %d." % (
@@ -1146,6 +1441,10 @@ class PortOpener:
                 for line in describe_outside(outside):
                     self.say(line)
                 return self.pause(lifetime)
+        if not clean:
+            self.say(MAY_STAY_OPEN)
+        if self.ended(0):
+            return None
         if refused:
             self.say("Your router refused to open the port: %s." % refused)
         else:
@@ -1160,12 +1459,23 @@ class PortOpener:
         return max(30, min(lifetime, LEASE) / 2)
 
     def renew(self):
+        place = self.locate() if self.locate else self.place
+        if place is None:
+            self.say("The connection to the router is gone. Trying again in %d seconds."
+                     % RETRY_AFTER)
+            return RETRY_AFTER
+        if place != self.place:
+            return self.move(place)
         try:
             outside, lifetime = self.method.open()
-        except Exception:
-            self.method.service = None  # a restarted router may have moved its UPnP service
-            self.say("The router did not renew the open port. Trying again in %d seconds."
-                     % RETRY_AFTER)
+        except Stopped:
+            return RETRY_AFTER
+        except Exception as error:
+            if isinstance(self.method, Upnp):
+                self.method.service = None      # a restarted router may have moved it
+            why = " (%s)" % error if isinstance(error, Refused) else ""
+            self.say("The router did not renew the open port%s. Trying again in %d seconds."
+                     % (why, RETRY_AFTER))
             return RETRY_AFTER
         if outside != self.outside:
             self.outside = outside
@@ -1173,42 +1483,48 @@ class PortOpener:
                 self.say(line)
         return self.pause(lifetime)
 
+    def move(self, place):
+        """This computer has another address now, and the open port still leads to the old one."""
+        self.say("This computer's address in the home network is now %s. Players in your home "
+                 "need the new one." % private(place[1], "another one"))
+        self.close()
+        self.method = None
+        self.place = place
+        return self.open()
+
     def close(self):
         if self.method is None or getattr(self.method, "keep", False):
             return                      # nothing of ours to close
-        try:
-            closed = self.method.close()
-        except Exception:
-            closed = False
-        self.say("The router closed the port again." if closed else
-                 "The router did not confirm closing the port. It will close by itself within "
-                 "an hour.")
+        self.say("The router closed the port again." if self.method.undo() else MAY_STAY_OPEN)
 
 
 def port_helper(port, bind, test_router):
     """The second process. It ends, and closes the port, when its input is closed."""
+    # systemd signals every process of the service. The port must be closed first, though.
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+    write = Writer.to_descriptor(1)
+
+    def say(text):
+        try:
+            write(text)
+        except OSError:
+            pass                        # the server is gone; the port must still be closed
+
     def ended(seconds):
         return bool(select.select([sys.stdin], [], [], seconds)[0])
 
     if test_router:                     # simulated router; can only be this machine
         pmp_port, ssdp_port = map(int, test_router.split(":"))
-        opener = PortOpener("127.0.0.1", "127.0.0.1", port, show, pmp_port,
-                            [("127.0.0.1", ssdp_port)])
+        opener = PortOpener("127.0.0.1", "127.0.0.1", port, say, pmp_port,
+                            [("127.0.0.1", ssdp_port)], ended)
     else:
-        gateway = default_gateway()
-        if gateway is None or not is_home_address(gateway):
-            show("Cannot open the port: this computer's way to the internet is not a home router "
-                 "(is a VPN on?).")
+        place, problem = way_out(bind)
+        if problem:
+            say("Cannot open the port: %s." % problem)
             return 0
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect((gateway, 9))  # picks our address; nothing is sent
-            local = sock.getsockname()[0]
-        if bind not in ("0.0.0.0", local):
-            show("Cannot open the port: the server listens on %s only, and the router is reached "
-                 "from %s." % (private(bind, "one address"), private(local, "another")))
-            return 0
-        opener = PortOpener(gateway, local, port, show,
-                            ssdp=[("239.255.255.250", 1900), (gateway, 1900)])
+        opener = PortOpener(*place, port, say, ended=ended, locate=lambda: way_out(bind)[0])
     pause = opener.open()
     while pause is not None and not ended(pause):
         pause = opener.renew()
@@ -1239,16 +1555,69 @@ class HelperProcess:
         self.partial = self.partial[:4096]
         return [line.decode("utf-8", "replace") for line in lines]
 
-    def stop(self):
+    def stop(self, patience=12):
+        """End the helper and return its last lines. Closing takes a slow router a while."""
+        killed = False
         try:
-            rest, _ = self.process.communicate(timeout=6)
+            rest, _ = self.process.communicate(timeout=patience)
         except subprocess.TimeoutExpired:
             self.process.kill()
             rest, _ = self.process.communicate()
-        return (self.partial + rest).decode("utf-8", "replace").splitlines()
+            killed = True
+        lines = (self.partial + rest).decode("utf-8", "replace").splitlines()
+        # A negative code: something else killed it, so nothing was closed.
+        return lines + ([MAY_STAY_OPEN] if killed or self.process.returncode < 0 else [])
 
 
 # ---- the program ----------------------------------------------------------
+
+class Writer:
+    """Writes lines in a thread of its own, so that a paused terminal or a slow disk never delays
+    the game. When too much is waiting, new lines are dropped and counted."""
+
+    def __init__(self, write, limit=1000):
+        self.write = write
+        self.lost = 0
+        self.queue = queue.Queue(limit)
+        self.thread = threading.Thread(target=self.work, daemon=True)
+        self.thread.start()
+
+    def __call__(self, text=""):
+        try:
+            self.queue.put_nowait((text, time.time()))
+        except queue.Full:
+            self.lost += 1
+
+    def work(self):
+        while True:
+            item = self.queue.get()
+            if item is None:
+                return
+            try:
+                self.write(*item)
+                if self.lost:
+                    lost, self.lost = self.lost, 0
+                    self.write("(%d messages not shown)" % lost, time.time())
+            except Exception:
+                pass                    # the terminal is gone; the game goes on
+
+    def close(self, patience=2.0):
+        """Wait until everything is written, but not forever."""
+        try:
+            self.queue.put(None, timeout=patience)
+        except queue.Full:
+            return
+        self.thread.join(patience)
+
+    @staticmethod
+    def to_descriptor(number):
+        """Unlike print(), this leaves no lock behind if the program ends during a write."""
+        def write(text="", when=None):
+            data = (text + "\n").encode("utf-8", "replace")
+            while data:
+                data = data[os.write(number, data):]
+        return write
+
 
 class LogFile:
     """Appends lines with their time. At the size limit the older half is thrown away."""
@@ -1266,8 +1635,8 @@ class LogFile:
             self.file.close()
             raise OSError("it exists and is not a log of this server")
 
-    def write(self, text):
-        now = time.time()
+    def write(self, text, now=None):
+        now = time.time() if now is None else now
         stamp = "%s.%03d %s  " % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
                                   now % 1 * 1000, time.strftime("%z", time.localtime(now)))
         data = "".join(stamp + line[:1000] + "\n" for line in text.splitlines()[:50]).encode(
@@ -1342,14 +1711,7 @@ def open_socket(bind, port):
     return sock
 
 
-def show(text=""):
-    try:
-        print(text, flush=True)
-    except (OSError, ValueError):
-        pass    # the terminal is gone; the game should not stop for that
-
-
-def banner(bind, port, open_port=False):
+def banner(show, bind, port, open_port=False):
     show("Amazing Mirror co-op server")
     show("Listening on UDP port %d" % port)
     show()
@@ -1379,8 +1741,15 @@ def main(argv=None):
     def interrupt(signum, frame):
         raise KeyboardInterrupt
 
+    stop_signals = [signal.SIGINT, signal.SIGTERM]
+    # Sent when the terminal is closed. nohup sets it to be ignored, and then it stays so.
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        stop_signals.append(signal.SIGHUP)
+    show = Writer(Writer.to_descriptor(1))
+    note = None
     try:
-        signal.signal(signal.SIGTERM, interrupt)
+        for number in stop_signals:
+            signal.signal(number, interrupt)
         try:
             sock = open_socket(args.bind, args.port)
         except OSError as error:
@@ -1396,32 +1765,23 @@ def main(argv=None):
             print("Cannot start: " + reason, file=sys.stderr)
             return 1
         with sock:
-            log_file = None
             if args.log:
                 try:
-                    log_file = LogFile(args.log)
+                    note = Writer(file_writer(LogFile(args.log), show))
                 except OSError as error:
                     print("Cannot start: the log file %s cannot be used: %s"
                           % (args.log, error.strerror or error), file=sys.stderr)
                     return 1
 
-            def note(text):
-                nonlocal log_file
-                if log_file is None:
-                    return
-                try:
-                    log_file.write(for_file(text))
-                except OSError as error:
-                    log_file = None
-                    show("The log file stopped working: %s" % (error.strerror or error))
-
             def log(text):
                 show(time.strftime("%H:%M:%S  ") + for_console(text))
-                note(text)
+                if note:
+                    note(for_file(text))
 
             port = sock.getsockname()[1]
-            banner(args.bind, port, args.open_port)
-            note("Server started on UDP port %d" % port)
+            banner(show, args.bind, port, args.open_port)
+            if note:
+                note("Server started on UDP port %d" % port)
             relay = Relay(make_sender(sock), log=log)
             helper = side = None
             no_helper = "Could not ask the router to open the port. The server works without it."
@@ -1442,21 +1802,43 @@ def main(argv=None):
             if helper:
                 side = (helper.output, helper_spoke)
             try:
-                serve(sock, relay, side=side)
+                serve(sock, relay, side=side,
+                      packet_info=args.bind == "0.0.0.0" and ask_for_packet_info(sock))
             except KeyboardInterrupt:
                 # A second Ctrl-C must not cut the goodbye short.
-                signal.signal(signal.SIGINT, signal.SIG_IGN)
-                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                for number in stop_signals:
+                    signal.signal(number, signal.SIG_IGN)
                 close(relay)
                 show()
                 if helper:
                     for line in helper.stop():
                         log(line)
                 show("Server stopped.")
-                note("Server stopped")
+                if note:
+                    note("Server stopped")
     except KeyboardInterrupt:           # stopped before it was running
         show("\nServer stopped.")
+    finally:
+        if note:
+            note.close()
+        show.close()
     return 0
+
+
+def file_writer(log_file, show):
+    """Writes to the log file until that fails once."""
+    working = True
+
+    def write(text, when):
+        nonlocal working
+        if not working:
+            return
+        try:
+            log_file.write(text, when)
+        except OSError as error:
+            working = False
+            show("The log file stopped working: %s" % (error.strerror or error))
+    return write
 
 
 if __name__ == "__main__":

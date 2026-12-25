@@ -73,6 +73,9 @@ class Joining(Case):
         w = only(out, WELCOME)
         self.assertEqual((w.nonce, w.assigned, w.max_players), (0xDEADBEEF, 0, 4))
         self.assertNotEqual(w.token, 0)
+        self.assertEqual(len(out), 1)       # no more until the client has shown it got this
+        self.assertEqual(self.b.lines, [])
+        out = self.b.raw(pack(PING, 0, w.token, bytes(4)), ("1.2.3.4", 5))
         lobby = only(out, LOBBY)
         self.assertEqual((lobby.state, lobby.present, lobby.leader, lobby.loaded), (0, 1, 0, 0))
         self.assertEqual(lobby.tags, [b"Meta Knight", b"", b"", b""])
@@ -85,10 +88,11 @@ class Joining(Case):
             again = self.b.raw(hello(5), STRANGER)
             self.assertEqual([p.body for p, _ in again], [only(a, WELCOME).body])
             self.assertEqual(only(again, WELCOME).token, only(a, WELCOME).token)
-        self.assertEqual(len(self.b.relay.clients), 1)
+        self.assertEqual(len(self.b.relay.joining), 1)
 
     def test_same_nonce_elsewhere_or_new_nonce_is_a_new_player(self):
-        self.b.raw(hello(5), STRANGER)
+        w = only(self.b.raw(hello(5), STRANGER), WELCOME)
+        self.b.raw(pack(PING, 0, w.token, bytes(4)), STRANGER)
         self.assertEqual(only(self.b.raw(hello(5), ("9.9.9.9", 1)), WELCOME).assigned, 1)
         self.assertEqual(only(self.b.raw(hello(6), STRANGER), WELCOME).assigned, 2)
 
@@ -185,8 +189,8 @@ class Joining(Case):
             self.assertEqual(self.b.join(tag).slot, len(self.b.relay.clients) - 1)
 
     def test_junk_after_the_nametag_is_not_passed_on(self):
-        out = self.b.raw(hello(9, tag=b"ab\xffjunk", tag_len=2), STRANGER)
-        self.assertEqual(only(out, LOBBY).body[8:21], b"\2ab" + bytes(10))
+        p = self.b.join(b"ab\xffjunk", tag_len=2)
+        self.assertEqual(of_type(self.b.run(.3, [p]), LOBBY)[0].body[8:21], b"\2ab" + bytes(10))
 
     def test_refusals_are_logged_once(self):
         self.b.join()
@@ -218,8 +222,8 @@ class Joining(Case):
         p = self.b.join()
         last = of_type(self.b.run(1, [p]), LOBBY)[-1].seq
         self.b.send(p, BYE, b"\0")
-        out = self.b.raw(hello(99), STRANGER)
-        self.assertGreater(only(out, LOBBY).seq, last)
+        p = self.b.knock()
+        self.assertGreater(only(self.b.send(p, PING, bytes(4)), LOBBY).seq, last)
 
     def test_ping_both_ways(self):
         p = self.b.join()
@@ -255,7 +259,7 @@ class Joining(Case):
         relay = ks.Relay(lambda d, a: None, lambda n: values.pop(0))
         relay.handle(hello(1), ("1.1.1.1", 1), 0)
         relay.handle(hello(2), ("1.1.1.2", 1), 0)
-        self.assertEqual([c.token for c in relay.clients], [b"A" * 8, b"B" * 8])
+        self.assertEqual([c.token for c in relay.joining], [b"A" * 8, b"B" * 8])
 
     def test_default_randomness_is_the_secure_one(self):
         import secrets
@@ -263,13 +267,70 @@ class Joining(Case):
 
 
 class Rebinding(Case):
-    def test_valid_token_from_a_new_address_moves_the_player(self):
-        players, start = self.b.begin()
-        new = ("198.51.100.7", 4242)
-        out = self.b.raw(pack(PING, 1, players[1].token, bytes(4)), new)
-        self.assertEqual(out[0][1], new)
-        out = self.b.play(players[0], start.game_id, 0, [1])
-        self.assertEqual([a for _, a in out], [new])
+    NEW = ("198.51.100.7", 4242)
+
+    def answer(self, player, probe, addr=NEW):
+        return self.b.raw(pack(PONG, player.slot, player.token, probe.body), addr)
+
+    def test_player_moves_once_the_new_address_has_answered(self):
+        (a, b), start = self.b.begin()
+        body = input_body(start.game_id, 0, [1])
+        out = self.b.raw(pack(INPUT, 1, b.token, body), self.NEW)
+        self.assertEqual(only(out, INPUT, a.addr).keys, (1,))       # forwarded without delay
+        probe = only(out, PING, self.NEW)
+        self.assertEqual(probe.token, b.token)
+        out = self.b.play(a, start.game_id, 0, [1])
+        self.assertEqual([to for _, to in out], [b.addr])           # still the old one
+        self.answer(b, probe)
+        out = self.b.play(a, start.game_id, 1, [1])
+        self.assertEqual([to for _, to in out], [self.NEW])
+        self.assertEqual(self.b.relay.slots[1].probes, {})
+        self.assertEqual(of_type(self.b.run(1, [a]), PING, b.addr), [])
+
+    def test_only_the_right_stamp_from_the_right_place_counts(self):
+        (a, b), start = self.b.begin()
+        ping = pack(PING, 1, b.token, bytes(4))
+        probe = only(self.b.raw(ping, self.NEW), PING)
+        self.assertNotEqual(probe.body, only(self.b.raw(ping, STRANGER), PING).body)
+        wrong = bytes((probe.body[0] ^ 1,)) + probe.body[1:]
+        self.b.raw(pack(PONG, 1, b.token, wrong), self.NEW)
+        self.b.raw(pack(PING, 1, b.token, probe.body), self.NEW)
+        self.answer(b, probe, STRANGER)
+        self.answer(b, probe, b.addr)
+        self.answer(a, probe)                                       # another player's token
+        self.assertEqual(self.b.relay.slots[1].addr, b.addr)
+        self.answer(b, probe)                                       # late, but right
+        self.assertEqual(self.b.relay.slots[1].addr, self.NEW)
+
+    def test_probes_are_few_and_repeated(self):
+        a = self.b.join()
+        out = self.b.raw(pack(PING, 0, a.token, bytes(4)), self.NEW)
+        for i in range(400):
+            out += self.b.tick(0.01)
+        self.assertEqual(len({p.body for p in of_type(out, PING, self.NEW)}), 1)
+        self.assertEqual(len(of_type(out, PING, self.NEW)), 3)
+        self.assertEqual({p.type for p, to in out if to == self.NEW}, {PING})
+        for i in range(200):                                        # as fast as in a game
+            self.b.raw(pack(PING, 0, a.token, bytes(4)), self.NEW)
+            out += self.b.tick(0.01)
+        self.assertLess(len(of_type(out, PING, self.NEW)), 3 + 22)
+        for i in range(1000):                                       # many forged addresses
+            self.b.raw(pack(PING, 0, a.token, bytes(4)), ("198.51.100.7", i))
+        self.assertLessEqual(len(self.b.relay.slots[0].probes), 4)
+
+    def test_a_late_packet_from_the_old_address_changes_nothing(self):
+        a = self.b.join()
+        self.answer(a, only(self.b.raw(pack(PING, 0, a.token, bytes(4)), self.NEW), PING))
+        self.assertEqual(self.b.relay.slots[0].addr, self.NEW)
+        self.b.send(a, PING, bytes(4))
+        self.assertEqual(self.b.relay.slots[0].addr, self.NEW)
+
+    def test_packets_from_the_new_address_keep_the_player_alive(self):
+        (a, b), start = self.b.begin()
+        for _ in range(20):
+            self.b.raw(pack(PING, 1, b.token, bytes(4)), self.NEW)
+            self.b.run(0.5, [a])
+        self.assertEqual(len(self.b.relay.clients), 2)
 
     def test_spoofed_token_moves_nobody_and_drops_nobody(self):
         players, start = self.b.begin()
@@ -427,6 +488,80 @@ class SaveTransfer(Case):
         self.b.send(b, SAVE_ACK, save_ack_body(self.crc, 7))
         out = self.b.send(c, SAVE_ACK, save_ack_body(self.crc, 7))
         self.assertEqual(only(out, START, c.addr).mask, 0b110)
+
+    def test_receiver_without_progress_is_removed(self):
+        a, b, c = self.request(3)
+        self.upload(a)
+        self.b.send(c, SAVE_ACK, save_ack_body(self.crc, 7))
+        self.b.run(5, [a, b, c])
+        self.b.send(b, SAVE_ACK, save_ack_body(self.crc, 1))
+        for _ in range(29):                             # alive, but always the same ack
+            out = self.b.run(0.5, [a, b, c])
+            self.b.send(b, SAVE_ACK, save_ack_body(self.crc, 1))
+            self.assertEqual(of_type(out, BYE), [])
+        self.assertEqual(self.b.relay.state, 1)
+        out = self.b.run(0.6, [a, b, c])
+        self.assertEqual([p.reason for p in of_type(out, BYE, b.addr)], [1, 1, 1])
+        self.assertEqual(of_type(out, START, a.addr)[0].mask, 0b101)
+        self.assertEqual(self.logged("no progress with the save"), 1)
+
+    def test_slow_receiver_with_progress_is_kept(self):
+        a, b = self.request()
+        self.upload(a)
+        for held in (1, 3):
+            out = self.b.run(14.9, [a, b])
+            self.assertEqual(of_type(out, BYE), [])
+            self.b.send(b, SAVE_ACK, save_ack_body(self.crc, held))
+        self.b.run(14.9, [a, b])
+        out = self.b.send(b, SAVE_ACK, save_ack_body(self.crc, 7))
+        self.assertEqual(len(of_type(out, START)), 2)
+        self.assertEqual(of_type(self.b.run(20, [a, b]), BYE), [])      # not during the game
+
+    def test_receivers_are_not_blamed_for_a_slow_upload(self):
+        a, b = self.request()
+        for i in range(3):
+            self.assertEqual(of_type(self.b.run(14.9, [a, b]), BYE), [])
+            self.upload(a, [i])
+        self.assertEqual(of_type(self.b.run(14.9, [a, b]), BYE), [])
+        out = self.b.run(0.2, [a, b])                       # now they are
+        self.assertEqual((len(of_type(out, BYE, a.addr)), len(of_type(out, BYE, b.addr))), (0, 3))
+
+    def test_leader_that_uploads_nothing_new_is_removed(self):
+        a, b, c = self.request(3)
+        for _ in range(29):
+            self.upload(a, [0])                         # the same chunk over and over
+            self.assertEqual(of_type(self.b.run(0.5, [a, b, c]), BYE), [])
+        out = self.b.run(1, [a, b, c])
+        self.assertEqual([p.reason for p in of_type(out, BYE, a.addr)], [1, 1, 1])
+        self.assertEqual((self.b.relay.state, self.b.relay.leader().slot), (0, 1))
+        self.assertTrue(self.b.send(b, START_REQ, start_req_body(self.save)))
+
+    def test_everyone_stalled_empties_the_server(self):
+        a, b = self.request()
+        self.upload(a)
+        self.b.send(a, BYE, b"\0")                      # one left: back to the lobby
+        self.assertEqual(of_type(self.b.run(20, [b]), BYE), [])         # which has no limit
+        c = self.b.join()
+        self.b.send(c, START_REQ, start_req_body(self.save))
+        self.upload(c)
+        out = self.b.run(15.2, [b, c])
+        self.assertEqual(len(of_type(out, BYE, b.addr)), 3)
+        self.assertEqual((self.b.relay.state, len(self.b.relay.clients)), (0, 1))
+
+    def test_empty_ack_sends_everything_again(self):
+        a, b = self.request()
+        self.upload(a)
+        self.b.run(0.1, [a, b])
+        self.b.send(b, SAVE_ACK, save_ack_body(self.crc, 0b011))
+        self.b.send(b, SAVE_ACK, save_ack_body(self.crc, 0))
+        out = self.b.run(0.1, [a, b])
+        self.assertEqual([x.index for x in of_type(out, SAVE_CHUNK, b.addr)], [0, 1, 2])
+        # Starting over again and again is not progress.
+        for _ in range(29):
+            self.b.send(b, SAVE_ACK, save_ack_body(self.crc, 0b011))
+            self.b.send(b, SAVE_ACK, save_ack_body(self.crc, 0))
+            self.b.run(0.5, [a, b])
+        self.assertEqual(len(of_type(self.b.run(1, [a, b]), BYE, b.addr)), 3)
 
 
 class Starting(Case):

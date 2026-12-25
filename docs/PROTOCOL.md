@@ -17,9 +17,13 @@ change it first, then both sides.
 | 8 | u64 | token; 0 in HELLO and REFUSE, otherwise the random token from WELCOME |
 
 Drop silently: bad magic, bad length for the type, unknown type, or a token that does not match
-the slot. A HELLO with a wrong version gets REFUSE. If a valid token arrives from a new address,
-the server adopts that address (NAT rebinding).
+the slot. A HELLO with a wrong version gets REFUSE.
 A type's length must match exactly, except HELLO, which may be longer than its minimum.
+
+A valid token from a new address (NAT rebinding) is accepted and forwarded at once, but source
+addresses can be forged. So the server keeps sending to the old address and sends a PING with a
+random stamp to the new one. It adopts the new address when a PONG with that stamp arrives from
+there. Clients must therefore answer PING in every state after WELCOME.
 
 ## Messages (body follows the header)
 
@@ -50,7 +54,13 @@ REFUSE reasons: 1 protocol version, 2 wrong ROM, 3 wrong build, 4 session full,
 
 - Client repeats HELLO every 250 ms. A repeat of the same nonce from the same address gets the same
   WELCOME, not a second slot. The server never replies to a HELLO shorter than 128 bytes.
-- The first client fixes the ROM and build hashes; the server resets them when it becomes empty.
+- A client is **unconfirmed** until its first valid packet with the token, so it should PING as soon
+  as it has the WELCOME. Until then it gets only WELCOME, is not in LOBBY, does not fix the hashes,
+  and repeated HELLOs do not extend its time. Its slot is held for 2 s. After that, or when no other
+  slot is free, the slot may go to someone else. If its slot is taken, the game has started or the
+  hashes no longer match when its first packet arrives, it gets BYE reason 1.
+- The first confirmed client fixes the ROM and build hashes; the server resets them when it becomes
+  empty.
 - Nametag: 1..12 bytes from `A-Z a-z 0-9 space - _ .`, no leading or trailing space.
 - Lowest free slot is assigned. The leader is the lowest occupied slot; only it may START_REQ, and
   only with 2 or more players present.
@@ -62,6 +72,7 @@ REFUSE reasons: 1 protocol version, 2 wrong ROM, 3 wrong build, 4 session full,
 1. Leader repeats START_REQ until state is 1, then uploads SAVE_CHUNKs. The server answers with
    SAVE_ACK. save_len is 1..131072.
 2. Server checks the CRC, then sends the chunks to every other client, resending what is not acked.
+   A SAVE_ACK with an empty bitmap asks for every chunk again, for example after a wrong CRC.
 3. Once every client holds the save, the server picks game_id and seed and repeats START every
    100 ms to each client until its START_ACK or first INPUT.
 4. New HELLOs are refused with reason 5 from state 1 on. A client lost in state 1 is removed; the
@@ -101,6 +112,10 @@ slots have reported a frame; on a mismatch it prints and sends DESYNC once per g
 - **State 1 back to 0:** happens when the leader is lost before its upload finishes, the CRC is wrong,
   or fewer than 2 players remain. Clients discard partial saves and upload progress; the leader may
   press Start again.
+- **Stalled in state 1:** the server removes a client that acks no new chunk for 15 s, or a leader that
+  delivers none, with BYE reason 1. The clock starts when the server can expect chunks from that client.
+- **Stuck in state 2:** the server removes the player furthest behind, with BYE reason 1 and the usual
+  DROP, when its inputs have not advanced for 15 s and another player is ahead of it.
 - **DROP before START:** ignored without an ack when game_id is unknown; the server repeats it.
   START keeps the original player_mask.
 - **CHECKSUM frame N:** hash of the state after frame N has been simulated with confirmed inputs.
