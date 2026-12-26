@@ -1,6 +1,7 @@
 # make -C net test          build with sanitizers and run every test
 # make -C net mutants       prove the tests catch injected bugs
 # make -C net test-server   sanitized bots against server/katam_server.py on loopback
+# make -C net test-core     2-4 real game cores (build/core) online over bad links, in node: tests/core_net.js
 # make -C net bot           optimised headless client: build/net/bot
 # make -C net arm           compile everything for the New 3DS (objects only)
 # FRAMES=3000 makes the simulation short; GAME sets the frames per bot game. Nothing is written outside the project.
@@ -26,7 +27,7 @@ FRAMES ?= 36000
 PORT   ?= 27985
 GAME   ?= 1200
 
-.PHONY: all test mutants test-server bot arm dirs
+.PHONY: all test mutants test-server test-core bot arm dirs
 all: bot arm
 dirs:
 	@mkdir -p $(B)/arm $(B)/san $(TMPDIR)
@@ -59,3 +60,15 @@ mutants: | dirs
 
 test-server: $(B)/san/bot
 	$(NET)/tests/server_test.sh $(ROOT) $(B)/san/bot $(PORT) $(GAME)
+
+# Needs build/core (port/core) and the same emcc; the compiler's libraries are taken from build/emcache.
+CORE_NET := net_io net_slots net_join net_recv net_update net_frame net_begin net_leave net_get relay_begin relay_in relay_tick relay_get
+comma := ,
+empty :=
+space := $(empty) $(empty)
+$(B)/core_net.js: $(NET)/tests/core_net.c $(NET)/tests/relay.c $(SRC) $(HDR) | dirs
+	EM_CACHE=$(ROOT)/build/emcache emcc -O2 -std=gnu11 -Wall -Wextra -Werror -sENVIRONMENT=node -sMODULARIZE=1 --no-entry \
+	    -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32 -sEXPORTED_FUNCTIONS=$(subst $(space),$(comma),$(addprefix _,$(CORE_NET))) \
+	    $(NET)/tests/core_net.c $(NET)/tests/relay.c $(SRC) -o $@
+test-core: $(B)/core_net.js
+	NODE_DISABLE_COMPILE_CACHE=1 node $(NET)/tests/core_net.js
