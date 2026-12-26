@@ -1,0 +1,17 @@
+20 DOWN
+30 A
+40 A
+41 wait lobby
+42 wait players 2
+50 route online_b.txt
+60 wait game
+1200 shot game 38_other_console
+3300 stats
+3310 hold ZL+ZR+START+SELECT
+3314 hold -
+3340 touch 140 225
+3380 touch 82 210
+3390 wait online
+3470 B
+3480 wait main
+3490 START

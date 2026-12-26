@@ -142,8 +142,7 @@ static void on_apt(APT_HookType t, void *arg)
     (void)arg;
     int on = t == APTHOOK_ONSUSPEND || t == APTHOOK_ONSLEEP;
     if (t == APTHOOK_ONEXIT) return;
-    if (on) __atomic_fetch_or(&G.paused, 2u, __ATOMIC_RELAXED);
-    else __atomic_fetch_and(&G.paused, ~2u, __ATOMIC_RELAXED);
+    set_paused(2, on);
 }
 
 static int have_battery;           /* 0 not tried, 1 yes, -1 no; writer thread */

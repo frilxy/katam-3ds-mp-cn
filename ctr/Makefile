@@ -81,10 +81,10 @@ NETLIB  := $(addprefix $(NETDIR)/,proto.c rollback.c client.c session.c udp.c)
 NETUSED := $(if $(filter source/net_real.c,$(NET_SRC)),$(NETLIB))
 
 STANDINS := source/app_stub.c source/stub/app_wide_stub.c source/net_fake.c source/diag_none.c source/link_none.c
-SHARED  := $(filter-out $(STANDINS) source/net_real.c source/net_none.c,$(wildcard source/*.c)) $(wildcard source/map/*.c)
+SHARED  := $(filter-out $(STANDINS) source/net_real.c source/net_none.c,$(wildcard source/*.c)) $(wildcard source/map/*.c source/ui/*.c)
 PURE    := $(SHARED) $(GAME_SRC) $(NET_SRC) $(DIAG_SRC) $(LINK_SRC)
 CONSOLE := $(filter-out source/console/gamemem$(if $(GAME),_none).c,$(wildcard source/console/*.c))
-HEADERS := $(wildcard source/*.h source/map/*.h source/console/*.h $(NETDIR)/*.h ../port/diag/*.h)
+HEADERS := $(wildcard source/*.h source/map/*.h source/ui/*.h source/console/*.h $(NETDIR)/*.h ../port/diag/*.h)
 OBJ     := $(patsubst $(NETDIR)/%.c,$(OUT)/obj/net/%.o,$(NETUSED)) \
            $(patsubst source/%.c,$(OUT)/obj/%.o,$(patsubst $(DIAGDIR)/%.c,$(OUT)/obj/diag/%.o,$(PURE) $(CONSOLE)))
 
@@ -94,6 +94,7 @@ CFLAGS  := -std=gnu11 -g -O2 $(WARN) $(ARCH) -mword-relocations -ffunction-secti
            -isystem $(CTRULIB)/include -I$(OUT) -I../port/diag
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning -Wl,-Map,$(OUT)/$(NAME).map
 ifneq ($(GAME),)
+CFLAGS  += -DREAL_GAME
 LDFLAGS += -Wl,-u,ppu_bench # used through a weak reference
 endif
 LIBS    := -L$(CTRULIB)/lib -lcitro2d -lcitro3d -lctru -lm
@@ -117,7 +118,7 @@ autotest:
 # A release takes the library as it is, and only the one that passed its own checks:
 #   make game LIB_SHA1=...
 game:
-	@$(MAKE) --no-print-directory GAME=1 all cia
+	@$(MAKE) --no-print-directory GAME=1 NET=1 all cia
 .PHONY: lib-check
 lib-check:
 	@$(PYTHON) tools/release.py check
@@ -194,6 +195,7 @@ $(OUT)/$(NAME).cia: $(OUT)/$(NAME).elf $(OUT)/$(NAME).smdh $(ART)/banner.bnr met
 	$(MAKEROM) -f cia -o $@ -ver $(VERSION) -target t -exefslogo -elf $< -rsf meta/app.rsf \
 		-icon $(OUT)/$(NAME).smdh -banner $(ART)/banner.bnr -DAPP_ROMFS=romfs -DAPP_UNIQUE_ID=$(UNIQUE_ID) -DAPP_CODE=$(CODE)
 	@$(PYTHON) tools/check_cia.py ../tools/ciainfo.py $@ $(ART)/banner.bnr $(KIND) "$(TITLE)" "$$(printf '%b' '$(ABOUT)')" "$(AUTHOR)" $(VERSION)
+	$(if $(filter release,$(KIND)),@$(PYTHON) tools/check_program.py $@ $(OUT)/$(NAME).elf)
 
 HOSTFLAGS := -std=gnu11 -g -O1 $(WARN) -DFILES_FAULT -I../port/diag
 hosttest:
@@ -201,7 +203,10 @@ hosttest:
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all $(SHARED) $(STANDINS) test/test_main.c -o $(OUT)/host/test_main
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=thread source/audio_ring.c test/ring_threads.c -o $(OUT)/host/ring_threads
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all source/speedtest.c test/speedtest_test.c -o $(OUT)/host/speedtest_test
+	$(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all $(SHARED) $(STANDINS) test/ui_test.c -o $(OUT)/host/ui_test
 	$(OUT)/host/test_main $(TMP)
+	@mkdir -p $(TMP)/ui
+	$(OUT)/host/ui_test - $(TMP)/ui
 	$(OUT)/host/speedtest_test
 	$(OUT)/host/ring_threads
 	@$(MAKE) --no-print-directory -f test/picture.mk test

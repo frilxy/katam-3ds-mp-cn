@@ -14,8 +14,8 @@
 3000 stats
 3700 hold -
 3710 stats
-3720 touch 250 205
-3760 touch 80 140
+3720 touch 238 210
+3760 touch 82 210
 3830 shot online b_left
 3840 B
 3860 START

@@ -5,6 +5,6 @@
 3990 hold ZL+ZR+START+SELECT
 3994 hold -
 4010 touch 175 225
-4060 touch 80 140
+4060 touch 82 210
 4120 shot main menu2
 4130 START

@@ -1,24 +1,27 @@
-// The seam between the Settings screen and the wireless link to a Mac
-// (docs/DIAGNOSTICS.md, "Wireless link"). link_none.c stands in until port/diag
-// provides it. Called from the main thread; nothing here may block.
+// The seam between the menus and the wireless link to a computer in the same
+// network (docs/DIAGNOSTICS.md, "Wireless link"). link_none.c stands in for
+// port/diag/link_app.c. Called from the main thread; only link_stop() may wait.
 #pragma once
 #include <stdbool.h>
 
-#define LINK_CODE_MIN 4
-#define LINK_CODE_MAX 16
-
 typedef enum {
     LINK_OFF,       // not started
-    LINK_UNPAIRED,  // started, but no Mac has been paired
-    LINK_PAIRING,   // looking for the Mac that shows the code
-    LINK_SEARCHING, // paired; that Mac is not answering
+    LINK_UNPAIRED,  // started, but no computer has been paired
+    LINK_PAIRING,   // agreeing on a key
+    LINK_SEARCHING, // paired; that computer is not answering
     LINK_CONNECTED,
-    LINK_REFUSED, // the code was wrong or too old
+    LINK_REFUSED,
+    LINK_CONFIRM, // link_number() waits for an answer
+    LINK_PAUSED,  // an online game is running
 } LinkState;
 
 // The shell brings the network up before link_start() and calls link_stop()
 // before taking it down, and also before sleep, HOME and exit.
 void link_start(void);
-void link_stop(void);
-void link_pair(const char *code); // 4..16 of A-Z a-z 0-9 -, as shown on the Mac; the result shows in link_state()
+void link_stop(void); // waits for the thread, normally below 0.1 s
 LinkState link_state(void);
+const char *link_status_text(void);      // one short sentence, never NULL
+int link_number(void);                   // 0..999999 while a number waits for an answer, otherwise -1
+void link_answer(int number, bool same); // the number that was on the screen; an old one is ignored
+void link_forget(void);                  // deletes the key and searches again. Only while the link is on
+void link_online(bool allowed);          // default false: no traffic at all during an online game

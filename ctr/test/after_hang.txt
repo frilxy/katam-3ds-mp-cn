@@ -6,6 +6,6 @@
 210 shot game report1
 300 shot game report2
 310 touch 175 225
-360 touch 80 140
+360 touch 82 210
 420 shot main menu2
 430 START

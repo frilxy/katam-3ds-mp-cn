@@ -11,7 +11,7 @@
 718 hold -
 720 START
 725 touch 175 225
-760 touch 80 140
+760 touch 82 210
 840 shot page not_saved
 850 A
 900 shot page not_saved_again

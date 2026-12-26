@@ -41,6 +41,6 @@
 2544 hold -
 2550 touch 175 225
 2590 shot paused leave
-2600 touch 80 140
+2600 touch 82 210
 2650 shot main menu2
 2660 START

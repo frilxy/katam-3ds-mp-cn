@@ -12,6 +12,7 @@
 #include "../source/menu.h"
 #include "../source/pacing.h"
 #include "../source/romread.h"
+#include "../source/saveinfo.h"
 #include "../source/savetrack.h"
 #include "../source/sha1.h"
 #include "../source/video_conv.h"
@@ -296,7 +297,7 @@ static void test_savetrack_rollback(void) {
             frame++;
             if (!wrong) {
                 memcpy(now, real[frame], BYTES);
-                if (rnd(6) == 0) now[rnd(BYTES)] = (uint8_t)(100 + rnd(100)), wrong = true; // a guess
+                if (rnd(game % 2 ? 6 : 200) == 0) now[rnd(BYTES)] = (uint8_t)(100 + rnd(100)), wrong = true; // a guess
             }
             if (frame - sure >= 16 || rnd(5) == 0) { // the truth arrives
                 if (wrong) {
@@ -306,7 +307,7 @@ static void test_savetrack_rollback(void) {
                 }
                 sure = frame;
             }
-            bool write = frame == FRAMES ? savetrack_finish(&t, frame, sure, now) : savetrack_poll(&t, frame, sure, now);
+            bool write = frame == FRAMES ? savetrack_finish(&t, frame, sure, now) : savetrack_poll(&t, frame, sure, frame, now);
             if (!write) continue;
             bool found = false;
             for (uint32_t i = 0; i <= sure && !found; i++) found = !memcmp(real[i], copy, BYTES);
@@ -607,14 +608,14 @@ static void test_savetrack(void) {
     uint32_t wrote_at = 0;
     for (uint32_t f = 1; f < 400; f++) { // offline: written once, after the burst has settled
         if (f >= 100 && f < 120) mem[f % N] ^= 0x5A;
-        if (savetrack_poll(&t, f, f, mem)) {
+        if (savetrack_poll(&t, f, f, f, mem)) {
             CHECK(wrote_at == 0 && !memcmp(copy, mem, N));
             memcpy(disk, copy, N);
             savetrack_written(&t);
             wrote_at = f;
         }
     }
-    CHECK(wrote_at >= 120 + SAVETRACK_SETTLE && wrote_at < 200 && !memcmp(disk, mem, N));
+    CHECK(wrote_at == 119 + SAVETRACK_SETTLE && !memcmp(disk, mem, N));
 
     // Online: a true history of save memory, and a view whose last few frames
     // may be mispredicted. Whatever is written must have existed in the truth.
@@ -630,7 +631,7 @@ static void test_savetrack(void) {
             if (f > wrong_until && rnd(60) == 0) wrong_until = f + 1 + rnd(10), wrong = 1000 + rnd(1000);
             uint32_t v = f <= wrong_until ? wrong : truth[f], got;
             memcpy(mem, &v, 4);
-            bool w = savetrack_poll(&t, f, confirmed, mem);
+            bool w = savetrack_poll(&t, f, confirmed, f, mem);
             if (f == 2000 && !w) w = savetrack_finish(&t, f, confirmed, mem);
             if (w) {
                 memcpy(&got, copy, 4);
@@ -649,7 +650,7 @@ static void test_savetrack(void) {
     CHECK(!savetrack_finish(&t, 7, 6, mem)); // online, unconfirmed: not written
     savetrack_init(&t, saved, copy, N, mem);
     mem[5] ^= 1;
-    savetrack_poll(&t, 16, 10, mem); // copied while still a guess
+    savetrack_poll(&t, 16, 10, 16, mem); // copied while still a guess
     mem[5] ^= 3;                     // which was wrong
     CHECK(!savetrack_finish(&t, 25, 20, mem));
     mem[5] ^= 3;
@@ -660,7 +661,7 @@ static void test_savetrack(void) {
     mem[9] ^= 1;
     int offers = 0, last_offer = 0;
     for (int f = 1; f < 5000; f++) {
-        if (!savetrack_poll(&t, (uint32_t)f, (uint32_t)f, mem)) continue;
+        if (!savetrack_poll(&t, (uint32_t)f, (uint32_t)f, (uint32_t)f, mem)) continue;
         CHECK(!offers || f - last_offer >= SAVETRACK_RETRY);
         last_offer = f, offers++;
         CHECK(!memcmp(copy, mem, N));
@@ -671,6 +672,94 @@ static void test_savetrack(void) {
     CHECK(offers == 5 && !savetrack_finish(&t, 5000, 5000, mem));
     savetrack_failed(&t, 5000);
     CHECK(savetrack_finish(&t, 5001, 5001, mem)); // leaving does not wait
+}
+
+// Online, the last frames before leaving are guesses. What was confirmed and is not on the card
+// must be offered in the end, and nothing else.
+static void test_savetrack_online_end(void) {
+    enum { N = 64 };
+    uint8_t mem[N], saved[N], copy[N];
+    SaveTrack t;
+    // The card is full since before the game saved.
+    for (uint32_t lag = 0; lag <= 12; lag += 3)
+        for (uint32_t leave = 700; leave < 1900; leave++) {
+            memset(mem, 0, N);
+            savetrack_init(&t, saved, copy, N, mem);
+            for (uint32_t f = 1; f <= leave; f++) {
+                if (f == 300) mem[7] = 1;
+                if (savetrack_poll(&t, f, f > lag ? f - lag : 0, mem[7], mem)) savetrack_written(&t), savetrack_failed(&t, f + 1);
+            }
+            CHECK(savetrack_finish(&t, leave, leave - lag, mem) && copy[7] == 1);
+        }
+    // The connection is lost some confirmed frames after a save; 12 more were guessed.
+    for (uint32_t save = 1000; save < 1016; save++)
+        for (int after = -12; after < 60; after++) {
+            uint32_t sure = save + (uint32_t)after, last = sure + 12;
+            bool written = false;
+            memset(mem, 0, N);
+            savetrack_init(&t, saved, copy, N, mem);
+            for (uint32_t f = 1; f <= last; f++) {
+                if (f == save) mem[7] = 1;
+                if (savetrack_poll(&t, f, f > 12 ? f - 12 : 0, mem[7], mem)) savetrack_written(&t), written = true;
+            }
+            written |= savetrack_finish(&t, last, sure, mem);
+            CHECK(written == (after >= 0) && (!written || copy[7] == 1));
+        }
+    // One save is confirmed but not on the card, the next one only a guess: the first is offered.
+    for (int busy = 0; busy < 2; busy++) { // 0: every write fails, 1: the writer never accepts one
+        memset(mem, 0, N);
+        savetrack_init(&t, saved, copy, N, mem);
+        for (uint32_t f = 1; f <= 1000; f++) {
+            if (f == 300) mem[7] = 1;
+            if (f == 995) mem[7] = 2;
+            if (savetrack_poll(&t, f, f > 12 ? f - 12 : 0, mem[7], mem) && !busy) savetrack_written(&t), savetrack_failed(&t, f + 1);
+        }
+        CHECK(savetrack_finish(&t, 1000, 988, mem) && copy[7] == 1);
+        savetrack_written(&t);
+        CHECK(!savetrack_finish(&t, 1000, 988, mem));
+        CHECK(savetrack_finish(&t, 1000, 1000, mem) && copy[7] == 2); // had it been real
+    }
+    // Many histories: saves over several frames, guesses that were wrong, a card that fails for a while.
+    int offered = 0;
+    for (int game = 0; game < 4000; game++) {
+        enum { END = 900, LAG = 12 };
+        uint8_t real[END + 1] = {0};
+        for (int f = 1, burst = 0; f <= END; f++) {
+            if (!burst && rnd(120) == 0) burst = 1 + (int)rnd(6);
+            real[f] = (uint8_t)(real[f - 1] + (burst > 0));
+            burst -= burst > 0;
+        }
+        memset(mem, 0, N);
+        savetrack_init(&t, saved, copy, N, mem);
+        uint32_t full_from = rnd(END), full_to = full_from + rnd(END), sure = 0, version = 0, end = 200 + rnd(END - 200), guessed = 0;
+        bool wrong = false, failing = false;
+        int card = 0;
+        for (uint32_t f = 1; f <= end; f++) {
+            uint8_t v = wrong ? mem[0] : real[f];
+            if (!wrong && f % LAG > 2 && rnd(400) == 0) v = (uint8_t)(200 + rnd(50)), wrong = true, guessed = f;
+            if (f % LAG == 0) { // the truth arrives
+                if (wrong) savetrack_rolled_back(&t, sure), version++;
+                wrong = false, v = real[f], sure = f;
+            }
+            if (failing) savetrack_failed(&t, f), failing = false;
+            version += v != mem[0];
+            mem[0] = v;
+            if (!savetrack_poll(&t, f, sure, version, mem)) continue;
+            CHECK(copy[0] <= real[sure]);
+            savetrack_written(&t);
+            if (f >= full_from && f < full_to) failing = true;
+            else card = copy[0];
+        }
+        if (failing) savetrack_failed(&t, end);
+        bool rest = sure > 80 && (!guessed || guessed + 80 < sure || guessed > sure); // nothing new for a while
+        for (uint32_t i = 0; rest && i < 60; i++) rest = real[sure - i] == real[sure];
+        if (savetrack_finish(&t, end, sure, mem)) {
+            CHECK(copy[0] <= real[sure] && copy[0] >= card);
+            card = copy[0], offered++;
+        }
+        CHECK(!rest || card == real[sure]);
+    }
+    CHECK(offered > 400);
 }
 
 static void test_files(const char *dir) {
@@ -687,6 +776,12 @@ static void test_files(const char *dir) {
     CHECK(file_load(path, buf, 4, &n) == FILE_BAD_SIZE);
     CHECK(file_set_aside(path) && file_load(path, buf, sizeof buf, &n) == FILE_MISSING);
     CHECK(!file_save("/nonexistent-dir/x", "a", 1));
+    // "No such file" is no proof when the card is gone: that must never look like a first start.
+    CHECK(file_load("/nonexistent-dir/x", buf, sizeof buf, &n) == FILE_IO_ERROR);
+    char inside[240];
+    snprintf(other, sizeof other, "%s/locked", dir);
+    snprintf(inside, sizeof inside, "%s/x", other);
+    CHECK(mkdir(other, 0) == 0 && file_load(inside, buf, sizeof buf, &n) == FILE_IO_ERROR && rmdir(other) == 0);
     // Cut the power at every step, twice in a row, for all combinations.
     int seen_old = 0, seen_new = 0;
     for (int first = 0; first <= 6; first++)
@@ -726,6 +821,141 @@ static void test_files(const char *dir) {
     CHECK(access(other, F_OK) != 0); // the half-written one is gone
     CHECK(file_save(path, new, sizeof new) && file_load(path, back, sizeof back, &n) == FILE_OK && !memcmp(back, new, sizeof new));
     WIPE();
+}
+
+// Guesses about the others move the end about until it is confirmed. It must always be the one of the frames as they are now.
+static void test_over(void) {
+    for (unsigned n = 1; n <= 4000; n++) {
+        OverTrack t = {0};
+        unsigned x = n * 2654435761u;
+        uint32_t end = 40 + n % 60, guess = end;
+        for (uint32_t frame = 0; frame < 130; frame++) {
+            uint32_t from = frame, first = guess < end ? guess : end;
+            x = x * 1103515245u + 12345;
+            if (x >> 16 & 1 || frame == 129) {
+                if (guess != end && first <= frame) from = first - 1; // the first wrong frame runs again, or an earlier one
+                from -= (x >> 17) % 13 < from ? (x >> 17) % 13 : from;
+                if (end > from) guess = x >> 21 & 1 && frame < 129 ? from + 1 + (x >> 22) % 20 : end;
+                over_rolled_back(&t);
+            }
+            for (uint32_t f = from; f <= frame; f++) over_ran(&t, f + 1 >= guess);
+            over_look(&t, frame + 1);
+            CHECK(t.from == (guess <= frame + 1 ? guess : 0));
+        }
+        CHECK(t.from == end);
+    }
+}
+
+static void test_saveinfo(const char *dir) {
+    char text[SAVEINFO_TEXT];
+    SaveInfo a, b, c, none = {0};
+    int min;
+    CHECK(saveinfo_crc("123456789", 9) == 0xCBF43926 && saveinfo_crc("", 0) == 0);
+    const char *const tags[4] = {"Ann", NULL, "Ben", "Cleo"}, *const long_tags[4] = {"WWWWWWWWWWWW", "WWWWWWWWWWWW", "WWWWWWWWWWWW", "WWWWWWWWWWWW"};
+    char names[64];
+    saveinfo_names(names, sizeof names, tags, 4);
+    CHECK(!strcmp(names, "Ann, Ben and Cleo"));
+    saveinfo_names(names, sizeof names, tags, 1);
+    CHECK(!strcmp(names, "Ann"));
+    saveinfo_names(names, sizeof names, long_tags, 4);
+    CHECK(strlen(names) == 4 * 12 + 2 + 2 + 5);
+
+    // Text and back, with the longest history. Damage at any place is noticed or changes nothing else.
+    saveinfo_begin(&a, NULL, 0xFFFFFFFF, 1, names);
+    a.crc = 1, a.frame = UINT32_MAX, a.refused = 0xDEADBEEF;
+    for (uint32_t s = 2; s < 40; s++) {
+        saveinfo_begin(&b, &a, a.crc, s, names);
+        CHECK(b.befores == (s < 33 ? (int)s : 32) && b.before[0] == s - 1 && b.refused == 0xDEADBEEF);
+        b.crc = s, b.frame = UINT32_MAX, a = b;
+    }
+    size_t n = saveinfo_format(&a, text);
+    CHECK(n < SAVEINFO_TEXT);
+    saveinfo_parse(&b, text, n);
+    CHECK(b.ok && b.crc == a.crc && b.game == a.game && b.frame == a.frame && b.befores == 32 && !memcmp(b.before, a.before, sizeof a.before) && !strcmp(b.names, a.names));
+    for (size_t cut = 0; cut < n; cut++) {
+        saveinfo_parse(&b, text, cut);
+        CHECK(!b.ok && !b.befores);
+    }
+    for (int i = 0; i < 200000; i++) {
+        char bad[SAVEINFO_TEXT];
+        memcpy(bad, text, n);
+        for (uint32_t k = 1 + rnd(3); k--;) bad[rnd((uint32_t)n)] = (char)rnd(256);
+        saveinfo_parse(&b, bad, n);
+        CHECK(b.befores >= 0 && b.befores <= SAVEINFO_BEFORE && strlen(b.names) < sizeof b.names);
+    }
+
+    // The rules, in both directions.
+    saveinfo_begin(&a, NULL, 10, 100, "Ann and Ben"), a.crc = 11, a.frame = 5000;
+    b = a, b.crc = 12, b.frame = 5000 + 12 * 3600 + 5;
+    CHECK(saveinfo_compare(11, &a, 11, &none, &min) == SAVE_SAME);
+    CHECK(saveinfo_compare(11, &a, 12, &b, &min) == SAVE_SHARED_NEWER && min == 12);
+    CHECK(saveinfo_compare(12, &b, 11, &a, &min) == SAVE_OWN_NEWER && min == 12);
+    CHECK(saveinfo_compare(10, &none, 12, &b, &min) == SAVE_SHARED_NEWER && min == -1); // the leader left before the first save
+    saveinfo_begin(&c, &b, 12, 101, "Ben"), c.crc = 13, c.frame = 60; // the next session: the frames start again
+    CHECK(saveinfo_compare(12, &b, 13, &c, &min) == SAVE_SHARED_NEWER && min == -1 && saveinfo_compare(13, &c, 12, &b, &min) == SAVE_OWN_NEWER);
+    CHECK(saveinfo_compare(10, &none, 13, &c, &min) == SAVE_SHARED_NEWER);
+    CHECK(saveinfo_compare(11, &a, 13, &c, &min) == SAVE_UNKNOWN); // left in the middle: two continuations
+    CHECK(saveinfo_compare(12, &none, 11, &none, &min) == SAVE_UNKNOWN && saveinfo_compare(9, &none, 13, &c, &min) == SAVE_UNKNOWN);
+    a.game = b.game = 0;
+    CHECK(saveinfo_compare(11, &a, 12, &b, &min) == SAVE_UNKNOWN);
+    a.game = b.game = 100, b.frame = a.frame;
+    CHECK(saveinfo_compare(11, &a, 12, &b, &min) == SAVE_UNKNOWN);
+
+    // Continuing the shared game, with the power cut at every step: both games are always on the card.
+    char own[200], kept[200], path[220], buf[8];
+    snprintf(own, sizeof own, "%s/o.sav", dir), snprintf(kept, sizeof kept, "%s/o-kept-1.sav", dir);
+    static const char *const files[] = {"o.sav", "o.info", "o-kept-1.sav", "o-kept-1.info", "o-kept-2.sav", "o-kept-2.info"}, *const ends[] = {"", ".new", ".bak"};
+    int done = 0;
+    for (int cut = 0; cut < 32; cut++) {
+        for (int f = 0; f < 6; f++) for (int e = 0; e < 3; e++) snprintf(path, sizeof path, "%s/%s%s", dir, files[f], ends[e]), remove(path);
+        a.crc = saveinfo_crc("OWN!", 4), b.crc = saveinfo_crc("SHAR", 4);
+        CHECK(file_save(own, "OWN!", 4) && saveinfo_store(own, &a) && saveinfo_load(own, a.crc, &c) && c.frame == a.frame && !saveinfo_load(own, 5, &c) && !c.ok);
+        files_fault_after = cut;
+        bool ok = saveinfo_adopt(own, "OWN!", &a, "SHAR", &b, 4);
+        bool finished = cut == 0 || files_fault_after > 0;
+        files_fault_after = 0;
+        CHECK(file_load(own, buf, sizeof buf, &n) == FILE_OK && n == 4);
+        bool changed = !memcmp(buf, "SHAR", 4);
+        CHECK(changed || !memcmp(buf, "OWN!", 4));
+        CHECK(!ok || changed);
+        if (changed) CHECK(file_load(kept, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "OWN!", 4) && saveinfo_load(kept, a.crc, &c) && c.ok);
+        if (finished) {
+            CHECK(ok && saveinfo_load(own, b.crc, &c));
+            done++;
+        }
+    }
+    CHECK(done > 1);
+    CHECK(saveinfo_adopt(own, "SHAR", &b, "THRD", &none, 4) && file_load(kept, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "OWN!", 4)); // never replaced
+    snprintf(path, sizeof path, "%s/o-kept-2.sav", dir);
+    CHECK(file_load(path, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "SHAR", 4));
+    CHECK(!saveinfo_load(own, saveinfo_crc("THRD", 4), &c)); // the old .info does not fit any more
+
+    // A guest's saves: an older game that the session did not begin with is kept, once, wherever the power is cut.
+    done = 0;
+    for (int cut = 0; cut < 40; cut++) {
+        for (int f = 0; f < 6; f++) for (int e = 0; e < 3; e++) snprintf(path, sizeof path, "%s/%s%s", dir, files[f], ends[e]), remove(path);
+        CHECK(file_save(own, "OWN!", 4) && saveinfo_store(own, &a));
+        SaveSession one = {.base = 77, .game = 5, .names = "Ann and Ben"}, two = {.base = saveinfo_crc("NEW2", 4), .game = 6};
+        files_fault_after = cut;
+        bool ok = saveinfo_write(&one, own, "NEW1", 4, 100);
+        bool finished = cut == 0 || files_fault_after > 0;
+        files_fault_after = 0;
+        CHECK(file_load(own, buf, sizeof buf, &n) == FILE_OK && n == 4);
+        CHECK(!ok || !memcmp(buf, "NEW1", 4));
+        if (memcmp(buf, "OWN!", 4)) CHECK(file_load(kept, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "OWN!", 4) && saveinfo_load(kept, a.crc, &c));
+        done += finished;
+        CHECK(saveinfo_write(&one, own, "NEW2", 4, 200) && saveinfo_load(own, saveinfo_crc("NEW2", 4), &c)); // trying again
+        CHECK(c.game == 5 && c.frame == 200 && c.befores == 1 && c.before[0] == 77 && !strcmp(c.names, "Ann and Ben"));
+        CHECK(saveinfo_write(&two, own, "NEW3", 4, 50) && saveinfo_load(own, saveinfo_crc("NEW3", 4), &c) && c.game == 6 && c.befores == 2 && c.before[1] == 77);
+        CHECK(file_load(kept, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "OWN!", 4));
+        if (finished) {
+            snprintf(path, sizeof path, "%s/o-kept-2.sav", dir);
+            CHECK(file_load(path, buf, sizeof buf, &n) == FILE_MISSING);
+        }
+    }
+    CHECK(done > 1);
+    CHECK(!saveinfo_adopt("/nonexistent-dir/o.sav", "OWN!", &a, "SHAR", &b, 4) && !saveinfo_store("no-ending", &a));
+    for (int f = 0; f < 6; f++) for (int e = 0; e < 3; e++) snprintf(path, sizeof path, "%s/%s%s", dir, files[f], ends[e]), remove(path);
 }
 
 static NifState poll_until(uint64_t *now, NifState want) {
@@ -822,37 +1052,48 @@ static void test_menu(void) {
     CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_CONNECT && UP(MK_B, NIF_LOBBY) == ACT_LEAVE);
     CHECK(m.screen == SCR_ONLINE);
 
-    menu_init(&m); // without the debug link
-    m.screen = SCR_SETTINGS, m.cursor = 2;
-    menu_row_text(&m, &c, 2, row, sizeof row);
-    CHECK(!strcmp(row, "Speed test") && menu_rows(&m) == 4 && UP(MK_A, NIF_OFF) == ACT_SPEED_TEST);
-    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN);
-    menu_shows_link = true;
     menu_init(&m);
     m.screen = SCR_SETTINGS, m.cursor = 3;
     menu_row_text(&m, &c, 3, row, sizeof row);
-    CHECK(!strcmp(row, "Speed test") && menu_rows(&m) == 5);
+    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 5);
     CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 3);
     CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN); // "Back" is still the last
     m.screen = SCR_SETTINGS, m.cursor = 2;
-    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link);
-    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && c.mac_link);
-    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && !c.mac_link);
-    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_ASK_CODE);
-    CHECK(menu_text(&m, &c, TEXT_CODE, "abc") == 0 && m.screen == SCR_MESSAGE && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK);
-    CHECK(menu_text(&m, &c, TEXT_CODE, "12345678901234567") == 0 && UP(MK_A, NIF_OFF) == 0 && !c.mac_link);
-    CHECK(menu_text(&m, &c, TEXT_CODE, "AB12-9") == (ACT_SAVE_CONFIG | ACT_LINK | ACT_PAIR) && c.mac_link);
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link && menu_rows(&m, &c) == 2);
+    menu_row_text(&m, &c, 1, row, sizeof row);
+    CHECK(!strcmp(row, "Back")); // nothing to forget while it is off
+    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && c.mac_link && menu_rows(&m, &c) == 3);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_FORGET);
+    CHECK(UP(MK_START | MK_UP, NIF_OFF) == 0 && m.screen == SCR_FORGET);
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_LINK);
+    m.cursor = 1;
+    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_FORGET && m.screen == SCR_LINK && c.mac_link);
+    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && !c.mac_link && m.cursor < menu_rows(&m, &c));
     CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN);
+
+    // Which game to continue: only in the lobby, and it goes away with the lobby.
+    menu_init(&m);
+    m.screen = SCR_LOBBY;
+    strcpy(m.choice[0].label, "SHARED GAME"), strcpy(m.choice[0].value, "+12 min"), strcpy(m.choice[1].label, "YOUR OWN GAME");
+    menu_ask_continue(&m);
+    menu_row_text(&m, &c, 0, row, sizeof row);
+    CHECK(!strcmp(row, "SHARED GAME: +12 min") && UP(0, NIF_LOBBY) == 0 && m.screen == SCR_CONTINUE);
+    CHECK(UP(MK_START, NIF_LOBBY) == 0 && UP(MK_DOWN, NIF_LOBBY) == 0 && UP(MK_A, NIF_LOBBY) == ACT_CONTINUE && m.chosen == 1 && m.screen == SCR_LOBBY);
+    menu_ask_continue(&m);
+    CHECK(UP(MK_B, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY); // back, still in the session
+    menu_ask_continue(&m);
+    CHECK(menu_update(&m, &c, MK_A, NIF_LOBBY, false, "") == 0 && m.screen == SCR_LOBBY);
+    menu_ask_continue(&m);
+    CHECK(UP(MK_A, NIF_ERROR) == ACT_LEAVE && m.screen == SCR_MESSAGE);
 
     bool session = false; // random use: the session never outlives its screens
     for (int i = 0; i < 1000000; i++) {
         unsigned act = menu_update(&m, &c, rnd(3) ? 1u << rnd(5) : rnd(32),
                                    session ? (NifState)rnd(NIF_ERROR + 1) : NIF_OFF, rnd(2), "Oh no.");
-        if (act & (ACT_ASK_SERVER | ACT_ASK_TAG | ACT_ASK_CODE)) {
+        if (act & (ACT_ASK_SERVER | ACT_ASK_TAG)) {
             static const char *const texts[] = {NULL, "", "1.2.3.4", "x", " x", "1.2.3.4:99", "a b", "1234567890123"};
             CHECK(!session);
-            act |= menu_text(&m, &c, act & ACT_ASK_TAG ? TEXT_TAG : act & ACT_ASK_CODE ? TEXT_CODE : TEXT_SERVER, texts[rnd(8)]);
-            CHECK(!(act & ACT_PAIR) || c.mac_link);
+            act |= menu_text(&m, &c, act & ACT_ASK_TAG ? TEXT_TAG : TEXT_SERVER, texts[rnd(8)]);
         }
         CHECK(!(act & ACT_LEAVE) || session);
         if (act & ACT_LEAVE) session = false;
@@ -865,10 +1106,30 @@ static void test_menu(void) {
             menu_game_over(&m, session, rnd(2) ? "Over." : NULL);
             session = false;
         }
-        CHECK(session == (m.screen == SCR_CONNECTING || m.screen == SCR_LOBBY));
-        CHECK(m.cursor >= 0 && (m.cursor == 0 || m.cursor < menu_rows(&m)));
+        if (m.screen == SCR_LOBBY && rnd(4) == 0) menu_ask_continue(&m);
+        CHECK(!(act & ACT_CONTINUE) || (session && m.chosen >= 0 && m.chosen < 2));
+        CHECK(session == (m.screen == SCR_CONNECTING || m.screen == SCR_LOBBY || m.screen == SCR_CONTINUE));
+        CHECK(m.cursor >= 0 && (m.cursor == 0 || m.cursor < menu_rows(&m, &c)));
+        CHECK(!(act & ACT_FORGET) || c.mac_link);
         CHECK(m.screen != SCR_MESSAGE || m.message[0]);
     }
+}
+
+static void test_link_question(void) {
+    LinkQuestion q;
+    link_question_init(&q);
+    CHECK(link_question(&q, -1, 1000, MK_A) == LINK_NO_QUESTION);
+    CHECK(link_question(&q, 7, 2000, MK_A) == LINK_ASKING && q.number == 7);
+    CHECK(link_question(&q, 7, 2000 + LINK_WAIT_MS - 1, MK_A | MK_B) == LINK_ASKING);
+    CHECK(link_question(&q, 7, 2000 + LINK_WAIT_MS, MK_START | MK_UP) == LINK_ASKING);
+    CHECK(link_question(&q, 8, 3000, MK_A) == LINK_ASKING && q.number == 8); // another number: read it first
+    CHECK(link_question(&q, 8, 3600, MK_A) == LINK_YES && q.number == 8);
+    CHECK(link_question(&q, 8, 3616, MK_A) == LINK_NO_QUESTION); // once
+    CHECK(link_question(&q, 9, 3632, 0) == LINK_ASKING && link_question(&q, 9, 4200, MK_A | MK_B) == LINK_NO && q.number == 9);
+    CHECK(link_question(&q, -1, 4216, 0) == LINK_NO_QUESTION);
+    CHECK(link_question(&q, 9, 4232, MK_A) == LINK_ASKING); // the same number once more is a new question
+    CHECK(link_question(&q, -1, 5000, MK_A) == LINK_NO_QUESTION); // too late
+    CHECK(link_question(&q, 0, 6000, 0) == LINK_ASKING && link_question(&q, 0, 6500, MK_A) == LINK_YES && q.number == 0);
 }
 
 static int tile_file(const char *in, const char *out) {
@@ -898,10 +1159,14 @@ int main(int argc, char **argv) {
     RUN(test_audio)();
     RUN(test_video)();
     RUN(test_savetrack)();
+    RUN(test_savetrack_online_end)();
     RUN(test_savetrack_rollback)();
     RUN(test_files)(argv[1]);
+    RUN(test_over)();
+    RUN(test_saveinfo)(argv[1]);
     RUN(test_stub_and_net)();
     RUN(test_menu)();
+    test_link_question();
     printf("all passed, %lu checks\n", checks);
     return 0;
 }

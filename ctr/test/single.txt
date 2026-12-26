@@ -2,8 +2,8 @@
 40 shot main menu
 50 DOWN
 58 A
-80 shot message multiplayer
-90 A
+80 shot online multiplayer
+90 B
 110 A
 330 shot game logo
 600 stats
@@ -41,7 +41,7 @@
 4306 hold -
 4312 touch 175 225
 4330 shot paused leave
-4340 touch 80 140
+4340 touch 82 210
 4400 route route2.txt
 4410 shot main menu2
 4420 A
@@ -50,6 +50,6 @@
 5400 shot game again_play
 5500 stats
 5540 touch 175 225
-5580 touch 80 140
+5580 touch 82 210
 5620 shot main menu3
 5630 START

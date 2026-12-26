@@ -1,5 +1,4 @@
 #include "menu.h"
-#include "link_if.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -16,21 +15,20 @@ void menu_message(Menu *m, Screen back_to, const char *text) {
     go(m, SCR_MESSAGE);
 }
 
+void menu_ask_continue(Menu *m) { go(m, SCR_CONTINUE); }
+
 void menu_game_over(Menu *m, bool online, const char *why) {
     Screen s = online ? SCR_ONLINE : SCR_MAIN;
     if (why) menu_message(m, s, why);
     else go(m, s);
 }
 
-bool menu_shows_link;
-
-// Which setting a row holds: 0 nametag, 1 picture, 2 debug link, 3 speed test.
-static int setting(int row) { return row >= 2 && !menu_shows_link ? row + 1 : row; }
-
-int menu_rows(const Menu *m) {
+int menu_rows(const Menu *m, const Config *cfg) {
     switch (m->screen) {
-    case SCR_MAIN: case SCR_ONLINE: case SCR_LINK: return 3;
-    case SCR_SETTINGS: return menu_shows_link ? 5 : 4;
+    case SCR_MAIN: case SCR_ONLINE: return 3;
+    case SCR_SETTINGS: return 5;
+    case SCR_LINK: return cfg->mac_link ? 3 : 2;
+    case SCR_CONTINUE: return 2;
     default: return 0;
     }
 }
@@ -38,23 +36,25 @@ int menu_rows(const Menu *m) {
 void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t size) {
     static const char *const main_rows[] = {"Single Player", "Multiplayer", "Settings"};
     out[0] = 0;
-    if (row < 0 || row >= menu_rows(m)) return;
-    if (m->screen == SCR_MAIN) {
+    if (row < 0 || row >= menu_rows(m, cfg)) return;
+    if (m->screen == SCR_CONTINUE) {
+        snprintf(out, size, "%s%s%s", m->choice[row].label, m->choice[row].value[0] ? ": " : "", m->choice[row].value);
+    } else if (m->screen == SCR_MAIN) {
         snprintf(out, size, "%s", main_rows[row]);
-    } else if (row == menu_rows(m) - 1) {
+    } else if (row == menu_rows(m, cfg) - 1) {
         snprintf(out, size, "Back");
     } else if (m->screen == SCR_ONLINE) {
         if (row == 1) snprintf(out, size, "Change server address");
         else if (cfg->server[0]) snprintf(out, size, "Connect to %s", cfg->server);
         else snprintf(out, size, "Enter server address");
     } else if (m->screen == SCR_LINK) {
-        if (row == 0) snprintf(out, size, "Send logs to a Mac: %s", cfg->mac_link ? "on" : "off");
-        else snprintf(out, size, "Pair with a Mac");
-    } else if (setting(row) == 0) {
+        if (row == 0) snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
+        else snprintf(out, size, "Forget this computer");
+    } else if (row == 0) {
         snprintf(out, size, "Nametag: %s", cfg->tag[0] ? cfg->tag : "(not set)");
-    } else if (setting(row) == 1) {
+    } else if (row == 1) {
         snprintf(out, size, "Picture: %s", picture_name[cfg->picture]);
-    } else if (setting(row) == 3) {
+    } else if (row == 3) {
         snprintf(out, size, "Speed test");
     } else {
         snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
@@ -63,7 +63,7 @@ void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t 
 
 static unsigned choose(Menu *m, Config *cfg) {
     int row = m->cursor;
-    bool last = row == menu_rows(m) - 1;
+    bool last = row == menu_rows(m, cfg) - 1;
     switch (m->screen) {
     case SCR_MAIN:
         if (row == 0) {
@@ -90,7 +90,7 @@ static unsigned choose(Menu *m, Config *cfg) {
             cfg->picture = picture_next(cfg->picture);
             return ACT_SAVE_CONFIG;
         }
-        if (!last && setting(row) == 3) return ACT_SPEED_TEST;
+        if (!last && row == 3) return ACT_SPEED_TEST;
         go(m, last ? SCR_MAIN : SCR_LINK);
         return 0;
     case SCR_LINK:
@@ -98,8 +98,7 @@ static unsigned choose(Menu *m, Config *cfg) {
             cfg->mac_link = !cfg->mac_link;
             return ACT_SAVE_CONFIG | ACT_LINK;
         }
-        if (row == 1) return ACT_ASK_CODE;
-        go(m, SCR_SETTINGS);
+        go(m, last ? SCR_SETTINGS : SCR_FORGET);
         return 0;
     default:
         return 0;
@@ -107,6 +106,20 @@ static unsigned choose(Menu *m, Config *cfg) {
 }
 
 unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can_start, const char *net_error) {
+    if (m->screen == SCR_CONTINUE) {
+        if (net != NIF_LOBBY || !can_start) { // somebody left, or the connection is gone
+            go(m, SCR_LOBBY);
+        } else {
+            if (keys & (MK_UP | MK_DOWN)) m->cursor ^= 1;
+            if (keys & MK_B) go(m, SCR_LOBBY);
+            else if (keys & MK_A) {
+                m->chosen = m->cursor;
+                go(m, SCR_LOBBY);
+                return ACT_CONTINUE;
+            }
+            return 0;
+        }
+    }
     if (m->screen == SCR_CONNECTING || m->screen == SCR_LOBBY) {
         if (keys & MK_B) {
             go(m, SCR_ONLINE);
@@ -127,7 +140,11 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
         if (keys & (MK_A | MK_B)) go(m, m->back_to);
         return 0;
     }
-    int rows = menu_rows(m);
+    if (m->screen == SCR_FORGET) {
+        if (keys & (MK_A | MK_B)) go(m, SCR_LINK);
+        return keys & MK_A && !(keys & MK_B) ? ACT_FORGET : 0;
+    }
+    int rows = menu_rows(m, cfg);
     if (!rows) return 0;
     if (keys & MK_UP) m->cursor = (m->cursor + rows - 1) % rows;
     if (keys & MK_DOWN) m->cursor = (m->cursor + 1) % rows;
@@ -137,30 +154,16 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
     return 0;
 }
 
-static bool code_ok(const char *s) {
-    size_t n = 0;
-    for (; s[n]; n++) {
-        char c = s[n];
-        if (n >= LINK_CODE_MAX) return false;
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
-    }
-    return n >= LINK_CODE_MIN;
-}
-
 unsigned menu_text(Menu *m, Config *cfg, TextKind kind, const char *text) {
     bool connect = kind == TEXT_TAG && m->connect_after_tag;
-    const char *why = "That is not a pairing code. Type it exactly as the Mac shows it.";
+    const char *why = "";
     NetAddr a;
     m->connect_after_tag = false;
     if (!text) return 0;
-    bool ok = kind == TEXT_TAG ? nametag_valid(text, &why) : kind == TEXT_SERVER ? netaddr_parse(text, &a, &why) : code_ok(text);
+    bool ok = kind == TEXT_TAG ? nametag_valid(text, &why) : netaddr_parse(text, &a, &why);
     if (!ok) {
         menu_message(m, m->screen, why);
         return 0;
-    }
-    if (kind == TEXT_CODE) { // pairing turns the link on
-        cfg->mac_link = true;
-        return ACT_SAVE_CONFIG | ACT_LINK | ACT_PAIR;
     }
     if (kind == TEXT_SERVER) {
         netaddr_format(&a, cfg->server);
@@ -170,4 +173,19 @@ unsigned menu_text(Menu *m, Config *cfg, TextKind kind, const char *text) {
     }
     if (connect) go(m, SCR_CONNECTING);
     return ACT_SAVE_CONFIG | (connect ? ACT_CONNECT : 0);
+}
+
+void link_question_init(LinkQuestion *q) { *q = (LinkQuestion){.number = -1, .answered = -1}; }
+
+LinkAnswer link_question(LinkQuestion *q, int number, uint64_t now_ms, unsigned keys) {
+    if (number < 0) q->answered = -1;
+    if (number == q->answered) number = -1; // the link has not noticed yet
+    if (number != q->number) {
+        q->number = number;
+        q->since = now_ms;
+    }
+    if (number < 0) return LINK_NO_QUESTION;
+    if (now_ms - q->since < LINK_WAIT_MS || !(keys & (MK_A | MK_B))) return LINK_ASKING;
+    q->answered = number;
+    return keys & MK_B ? LINK_NO : LINK_YES;
 }

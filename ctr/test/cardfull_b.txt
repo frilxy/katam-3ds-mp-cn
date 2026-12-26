@@ -1,0 +1,15 @@
+20 DOWN
+30 A
+40 A
+41 wait lobby
+42 wait players 2
+60 wait game
+300 hold RIGHT
+900 hold -
+920 shot game other_goes_on
+930 touch 238 210
+960 touch 82 210
+975 wait online
+1035 B
+1045 wait main
+1065 START

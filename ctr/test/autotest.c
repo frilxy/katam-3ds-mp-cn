@@ -10,7 +10,9 @@
 //   120 drag 100 60 6      a finger from there, 6 pixels down per frame, for 20 frames
 //   0 trace 900           first line only: brightness of the first 900 frames, in brightness.txt
 //   110 warp 144 4 4      real game: everybody to that room and place
-//   120 wait lobby         the script stops there until that screen is on
+//   120 wait lobby         the script stops there until that screen is on. A press must be over by then
+//   0 ending 919 6 3      real game: everybody to the last fight in that room, which is won in frame 1801
+//   500 glide 8          pictures of 8 frames in a row, from the next one in which somebody glides at least 6 pixels
 //   110 event home         calls the handler for HOME; also back, lid, open. The program itself runs on
 //   120 wait players 2     ... until that many are in the lobby
 //   120 shot lobby name   both screens to sdmc:/3ds/katam/shots/name_{top,bottom}.bmp
@@ -35,6 +37,13 @@
 
 extern u8 sub_080551FC(void *kirby, u16 room, u8 x, u8 y); // the game's own warp
 #pragma weak sub_080551FC
+extern u32 PortFrameNumber(void); // counted by the game, so it is the same in a replay
+extern void ObjectMain(void);
+extern void PpuGlideOffset(int kirby, int *dx, int *dy);
+#pragma weak PortFrameNumber
+#pragma weak ObjectMain
+#pragma weak PpuGlideOffset
+#define KIRBY(i) (0x02020EE0 + (i) * 0x1A8u)
 #define LINES 1200
 
 static struct { u32 frame; char what[60]; } script[LINES];
@@ -45,7 +54,7 @@ static int loudest;
 static const char *on = "page"; // before the menu: a plain page
 static const char *const screens[] = {
     [SCR_MAIN] = "main", [SCR_ONLINE] = "online", [SCR_CONNECTING] = "connecting", [SCR_LOBBY] = "lobby",
-    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_MESSAGE] = "message", [SCR_GAME] = "game"};
+    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_FORGET] = "forget", [SCR_CONTINUE] = "continue", [SCR_MESSAGE] = "message", [SCR_GAME] = "game"};
 static u32 next_game_frame, route_left, route_keys;
 static FILE *route;
 static bool in_game;
@@ -55,6 +64,8 @@ static u32 play_frames, shot_frames, picture_hash, changes;
 static touchPosition touch;
 static int drag; // pixels down per frame, while a drag lasts
 static char typed[64], shot[40];
+static struct { int room, x, y; } ending;
+static int glides_wanted, glide_shot;
 
 // Kept in memory during play: writing to the card would disturb what is measured.
 static char waiting[8000];
@@ -257,6 +268,8 @@ void input_scan(void) {
                 exit(1);
             }
         }
+        else if (sscanf(w, "ending %d %d %d", &ending.room, &ending.x, &ending.y) == 3) {}
+        else if (sscanf(w, "glide %d", &glides_wanted) == 1) glide_shot = 0;
         else if (!strcmp(w, "stats")) stats();
         else if (!strcmp(w, "event home")) platform_test_event(APTHOOK_ONSUSPEND);
         else if (!strcmp(w, "event back")) platform_test_event(APTHOOK_ONRESTORE);
@@ -325,9 +338,42 @@ static void save_screen(gfxScreen_t screen, const char *suffix) {
     free(out);
 }
 
+// Changes the game's memory, but only by its state and frame number: every console and every replay does the same.
+void autotest_frame(void) {
+    if (!ending.room || !PortFrameNumber || !sub_080551FC || !ObjectMain) return;
+    u32 f = PortFrameNumber();
+    if (f > 60 && f < 1700 && f % 200 == 1 && *(u16 *)(KIRBY(0) + 0x60) != ending.room)
+        for (int i = 0; i < 4; i++) sub_080551FC((void *)KIRBY(i), (u16)ending.room, (u8)ending.x, (u8)ending.y);
+    for (int i = 0; i < 4 && f < 1800; i++) *(u8 *)(KIRBY(i) + 0x100) = 6;
+    if (f != 1801) return;
+    for (u32 t = *(u32 *)0x03002560, n = 0; t != 0x03000000 && n < 200; t = 0x03000000 + *(u16 *)(t + 4), n++) {
+        u32 off = *(u16 *)(t + 6), p = *(u16 *)(t + 18) & 0x10 ? 0x02000000 + off * 4 : 0x03000000 + off;
+        if (*(u32 *)(t + 8) == (u32)ObjectMain && *(u8 *)(p + 0x82) == 0x51) *(u16 *)(p + 0x80) = 0, log_line("the last fight is won");
+    }
+}
+
+// A picture of each frame shown, from the first with a long glide on.
+static void look_for_glide(void) {
+    char line[90];
+    if (!glides_wanted || !PpuGlideOffset || !PortFrameNumber || shot[0]) return;
+    for (int i = 0; i < 4; i++) {
+        AppPlayerPos p = {0};
+        int dx, dy;
+        PpuGlideOffset(i, &dx, &dy);
+        if (!app_player_pos(i, &p) || !p.visible) continue;
+        if (!glide_shot && (abs(dx) + abs(dy) < 6 || p.x < 20 || p.x > 220 || p.y < 20 || p.y > 140)) continue;
+        snprintf(line, sizeof line, "glide%d frame %lu kirby %d at %d %d drawn %+d %+d", glide_shot, PortFrameNumber(), i, p.x, p.y, dx, dy);
+        log_line(line);
+        snprintf(shot, sizeof shot, "glide%d", glide_shot);
+    }
+    if (!shot[0]) return;
+    glide_shot++, glides_wanted--;
+}
+
 void autotest_after_frame(void) {
     if (count < 0) load();
     trace_frame();
+    look_for_glide();
     if (!shot[0]) return;
     mkdir(DIR "shots", 0777);
     flush();

@@ -266,11 +266,7 @@ void diag_report(const char *reason)
 int diag_report_status(void) { return (int)RLOAD(&G.report_status); }
 int diag_ready(void) { uint32_t r = ALOAD(&G.ready); return r == 2 ? -1 : (int)r; }
 int diag_last_run_failed(void) { return (int)RLOAD(&G.last_run_failed); }
-void diag_pause(int on)
-{
-    if (on) __atomic_fetch_or(&G.paused, 1u, __ATOMIC_RELAXED);
-    else __atomic_fetch_and(&G.paused, ~1u, __ATOMIC_RELAXED);
-}
+void diag_pause(int on) { set_paused(1, on); }
 
 /* ---- sessions: the only calls that may wait, and only if the previous one is still being written */
 

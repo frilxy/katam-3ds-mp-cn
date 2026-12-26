@@ -401,6 +401,8 @@ bool nif_start_info(NifStart *out) {
     return true;
 }
 
+uint32_t nif_game_id(void) { return n.state == NIF_PLAYING ? s.client.game_id : 0; }
+
 // --- Play -------------------------------------------------------------------
 
 static bool make_ring(void) {

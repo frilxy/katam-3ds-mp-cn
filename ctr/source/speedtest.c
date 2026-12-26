@@ -22,12 +22,12 @@ static const int save_every[WAYS] = {KN_RB_DEFAULT_INTERVAL, 1};
 #define SIZE_ROUNDS 60
 #define ZERO_ROUNDS 30
 #define ZERO_CHAIN 12
-#define ROLL_ROUNDS 150 // half for the way that is only for comparison
+#define ROLL_ROUNDS 150 // a third for the way that is only for comparison
 #define SCENE_BUDGET_MS 2500 // a slow machine gets fewer samples, not a longer test
 #define PART_BUDGET_MS 4000
 #define SIZE_BUDGET_MS 1500 // for each picture size
 #define ZERO_BUDGET_MS 2000
-#define ROLL_BUDGET_MS 3500 // for each depth and view, half for the comparison
+#define ROLL_BUDGET_MS 5200 // for each depth and view, a third for the comparison. A round takes two refreshes
 #define SLICE_MS 11       // work per step while playing, so that the screen stays smooth
 #define REPLAY (APP_NO_VIDEO | APP_NO_AUDIO)
 
@@ -75,6 +75,8 @@ static struct {
     bool wrong[VIEWS];
     int view, way, depth, slot;  // of the rollbacks
     int size;                    // whose parts are timed
+    int glided[VIEWS][DEPTHS]; // of the rollbacks; those that ended with somebody gliding, as the game does them
+    int rounds_of[VIEWS][DEPTHS];
     int played, played_in[SIZES], rounds_wide, rolled_wide;
     Samples s[S_KINDS];
     Stats roll[VIEWS][WAYS][DEPTHS];
@@ -203,6 +205,7 @@ static bool begin_game(void) {
         }
     }
     t.in_game = true;
+    if (t.host.glide_set) t.host.glide_set(true);
     t.state = (app_state_size() + 31) & ~(size_t)31;
     t.pool = malloc(t.state * n + 31);
     if (!t.pool) {
@@ -223,6 +226,7 @@ static bool begin_game(void) {
 
 static void put_back(void) {
     if (t.in_game && t.host.wide_set) t.host.wide_set(t.game.wide);
+    if (t.in_game && t.host.glide_set) t.host.glide_set(false); // on in online sessions only
     if (t.in_game && t.original && t.game.game_running) {
         app_state_load(t.original);
         speedtest_say(false, "The game is back where it was: %s", app_state_hash() == t.original_hash ? "yes" : "NO");
@@ -299,7 +303,10 @@ static bool step_play(void) {
     return true;
 }
 
+static int rounds_of(int way) { return way ? ROLL_ROUNDS / 3 : ROLL_ROUNDS; }
 static int replays(int way, int depth) { return depth_of[depth] + save_every[way] - 1; }
+
+static int cleanups(uint32_t from, int n) { return (int)((from + (uint32_t)n) / 8 - (from + 7) / 8) + 1; } // frames from to from + n
 
 // A block once straight through in the classic view: what a rollback in either view
 // must arrive at.
@@ -404,10 +411,21 @@ static void say_zero(void) {
 // The most work one refresh can ask for, in the order of the calls described in net/rollback.h:
 // restore, replays with a snapshot before every K-th frame, then the new frame with picture and
 // sound. A state check comes with one snapshot in one refresh of 60.
+//
+// Before that, not timed, the last of the replayed frames is drawn with the other players in a wrong
+// place, as after a wrong guess. So the new frame finds them elsewhere, and draws them gliding there.
 static void step_roll(void) {
     const Busiest *b = &t.busiest[t.of_view[t.view]];
     int n = replays(t.way, t.depth), k = save_every[t.way];
     set_view(t.view);
+    if (t.at == 0) {
+        app_state_load(b->state);
+        for (int i = 0; i < n - 1; i++) run(b->frame + (uint32_t)i, REPLAY);
+        if (t.host.misplace) t.host.misplace();
+        app_state_save(t.block);
+    }
+    app_state_load(t.block);
+    run_full(b->frame + (uint32_t)n - 1);
     uint64_t a = t.host.ticks();
     app_state_load(b->state);
     for (int i = 0; i < n; i++) {
@@ -419,6 +437,7 @@ static void step_roll(void) {
     }
     int size = run_full(b->frame + (uint32_t)n);
     add(S_ROLL, t.host.ticks() - a);
+    if (!t.way) t.rounds_of[t.view][t.depth]++, t.glided[t.view][t.depth] += t.host.gliding && t.host.gliding();
     if (t.view == WIDE) t.rounds_wide++, t.rolled_wide += size == t.of_view[WIDE];
     if (t.at == 0 && app_state_hash() != b->hash[t.way][t.depth]) t.wrong[t.view] = true;
 }
@@ -459,6 +478,10 @@ static void finish(void) {
                       t.played, t.played_in[MIDDLE]);
     }
 
+    for (int v = 0; v < VIEWS && t.host.glide_set; v++)
+        speedtest_say(false, "Gliding was on. Rollbacks after which somebody glided, %s: %d of %d with 8 frames, %d of %d with 12", view_name[v],
+                      t.glided[v][0], t.rounds_of[v][0], t.glided[v][1], t.rounds_of[v][1]);
+    if (!t.host.glide_set) speedtest_say(false, "Gliding: not in this build");
     speedtest_say(false, "A depth fits if 99 of 100 rounds stay within %.2f ms.", SPEED_LIMIT_MS);
     for (int v = 0; v < VIEWS; v++)
         for (int w = 0; w < WAYS; w++)
@@ -487,12 +510,13 @@ const char *speedtest_start(const SpeedHost *host, const SpeedGame *game) {
     t.host = *host;
     if (!t.host.scene) t.host.scenes = 0;
     if (!t.host.wide_set || !t.host.get_picture) t.host.wide_set = NULL, t.host.get_picture = NULL;
+    if (!t.host.gliding) t.host.glide_set = NULL;
     if (!t.host.zero_by_hand) t.host.zero_check = NULL;
     t.game = *game;
     report("Speed test, version 3");
     speedtest_say(false, "Covers: rollbacks of %d and %d frames as net/rollback.h does them, a snapshot every %d frames, %d slots;", depth_of[0],
                   depth_of[1], save_every[0], RING);
-    speedtest_say(false, " the same with a snapshot after every frame, as builds up to version 5 were tested; %d scenes of %d frames;", SPEED_SCENES, SCENE_FRAMES);
+    speedtest_say(false, " the same with a snapshot after every frame, as builds up to version 5 did it; %d scenes of %d frames;", SPEED_SCENES, SCENE_FRAMES);
     speedtest_say(false, " pictures of 240x160, 268x160 and 400x240, each timed in its own busiest moment.");
     if (host->emulator) report("EMULATOR: the times below mean nothing. Only a console can answer.");
     enter(ST_HARDWARE);
@@ -538,6 +562,9 @@ bool speedtest_step(void) {
             speedtest_say(false, "Busiest moment, %s: scene %d, frame %u, %.2f ms a frame", size_name[v], b->scene + 1, (unsigned)b->frame,
                           ms(b->ticks) / (BLOCK - 1));
             expected(b);
+            // The game cleans up its memory in every 8th frame of a session, which a new game counts from 0.
+            if (!t.game.game_running)
+                speedtest_say(false, " clean-ups in its rollbacks of 8 and 12 frames: %d and %d", cleanups(b->frame, replays(0, 0)), cleanups(b->frame, replays(0, 1)));
         }
         report("Measuring the parts of a rollback");
         enter(ST_PARTS);
@@ -573,7 +600,7 @@ bool speedtest_step(void) {
         return true;
     case ST_ROLL:
         step_roll();
-        if (++t.at < ROLL_ROUNDS >> t.way && spent() < ROLL_BUDGET_MS >> t.way) return true;
+        if (++t.at < rounds_of(t.way) && spent() < (t.way ? ROLL_BUDGET_MS / 3 : ROLL_BUDGET_MS)) return true;
         snprintf(name, sizeof name, "%s %d, %s", t.way ? "Old way" : "Rollback", depth_of[t.depth], view_name[t.view]);
         t.roll[t.view][t.way][t.depth] = say_stats(true, name, S_ROLL);
         t.s[S_ROLL].n = 0;
@@ -626,7 +653,7 @@ float speedtest_progress(void) {
     if (t.stage == ST_SIZES) f = (t.size + (double)t.at / SIZE_ROUNDS) / SIZES;
     if (t.stage == ST_ZERO) f = (double)t.at / ZERO_ROUNDS;
     if (t.stage == ST_ROLL)
-        f = ((t.view * WAYS + t.way) * DEPTHS + t.depth + (double)t.at / (ROLL_ROUNDS >> t.way)) / (DEPTHS * WAYS) /
+        f = ((t.view * WAYS + t.way) * DEPTHS + t.depth + (double)t.at / rounds_of(t.way)) / (DEPTHS * WAYS) /
             (t.busiest[t.of_view[WIDE]].found ? VIEWS : 1);
     if (f > 1) f = 1;
     return from[t.stage] + (float)f * (from[t.stage + 1] - from[t.stage]);

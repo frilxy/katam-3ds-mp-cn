@@ -81,6 +81,7 @@ struct globals {
     uint32_t report_seq;            /* +1 per diag_report */
     uint32_t report_status, last_run_failed;
     uint32_t paused;                /* bit 0 the app, bit 1 HOME or sleep */
+    uint32_t resumed;               /* +1 each time one of them ends */
     uint32_t beat, frame;           /* newest frame begun */
     uint32_t misuse;                /* calls lost because no slot was free */
     /* sums from threads other than the frame thread */
@@ -113,6 +114,13 @@ struct globals {
 };
 extern struct globals diag_g;
 #define G diag_g
+
+static inline void set_paused(uint32_t bit, int on)
+{
+    if (on) { __atomic_fetch_or(&G.paused, bit, __ATOMIC_RELEASE); return; }
+    AADD(&G.resumed, 1);            /* first: whoever sees the pause gone sees this too */
+    __atomic_fetch_and(&G.paused, ~bit, __ATOMIC_RELEASE);
+}
 
 /* ---- the machine: diag_ctr.c, diag_host.c */
 struct port_thread;

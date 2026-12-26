@@ -16,7 +16,8 @@
 typedef enum { FILE_OK, FILE_MISSING, FILE_BAD_SIZE, FILE_IO_ERROR } FileResult;
 
 bool file_save(const char *path, const void *data, size_t len);
-// Reads the file into buf. FILE_BAD_SIZE if it is longer than cap.
+// Reads the file into buf. FILE_MISSING only if the folder can be read and does not hold it, so never
+// for a card that was taken out. FILE_BAD_SIZE if it is longer than cap.
 FileResult file_load(const char *path, void *buf, size_t cap, size_t *len);
 bool file_set_aside(const char *path); // rename to path.bad, replacing an older one
 

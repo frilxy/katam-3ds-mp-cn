@@ -1,6 +1,6 @@
 /* The log on an SD card with little space: it must never take the space the game needs for saving.
  *
- *   test_card small|reserve|squeezed|filled|blind|wrong|faulty|order DIR
+ *   test_card small|reserve|squeezed|filled|blind|wrong|faulty|order|asleep DIR
  *
  * The card is the folder DIR and has `card` bytes; `others` of them belong to files that are not really there. */
 #undef write
@@ -18,7 +18,7 @@ enum { SAVE = 0x8000, WANTED = 8 << 20, MARGIN = 2 << 20 };   /* WANTED: what mu
 
 static char root[200], logs[250];
 static long card = 64 << 20, others, least = 1L << 40;
-static int blind, faulty, wrong, told;
+static int blind, faulty, wrong, told, stall_ms;
 
 static long used(const char *dir)
 {
@@ -39,6 +39,8 @@ static long space(void) { return card - RLOAD(&others) - used(root); }
 
 ssize_t card_write(int fd, const void *p, size_t n)
 {
+    int ms = AXCHG(&stall_ms, 0);
+    if (ms) port_sleep_ms((uint32_t)ms);
     if (RLOAD(&faulty)) { errno = EIO; return -1; }
     if (space() < (long)n) { errno = wrong ? 0 : ENOSPC; return -1; }
     ssize_t r = write(fd, p, n);
@@ -163,6 +165,27 @@ static void order(void)
     diag_shutdown();
 }
 
+/* The writer stands still for the whole of a pause, as in sleep, and runs again before the next frame. */
+static void asleep(void)
+{
+    const struct diag_config c = { .dir = logs, .slow_frame_us = 1000000000 };
+    CHECK(!diag_init(&c));
+    begin();
+    CHECK(play(1) == 0);
+    for (uint32_t f = 3600; f < 3610; f++) { diag_frame_begin(f); diag_event(DIAG_E_NOTE, 0, 0, "note"); diag_frame_end(); }
+    ASTORE(&stall_ms, 4500);
+    for (int i = 0; ALOAD(&stall_ms); i++) { CHECK(i < 300); port_sleep_ms(10); }
+    diag_pause(1);
+    port_sleep_ms(4000);
+    diag_pause(0);
+    port_sleep_ms(1500);
+    CHECK(count(".rep") == 0 && diag_report_status() == DIAG_REPORT_NONE);
+    port_sleep_ms(3500);                /* but a hang after waking up is one */
+    CHECK(count(".rep") == 1);
+    diag_session_end("done");
+    diag_shutdown();
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) return 2;
@@ -172,6 +195,7 @@ int main(int argc, char **argv)
     mkdir(root, 0755);
     mkdir(logs, 0755);
     if (IS("order")) { order(); return 0; }
+    if (IS("asleep")) { asleep(); return 0; }
     const struct diag_config c = { .dir = logs, .on_event = line, .slow_frame_us = 1000000000 };
     int old = !IS("small");
     if (old) {

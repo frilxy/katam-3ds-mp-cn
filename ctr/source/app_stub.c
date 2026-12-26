@@ -20,6 +20,7 @@ static struct {
     int32_t x[APP_PLAYERS], y[APP_PLAYERS]; // 1/16 pixel
     uint16_t keys[APP_PLAYERS], cpu_keys[APP_PLAYERS];
     uint8_t sram[SRAM_SIZE];
+    bool over;
 } st;
 
 static uint16_t fb[APP_FB_W * APP_FB_H] __attribute__((aligned(4)));
@@ -28,6 +29,8 @@ static size_t audio_count;
 
 size_t app_sram_size(void) { return SRAM_SIZE; }
 const uint8_t *app_sram(void) { return st.sram; }
+uint32_t app_sram_version(void) { return st.sram[0]; } // the only byte that changes
+bool app_session_over(void) { return st.over; }
 uint32_t app_audio_rate(void) { return RATE; }
 const uint16_t *app_framebuffer(void) { return fb; }
 
@@ -108,6 +111,7 @@ void app_run_frame(const uint16_t keys[APP_PLAYERS], uint8_t cpu_mask, uint32_t 
             k = st.cpu_keys[i];
         }
         if (k & ~st.keys[i] & 8) st.sram[0]++;
+        if ((k & 0x303) == 0x303) st.over = true; // L+R+A+B
         st.keys[i] = k;
         st.x[i] += ((k >> 4 & 1) - (k >> 5 & 1)) * 24;
         st.y[i] += ((k >> 7 & 1) - (k >> 6 & 1)) * 24;

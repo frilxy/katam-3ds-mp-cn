@@ -1,5 +1,6 @@
 // Console services: model check, HOME and sleep, network, keyboard, SD writes.
 #pragma once
+#include "../saveinfo.h"
 #include <3ds.h>
 
 float platform_l2_test(void); // ns per cache line from a block that fits only the L2 cache; far lower when that is on
@@ -16,20 +17,21 @@ void platform_set_online(bool session, bool in_game);
 bool platform_resumed(void); // true once after a suspend or sleep
 bool platform_cut_off(void); // true once if a session had to be left that way
 
-// The network has two users: a multiplayer session and the Mac link.
+// The network has two users: a multiplayer session and the debug link.
 enum { NET_FOR_SESSION = 1, NET_FOR_LINK = 2 };
 const char *network_up(unsigned user); // NULL, or a readable reason. Call before nif_connect() or link_start()
 void network_down(unsigned user);
+bool network_used(unsigned user);
 
 // The system keyboard. False if cancelled. size counts the terminator.
 bool ask_server(char *out, size_t size, const char *current);
 bool ask_nametag(char *out, size_t size, const char *current);
-bool ask_code(char *out, size_t size);
 
 // Saves are written by a separate thread, so a slow card never costs a frame.
 bool writer_init(void);
 void writer_exit(void); // finishes what is queued
 bool writer_submit(const char *path, const void *data, size_t len); // copied; false while busy or while a failure was not asked about
+bool writer_submit_save(const char *path, const void *data, size_t len, SaveSession *s, uint32_t frame); // saveinfo_write(); s belongs to the writer until it is idle
 void writer_flush(void);
 bool writer_idle(void);
 const char *writer_failed(void); // the path of a write that failed, once; else NULL

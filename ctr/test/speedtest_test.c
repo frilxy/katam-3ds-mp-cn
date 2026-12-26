@@ -35,6 +35,8 @@ static struct {
     double zero;
     bool by_hand;
     int zero_checks;
+    bool glide;
+    int glides;
 } f;
 
 const bool app_is_stub = false;
@@ -74,6 +76,9 @@ static void get_picture(AppPicture *p) {
     else *p = f.was_wide ? (AppPicture){wide_picture, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, 80, 40, APP_WIDE_OK}
                     : (AppPicture){picture, APP_FB_W, APP_FB_H, APP_FB_W, 0, 0, f.wide ? APP_WIDE_ROOM : APP_WIDE_OFF};
 }
+static void glide_set(bool on) { f.glide = on; }
+static void misplace(void) { CHECK(f.running); f.state ^= 0x5555; }
+static bool gliding(void) { CHECK(f.running && f.glide); f.glides++; return true; }
 static void zero_check(void) { CHECK(f.running && f.by_hand); f.zero_checks++, f.now += (uint64_t)f.zero; }
 static void zero_by_hand(bool on) { f.by_hand = on; }
 const uint16_t *app_framebuffer(void) { return picture; }
@@ -126,7 +131,7 @@ static void reset(void) {
     f.wide_scenes = 0x5C, f.wide_extra = 1, f.zero = 7;
     host = (SpeedHost){.ticks = ticks, .ticks_per_ms = 1000, .write = write_log, .hardware = hardware, .scenes = SPEED_SCENES,
                        .scene = scene, .picture = show_picture, .picture_ticks = picture_ticks, .renderer = renderer, .wide_set = wide_set,
-                       .get_picture = get_picture, .zero_check = zero_check, .zero_by_hand = zero_by_hand};
+                       .get_picture = get_picture, .glide_set = glide_set, .misplace = misplace, .gliding = gliding, .zero_check = zero_check, .zero_by_hand = zero_by_hand};
     game = (SpeedGame){.rom = rom, .rom_size = sizeof rom};
     log_text[0] = 0;
     hardware_steps = pictures = wide_pictures = renders = 0;
@@ -171,18 +176,18 @@ static void test_verdicts(void) {
         snprintf(wide, sizeof wide, "Wide view: %s", cases[i].wide);
         if (!starts(0, classic) || !starts(1, wide)) printf("%g: %s, %s\n", f.replay, speedtest_line(0), speedtest_line(1));
         CHECK(starts(0, classic) && starts(1, wide));
-        CHECK(secs > 15 && secs < 80);
+        CHECK(secs > 15 && secs < 85);
         CHECK(hardware_steps == 3 && renders == 1 && pictures > 1000 && wide_pictures > 500);
-        CHECK(f.inits == 1 && f.exits == 1 && !f.running && !f.sram_reads && !f.by_hand && !f.wide);
+        CHECK(f.inits == 1 && f.exits == 1 && !f.running && !f.sram_reads && !f.by_hand && !f.wide && !f.glide && f.glides > 200);
         CHECK(logged("END\n") && !logged("WRONG") && !logged("EMULATOR"));
-        CHECK(shown("Wide frames: 450 of 450 in the rollbacks") || cases[i].replay > 0.7);
+        CHECK(shown("Wide frames: 400 of 400 in the rollbacks") || cases[i].replay > 0.7);
     }
     // Everything slow at once.
     reset();
     f.frame = 40, f.replay = 30, f.save = f.load = 5, f.wide_extra = 20, f.zero = 900, f.middle_scenes = 4;
     double slowest = run_all();
-    if (slowest >= 85) printf("%.1f s\n", slowest);
-    CHECK(slowest < 85);
+    if (slowest >= 90) printf("%.1f s\n", slowest);
+    CHECK(slowest < 90);
     CHECK(starts(0, "Classic view: FAIL") && starts(1, "Wide view: FAIL"));
     // So slow that a scene is over after its first blocks: still one of each view.
     reset();
@@ -207,8 +212,9 @@ static void test_numbers(void) {
     CHECK(logged("Restore                0.40 / 0.40 / 0.40 ms, 100 samples"));
     CHECK(logged("Rollback 12, classic  12.04 / 12.04 / 12.04 ms, 150 samples") && logged("Rollback 8, classic    9.64 /"));
     CHECK(logged("Rollback 12, wide     13.04 / 13.04 / 13.04 ms, 150 samples"));
-    CHECK(logged("Old way 12, classic   14.24 / 14.24 / 14.24 ms, 75 samples") && logged("Old way 8, wide       11.64 /"));
+    CHECK(logged("Old way 12, classic   14.24 / 14.24 / 14.24 ms, 50 samples") && logged("Old way 8, wide       11.64 /"));
     CHECK(logged("Covers: rollbacks of 8 and 12 frames as net/rollback.h does them, a snapshot every 3 frames, 14 slots;"));
+    CHECK(logged("Rollbacks after which somebody glided, wide: 150 of 150 with 8 frames, 150 of 150 with 12") && logged(" clean-ups in its rollbacks of 8 and 12 frames: "));
     CHECK(!strcmp(speedtest_line(2), "Milliseconds\taverage / 99% / worst"));
     CHECK(!strcmp(speedtest_line(99), "") && !strcmp(speedtest_line(-1), ""));
     // One frame in 50 is slow: seen at the 99th percentile. One in 200: only as the worst.
@@ -254,7 +260,7 @@ static void test_wide(void) {
     reset();
     f.middle_scenes = 0x7F;
     run_all();
-    CHECK(starts(1, "Wide view: PASS, 12") && shown("Wide frames: 450 of 450 in the rollbacks") && !logged("Frame, 400x240"));
+    CHECK(starts(1, "Wide view: PASS, 12") && shown("Wide frames: 400 of 400 in the rollbacks") && !logged("Frame, 400x240"));
     CHECK(logged("Rollback 12, wide     12.54 /"));
     // All are.
     reset();
@@ -392,7 +398,7 @@ static void test_cancel(void) {
             speedtest_cancel();
             CHECK(!speedtest_running() && !speedtest_step() && speedtest_line_count() <= SPEED_LINES);
             CHECK(f.running == !own && f.inits == f.exits && (own || f.state == 99));
-            CHECK(!f.by_hand && (own || !at || f.wide == (f.loads > 0)));
+            CHECK(!f.by_hand && !f.glide && (own || !at || f.wide == (f.loads > 0)));
             CHECK(over || logged("CANCELLED"));
         }
 }

@@ -1,0 +1,17 @@
+20 DOWN
+30 A
+40 A
+41 wait lobby
+60 event home
+70 event back
+200 shot message lobby_after_home
+210 A
+220 wait online
+230 A
+240 wait lobby
+400 shot lobby lobby_again
+410 B
+420 wait online
+430 B
+440 wait main
+450 START

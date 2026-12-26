@@ -15,6 +15,7 @@ void autotest_note(const char *s);
 void platform_test_event(APT_HookType type); // as if the system had sent it
 void autotest_end(void);
 void autotest_missed(uint32_t frames, uint32_t refreshes, float ms);
+void autotest_frame(void); // before the game runs a frame, also in a replay
 void autotest_next(uint32_t game_frame); // before the buttons for that frame are read
 void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *picture); // Screen, or -1 for a plain page; every refresh
 void autotest_sound(const int16_t *stereo, size_t n); // remembers the loudest sample

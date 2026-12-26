@@ -95,6 +95,8 @@ const char *network_up(unsigned user) {
     return NULL;
 }
 
+bool network_used(unsigned user) { return users & user; }
+
 void network_down(unsigned user) {
     if (!users) return;
     users &= ~user;
@@ -140,14 +142,6 @@ bool ask_nametag(char *out, size_t size, const char *current) {
     return ask(&kb, out, size, current, "Nametag, 1 to 12 letters");
 }
 
-bool ask_code(char *out, size_t size) {
-    SwkbdState kb;
-    swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, LINK_CODE_MAX);
-    swkbdSetFeatures(&kb, SWKBD_DEFAULT_QWERTY);
-    swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
-    return ask(&kb, out, size, "", "Code shown on the Mac");
-}
-
 // --- SD writes --------------------------------------------------------------
 
 static Thread thread;
@@ -156,6 +150,12 @@ static bool busy, quit; // atomic
 static const char *job_path, *failed; // failed: atomic
 static void *job_data;
 static size_t job_len, job_cap;
+static SaveSession *job_session; // NULL: an ordinary file
+static uint32_t job_frame;
+
+static bool write_job(void) {
+    return job_session ? saveinfo_write(job_session, job_path, job_data, job_len, job_frame) : file_save(job_path, job_data, job_len);
+}
 
 static void writer(void *arg) {
     (void)arg;
@@ -164,9 +164,9 @@ static void writer(void *arg) {
         if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) {
             u64 start = platform_ms();
 #ifdef AUTOTEST
-            bool ok = !autotest_card_full && file_save(job_path, job_data, job_len);
+            bool ok = !autotest_card_full && write_job();
 #else
-            bool ok = file_save(job_path, job_data, job_len);
+            bool ok = write_job();
 #endif
             diag_event(DIAG_E_SAVE, ok ? (s32)job_len : -1, (s32)(platform_ms() - start), ok ? "written, bytes, ms" : "write failed");
             if (!ok) __atomic_store_n(&failed, job_path, __ATOMIC_RELEASE);
@@ -185,7 +185,9 @@ bool writer_init(void) {
     return thread != NULL;
 }
 
-bool writer_submit(const char *path, const void *data, size_t len) {
+bool writer_submit(const char *path, const void *data, size_t len) { return writer_submit_save(path, data, len, NULL, 0); }
+
+bool writer_submit_save(const char *path, const void *data, size_t len, SaveSession *s, uint32_t frame) {
     if (!thread || __atomic_load_n(&busy, __ATOMIC_ACQUIRE) || __atomic_load_n(&failed, __ATOMIC_ACQUIRE)) return false;
     if (len > job_cap) {
         void *p = realloc(job_data, len);
@@ -195,6 +197,8 @@ bool writer_submit(const char *path, const void *data, size_t len) {
     }
     memcpy(job_data, data, len);
     job_path = path;
+    job_session = s;
+    job_frame = frame;
     job_len = len;
     __atomic_store_n(&busy, true, __ATOMIC_RELEASE);
     LightEvent_Signal(&wake);

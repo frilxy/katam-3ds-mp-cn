@@ -42,7 +42,11 @@ typedef struct {
     bool visible; // in the room the local player sees
 } AppPlayerPos;
 
+#ifdef REAL_GAME // what only the test pattern needs is then not compiled
+#define app_is_stub false
+#else
 extern const bool app_is_stub; // true: no ROM needed
+#endif
 extern const char app_name[];
 
 // On failure returns false and puts one readable sentence in err.
@@ -62,6 +66,10 @@ uint32_t app_audio_rate(void); // Hz in GBA time, constant while running
 // Cartridge save memory as the game sees it now.
 size_t app_sram_size(void); // valid before app_init()
 const uint8_t *app_sram(void);
+// Differs from the last frame's if the save memory does, also after app_state_load(). Weak: NULL in older game libraries.
+uint32_t app_sram_version(void) __attribute__((weak));
+// Online: the game has reached its end and only its own menus would follow. Part of the state, so it can be rolled back.
+bool app_session_over(void) __attribute__((weak));
 
 // Whole simulation state, for rollback. The size is constant after app_init().
 size_t app_state_size(void);

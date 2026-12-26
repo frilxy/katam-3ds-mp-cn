@@ -20,22 +20,22 @@
 800 START
 810 hold A
 1500 shot game online_sound
-1510 touch 60 205
+1510 touch 82 210
 1520 shot game reported
 1570 shot game still_saved
-1600 touch 250 205
-1620 touch 80 140
+1600 touch 238 210
+1620 touch 82 210
 1630 hold -
 1640 B
 1655 A
 1700 START
 1720 hold A
 2700 shot game single_sound
-2705 touch 250 205
+2705 touch 238 210
 2770 shot paused paused
-2775 touch 235 140
-2800 touch 250 205
-2820 touch 80 140
+2775 touch 238 210
+2800 touch 238 210
+2820 touch 82 210
 2825 hold -
 2840 shot main main_again
 2850 START

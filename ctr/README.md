@@ -31,7 +31,15 @@ also in `/3ds/katam/speedtest.txt`.
 **Single Player** starts the game. It saves by itself at the usual moments, for example when you enter a
 new room. To go back to the menu, open the log with ZL + ZR + START + SELECT and touch **Leave game**.
 
-**Multiplayer** is not in the first version; the menu says so. In later versions it needs a server. One person runs it on a computer, see `server/README.md`.
+**Multiplayer** is for 2 to 4 consoles over the internet or your own network. It needs a server: one person runs it on a computer, see
+`server/README.md`.
+
+Online games have their own saves. Player 1's online save is shared at the start, and everybody plays on from it.
+If player 1 leaves, the others go on, and their progress stays on their consoles. When you then start a game as player 1
+and your console holds such a group game that may be newer than your own, the app asks which one to continue. The
+other one is never deleted: it stays on the SD card as `online-kept-1.sav`, `-2` and so on.
+
+The menus work with the buttons and by touch.
 
 1. Choose **Multiplayer**, then **Enter server address**, and type what the host gives you. It looks like
    `203.0.113.5`, sometimes with a port: `203.0.113.5:27885`. The app remembers it.
@@ -82,4 +90,11 @@ menu is open. All three are also buttons of the game, so avoid that combination,
 A report holds your button presses, your save, timings and pictures of both screens. It holds no names or
 network addresses. Do not send `link.key` from that folder.
 
+**Debug link** in Settings sends the logs and reports to a computer in your own network. It is for testing and
+off at first. Start `python3 tools/devlink.py pair` on the computer, switch the link on, and compare the number
+on both screens: A if it is the same, B if not. The computer can only read logs, not change the console.
+
 If a red notice says that the game is not saved, the SD card is full or locked. The app keeps trying.
+
+The logs always leave 8 MB of the SD card free for saves. On a card that is nearly full, logging stops and
+problem reports fail.

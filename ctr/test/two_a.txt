@@ -16,8 +16,8 @@
 3900 stats
 4490 hold -
 4500 shot game a_alone
-4510 touch 250 205
-4550 touch 80 140
+4510 touch 238 210
+4550 touch 82 210
 4620 shot online a_left
 4630 B
 4650 START

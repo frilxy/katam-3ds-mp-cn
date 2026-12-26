@@ -3,7 +3,7 @@
 #include "../../../port/ppu/ppu_port.h"
 #include "../../../probe/gbamap.h"
 #include "input.h"
-#include "screens.h"
+#include "ui_draw.h"
 #include "video.h"
 #include <malloc.h>
 #include <stdio.h>
@@ -28,6 +28,10 @@ extern void CtrCleanZeroPage(void); // port/ctr/app.c
 extern unsigned char gCtrZeroPageByHand;
 #pragma weak CtrCleanZeroPage
 #pragma weak gCtrZeroPageByHand
+extern void PpuGlideSet(bool on);
+extern void PpuGlideOffset(int kirby, int *dx, int *dy);
+#pragma weak PpuGlideSet
+#pragma weak PpuGlideOffset
 extern u8 sub_080551FC(void *kirby, u16 room, u8 x, u8 y); // the game's own warp
 #pragma weak sub_080551FC
 _Static_assert(SPEED_SCENES == 7, "six rooms and one mixed scene");
@@ -310,6 +314,21 @@ static bool scene(int i) {
 
 static void zero_by_hand(bool on) { gCtrZeroPageByHand = on; }
 
+static void misplace(void) {
+    // To both sides: a wall may push one of them back at once.
+    for (int s = 1; s < 4; s++) *(s32 *)(0x02020EE0 + s * 0x1A8 + 0x40) += (s & 1 ? -16 : 16) * 256;
+}
+
+static bool gliding(void) {
+    bool any = false;
+    for (int i = 0; i < 4; i++) {
+        int dx, dy;
+        PpuGlideOffset(i, &dx, &dy);
+        any |= dx || dy;
+    }
+    return any;
+}
+
 static void bench_line(const char *line) { speedtest_say(false, " %s", line); }
 
 static bool renderer(void) {
@@ -321,46 +340,29 @@ static bool renderer(void) {
 
 // --- Page -------------------------------------------------------------------------
 
-static void draw_test(void) {
-    char s[64];
-    float done = speedtest_progress();
+static UiView view;
+
+static unsigned show(void) { // returns what was tapped, MK_*
+    touchPosition t = {0};
+    bool down = input_held() & KEY_TOUCH;
+    if (down) input_touch(&t);
+    const MapInput finger = {down, (int16_t)t.px, (int16_t)t.py};
+    Menu none = {0};
+    view.icon = UI_ICON_SETTINGS;
     video_begin();
-    video_top(NAVY);
-    text_center(200, 60, 0.8f, WHITE, "Speed test");
-    text_center(200, 100, 0.55f, GREY, speedtest_stage());
-    box(60, 130, 280, 16, PANEL);
-    box(60, 130, 280 * done, 16, YELLOW);
-    snprintf(s, sizeof s, "%.0f%%", done * 100);
-    text_center(200, 152, 0.5f, GREY, s);
-    video_bottom(NAVY);
-    text_center(160, 90, 0.55f, WHITE, "This takes up to 90 seconds.");
-    text_center(160, 120, 0.55f, GREY, "B: cancel");
+    int tapped = ui_draw(&view, &finger, 0);
     video_end();
+    return ui_keys(&view, tapped, &none);
 }
 
-#define TOP_LINES 16
-
-static void draw_results(void) {
-    video_begin();
-    video_top(NAVY);
-    // The verdicts and the table fill the top screen, the rest goes below.
-    int first = 0;
-    while (first < speedtest_line_count() && !strchr(speedtest_line(first), '\t')) first++;
-    if (first == speedtest_line_count()) first = 0; // stopped before there was a table
-    for (int i = 0; i < speedtest_line_count(); i++) {
-        const char *line = speedtest_line(i), *tab = strchr(line, '\t');
-        char name[64];
-        bool below = i >= TOP_LINES;
-        if (i == TOP_LINES) video_bottom(NAVY);
-        float y = below ? 14 + 14 * (float)(i - TOP_LINES) : 8 + 13.5f * (float)i + (i >= first ? 4 : 0);
-        snprintf(name, sizeof name, "%.*s", tab ? (int)(tab - line) : 63, line);
-        text(20, y, 0.46f, i < first ? YELLOW : WHITE, name);
-        if (tab) text(180, y, 0.46f, WHITE, tab + 1);
-    }
-    if (speedtest_line_count() <= TOP_LINES) video_bottom(NAVY);
-    text_wrap(20, 180, 0.46f, WHITE, 280, "Everything is in /3ds/katam/speedtest.txt");
-    text_wrap(20, 205, 0.5f, GREY, 280, "A: back");
-    video_end();
+static void results(const char *why) {
+    char body[sizeof view.text] = "";
+    size_t n = 0;
+    // The verdicts come first, then the table. All of it is in the file.
+    for (int i = 0; !why && i < speedtest_line_count() && !strchr(speedtest_line(i), '\t') && n < 140; i++)
+        n += (size_t)snprintf(body + n, sizeof body - n, "%.70s\n", speedtest_line(i));
+    if (!why) snprintf(body + n, sizeof body - n, "\nEverything is in /3ds/katam/speedtest.txt");
+    ui_page(&view, "Speed test", why ? why : body, "Back", NULL);
 }
 
 void speedtest_page(const SpeedGame *game) {
@@ -374,22 +376,27 @@ void speedtest_page(const SpeedGame *game) {
         .wide_set = app_wide_set, .get_picture = app_picture,
         .scenes = sub_080551FC ? ROOMS + 1 : 0, .scene = scene,
     };
+    if (PpuGlideSet && PpuGlideOffset) host.glide_set = PpuGlideSet, host.misplace = misplace, host.gliding = gliding;
     if (CtrCleanZeroPage && &gCtrZeroPageByHand && gbamap_has_zero_page && gbamap_has_zero_page())
         host.zero_check = CtrCleanZeroPage, host.zero_by_hand = zero_by_hand;
     const char *why = speedtest_start(&host, game);
+    bool shown = false;
+    unsigned tapped = 0;
     while (aptMainLoop()) {
         video_wait_refresh();
         input_scan();
         u32 down = input_down();
         if (speedtest_running()) {
-            if (down & KEY_B) speedtest_cancel();
+            if (down & KEY_B || tapped & MK_B) speedtest_cancel();
             else speedtest_step();
-            draw_test();
+            ui_page(&view, "Speed test", speedtest_stage(), NULL, "Cancel");
+            view.progress = (int)(speedtest_progress() * 100);
         } else {
-            if (down & (KEY_A | KEY_B)) break;
-            if (why) draw_plain("Speed test", why, "A: back");
-            else draw_results();
+            if (shown && (down & (KEY_A | KEY_B) || tapped & MK_A)) break;
+            if (!shown) results(why);
+            shown = true;
         }
+        tapped = show();
     }
     speedtest_cancel(); // the program is being closed
     video_forget_refreshes();

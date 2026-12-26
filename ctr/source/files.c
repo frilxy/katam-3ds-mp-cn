@@ -1,7 +1,9 @@
 #include "files.h"
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -19,12 +21,31 @@ static bool exists(const char *p) {
     return stat(p, &st) == 0;
 }
 
+// Sure to be absent. A card that was taken out or cannot be read also makes stat() and fopen()
+// fail, partly with the same error: the folder has to be readable to its end, without the file in it.
+static bool absent(const char *path) {
+    char dir[PATH_LEN];
+    struct stat st;
+    const char *name = strrchr(path, '/');
+    if (stat(path, &st) == 0 || errno != ENOENT) return false;
+    if (!name) snprintf(dir, sizeof dir, "."), name = path;
+    else snprintf(dir, sizeof dir, "%.*s", name == path ? 1 : (int)(name - path), path), name++;
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool found = false;
+    struct dirent *e;
+    while (errno = 0, !found && (e = readdir(d)) != NULL) found = strcasecmp(e->d_name, name) == 0;
+    bool whole = errno == 0 || errno == ENOENT; // the 3DS library may report the end this way
+    closedir(d);
+    return whole && !found;
+}
+
 static bool with_suffix(char out[PATH_LEN], const char *path, const char *suffix) {
     return snprintf(out, PATH_LEN, "%s%s", path, suffix) < PATH_LEN;
 }
 
 static void repair(const char *path, const char *fresh, const char *bak) {
-    if (exists(path) || !exists(bak)) return;
+    if (!exists(bak) || !absent(path)) return; // rename() would delete what is at path
     if (!exists(fresh) || rename(fresh, path) != 0) rename(bak, path);
 }
 
@@ -70,7 +91,7 @@ FileResult file_load(const char *path, void *buf, size_t cap, size_t *len) {
     if (!with_suffix(fresh, path, ".new") || !with_suffix(bak, path, ".bak")) return FILE_IO_ERROR;
     repair(path, fresh, bak);
     FILE *f = fopen(path, "rb");
-    if (!f) return errno == ENOENT ? FILE_MISSING : FILE_IO_ERROR;
+    if (!f) return absent(path) && absent(bak) ? FILE_MISSING : FILE_IO_ERROR;
     size_t n = fread(buf, 1, cap, f);
     FileResult r = ferror(f) ? FILE_IO_ERROR : n == cap && fgetc(f) != EOF ? FILE_BAD_SIZE : FILE_OK;
     fclose(f);

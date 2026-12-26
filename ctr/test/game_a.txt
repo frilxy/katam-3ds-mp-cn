@@ -14,7 +14,7 @@
 13400 hold ZL+ZR+START+SELECT
 13404 hold -
 13430 touch 175 225
-13470 touch 80 140
+13470 touch 82 210
 13480 wait online
 13560 B
 13570 wait main

@@ -30,6 +30,9 @@ typedef struct {
     void (*picture_ticks)(uint32_t *convert, uint32_t *flush); // of the last picture(). May be NULL
     void (*wide_set)(bool on);         // app_wide_set() and app_picture(). NULL: a library without the wide view
     void (*get_picture)(AppPicture *);
+    void (*glide_set)(bool on);        // PpuGlideSet(). NULL: a library without gliding
+    void (*misplace)(void);            // moves the other players a little; the state is thrown away afterwards
+    bool (*gliding)(void);             // was somebody drawn away from his place in the frame drawn last?
     // The check of the page at address 0 that follows every simulated frame. NULL: this build has none.
     void (*zero_check)(void);
     void (*zero_by_hand)(bool);        // true: app_run_frame() leaves the check out

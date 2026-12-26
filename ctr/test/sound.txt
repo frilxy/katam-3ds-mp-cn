@@ -20,6 +20,6 @@
 2410 hold ZL+ZR+START+SELECT
 2414 hold -
 2430 touch 175 225
-2470 touch 80 140
+2470 touch 82 210
 2480 wait main
 2490 START

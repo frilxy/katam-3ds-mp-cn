@@ -124,6 +124,8 @@ bool nif_start_info(NifStart *out) {
     return true;
 }
 
+uint32_t nif_game_id(void) { return n.state == NIF_PLAYING ? (uint32_t)n.since | 1 : 0; }
+
 static uint16_t scripted(uint32_t frame, int slot) {
     uint32_t h = (frame / 40 + 1) * 2654435761u + (uint32_t)slot * 40503u;
     return (uint16_t)(h >> 16 & 0xF2); // directions and B

@@ -80,6 +80,8 @@ NifState nif_state(void);
 void nif_lobby(NifLobby *out);
 bool nif_request_start(const uint8_t *save, size_t len); // copied
 bool nif_start_info(NifStart *out);
+// Once NIF_PLAYING: the same on every console, different for every session. 0 = not known.
+uint32_t nif_game_id(void) __attribute__((weak));
 const char *nif_last_error(void); // one readable sentence, never NULL
 const char *nif_notice(void); // something the player should know that ends nothing; once, else NULL
 

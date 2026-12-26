@@ -1000,18 +1000,20 @@ static void failure_report(const struct crash_info *c, const char *reason)
     RSTORE(&G.report_status, cur.fd < 0 ? DIAG_REPORT_FAILED : DIAG_REPORT_SAVED);
 }
 
-static uint32_t wd_beat, wd_hung;
+static uint32_t wd_beat, wd_hung, wd_resumed;
 static uint64_t wd_since;
 static void watchdog(void)
 {
     uint32_t b = RLOAD(&G.beat);
-    if (b != wd_beat || !b || RLOAD(&G.paused)) {
+    uint32_t paused = ALOAD(&G.paused), resumed = RLOAD(&G.resumed);
+    if (b != wd_beat || !b || paused || resumed != wd_resumed) {
         if (wd_hung && b != wd_beat)
             note(DIAG_E_NOTE, (int32_t)((now_us - wd_since) / 1000), 0, "recovered from a hang (ms)");
-        wd_hung = 0; wd_beat = b; wd_since = now_us;
+        wd_hung = 0; wd_beat = b; wd_resumed = resumed;
+        wd_since = clock_us();      /* now_us may be from before this thread slept */
         return;
     }
-    if (wd_hung || now_us - wd_since < HANG_US) return;
+    if (wd_hung || now_us < wd_since + HANG_US) return;
     struct crash_info *c = &G.crash;
     wd_hung = 1;
     if (!acas(&G.crash_claim, 0, 1)) return;
