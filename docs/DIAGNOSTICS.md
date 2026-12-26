@@ -36,16 +36,18 @@ state snapshot, both screens, and the last 60 s in full detail. Play continues.
 
 ## Wireless link
 
-`tools/devlink.py` runs on the Mac. The console only makes outgoing connections, only to a Mac it was
-paired with by a code shown on the Mac, only on the local network, and only in development builds. It
-streams the live log, sends bundles to `logs/`, and can receive a new build. If the Mac is absent
-nothing changes: bundles wait on the SD card. A remote console keeps its bundles on SD, to be
-sent as a file.
+`tools/devlink.py` runs on a computer in the same local network. Off by default; the player switches it on in
+the settings. The console finds the computer by itself. The first time, both show the same six digits and the
+player confirms them once on the console; after that it connects without a question. It streams the live log
+and sends reports and the speed test's result to `logs/`. The computer can only receive: it cannot write files
+on the console, run anything or change the game. There is no traffic during an online game unless that is
+switched on too. If the computer is absent nothing changes: reports wait on the SD card. A remote console keeps
+its reports on SD, to be sent as a file. Details: `port/diag/LINK.md`.
 
-## On the Mac
+## On the computer
 
 - `tools/diag.py report <bundle>`: a plain summary, with likely causes first.
-- `tools/diag.py replay <bundle>`: runs it in the Mac build, checks each hash, stops at the first
+- `tools/diag.py replay <bundle>`: runs it in the build for the computer, checks each hash, stops at the first
   difference or at the reported frame, and can write pictures and state.
 - `tools/diag.py symbolize <bundle>`: addresses to function, file and line, using the ELF kept for
   that build hash in `build/symbols/`.
