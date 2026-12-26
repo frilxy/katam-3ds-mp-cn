@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/ucontext.h>
 #include "diag_int.h"
 
@@ -143,6 +144,14 @@ void port_sample(int32_t *wifi, int32_t *battery, uint32_t *free_kb) { *wifi = -
 int port_default_screen(int which, uint16_t *dst) { (void)which; (void)dst; return 0; }
 int port_net_allowed(uint32_t ip) { return ip >> 24 == 127; }
 const char *port_default_dir(void) { return "diag"; }
+
+int port_free_bytes(uint64_t *bytes)
+{
+    struct statvfs s;
+    if (statvfs(G.dir, &s)) return -1;
+    *bytes = (uint64_t)s.f_bavail * s.f_frsize;
+    return 0;
+}
 
 int port_places(struct port_place *out, int cap, uint16_t port)     /* DIAG_TEST_PORTS: "1234,1235" */
 {

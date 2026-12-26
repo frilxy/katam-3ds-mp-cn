@@ -140,6 +140,7 @@ int port_net_allowed(uint32_t ip_host_order);   /* on our own local network? */
 struct port_place { uint32_t ip; uint16_t port; };
 int port_places(struct port_place *out, int cap, uint16_t port);
 const char *port_default_dir(void);
+int port_free_bytes(uint64_t *bytes);           /* on the card; 0 = known */
 /* Calls fn for each file in the folder, in any order, with its size, from the listing alone where the system
  * allows it: on the 3DS every look-up by name takes milliseconds. -1 = cannot be read. */
 int port_list(const char *dir, void (*fn)(void *user, const char *name, uint32_t size), void *user);

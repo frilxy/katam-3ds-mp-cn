@@ -77,11 +77,12 @@ struct diag_config {            /* everything is copied; zero or NULL = default 
     const char *settings;       /* "key=value" lines; no personal data */
     const char *app_path;       /* not used */
     const struct diag_supplier *supplier;
-    uint32_t total_limit;       /* bytes on the card, default 64 MB */
+    uint32_t total_limit;       /* bytes on the card for all logs together, default 64 MB */
     uint32_t slow_frame_us;     /* work above this is a slow frame, default 16700 */
     uint32_t dev_link;          /* 0 = link code never runs. Set it only in development builds */
     int32_t core;               /* 3DS core of the writer: 1..3, or 0 = try 2, then 1, then 0 */
-    /* Sees every diag_event while diagnostics run, on the caller's thread: for a log on the screen. Must be quick. */
+    /* Sees every diag_event while diagnostics run, on the caller's thread, and one line from the
+     * writer thread if the card is nearly full: for a log on the screen. Must be quick. */
     void (*on_event)(enum diag_event e, int32_t a, int32_t b, const char *text);
 };
 

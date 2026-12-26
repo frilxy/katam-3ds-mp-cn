@@ -38,7 +38,10 @@ $(OUT)/libdiag.a: $(OBJ)
 	$(T)ar rcs $@ $(OBJ)
 
 HDR := $(wildcard *.h test/*.h) $(ROOT)/net/rollback.h
+CARDSRC := $(CORE) diag_host.c test/test_card.c
 host: $(OUT)/test_diag $(OUT)/test_asan
+$(OUT)/test_card: $(CARDSRC) $(HDR) Makefile
+	$(HOSTCC) $(HOST) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -include test/card.h $(CARDSRC) -o $@
 $(OUT)/test_diag: $(HOSTSRC) $(HDR) Makefile
 	$(HOSTCC) $(HOST) -O2 $(HOSTSRC) -o $@
 $(OUT)/test_asan: $(HOSTSRC) $(HDR) Makefile
@@ -46,7 +49,7 @@ $(OUT)/test_asan: $(HOSTSRC) $(HDR) Makefile
 $(OUT)/test_tsan: $(HOSTSRC) $(HDR) Makefile
 	$(HOSTCC) $(HOST) -O1 -fsanitize=thread $(HOSTSRC) -o $@
 
-programs: host $(OUT)/test_tsan
+programs: host $(OUT)/test_tsan $(OUT)/test_card
 test: programs
 	python3 $(ROOT)/tools/tests/run.py
 

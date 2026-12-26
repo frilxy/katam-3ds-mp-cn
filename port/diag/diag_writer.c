@@ -13,7 +13,8 @@ enum { TICK_MS = 25, FLUSH_US = 1000000, SYNC_US = 2000000, HANG_US = 3000000, M
     KEEP_FILES = 30, KEEP_PLAIN = 10, TIDY_US = 250000, TIDY_PLAY_US = 2000000,
     ENC_SIZE = 8192, ENC_FULL = ENC_SIZE - 1024, HISTORY = 256 * 1024, BLOB_PART = 32768,
     SLOW_FRAMES = 10, UNDERRUNS = 3, MANUAL_REPORTS = 12, AUTO_REPORTS = 6, MAX_STRINGS = 32,
-    FLOOD_KINDS = 64, FLOOD_MAX = 16 };
+    FLOOD_KINDS = 64, FLOOD_MAX = 16,
+    RESERVE = 10 << 20, LOOK_BYTES = 1 << 20, LOOK_US = 60000000 };
 
 /* ---- encoder: one per ring, plus one for frame timings and one for the writer's own records */
 
@@ -134,12 +135,15 @@ static void remove_file(uint32_t i)
 
 /* What goes first: markers without a log, then logs without a report, then sent, then unsent ones; of each the
  * oldest. Not the file being sent. Returns file_count if there is none. */
+static uint32_t rank_of(const struct entry *e)
+{ return !(e->has & HAS_KDG) ? 0 : is_plain(e) ? 1 : e->has & HAS_SNT ? 2 : 3; }
+
 static uint32_t pick_victim(void)
 {
     uint32_t best = file_count, best_rank = 0, sending = RLOAD(&link_sending);
     for (uint32_t i = 0; i < file_count; i++) {
         const struct entry *e = &files[i];
-        uint32_t rank = !(e->has & HAS_KDG) ? 0 : is_plain(e) ? 1 : e->has & HAS_SNT ? 2 : 3;
+        uint32_t rank = rank_of(e);
         if (e->number == sending) continue;
         if (best == file_count || rank < best_rank || (rank == best_rank && e->number < files[best].number)) {
             best = i;
@@ -158,6 +162,52 @@ static void make_room(uint32_t need)
         if (i == file_count) return;
         remove_file(i);
     }
+}
+
+/* ---- space on the card. The game must always be able to save, so the log leaves RESERVE free. That is 2 MB more
+ * than the 8 MB it promises, for what the byte count does not see: partly used clusters, the markers, and other
+ * programs between two looks. */
+
+static int64_t room;                        /* what the log may still write; negative: it is in the reserve */
+static uint32_t room_known, since_look, told;
+static uint64_t last_look;
+
+static void look_at_space(void)
+{
+    uint64_t bytes = 0;
+    room_known = !port_free_bytes(&bytes);
+    room = room_known ? (int64_t)bytes - RESERVE : INT64_MAX / 2;
+    since_look = 0;
+    last_look = now_us;
+}
+
+/* Deletes old logs, up to the given rank, until there is room again. Unknown room: all of them. */
+static int give_back(uint32_t need, uint32_t up_to)
+{
+    int gone = 0;
+    while (!room_known || room < need) {
+        uint32_t i = pick_victim();
+        if (i == file_count || rank_of(&files[i]) > up_to) break;
+        room += files[i].size;
+        remove_file(i);
+        gone = 1;
+    }
+    if (gone) look_at_space();
+    return room_known && room >= need;
+}
+
+/* For a new log, only those go that nobody asked for or that were sent. */
+static int have_room(uint32_t need)
+{
+    if (since_look > LOOK_BYTES || now_us - last_look > LOOK_US) look_at_space();
+    return !room_known || room >= need || give_back(need, 2);
+}
+
+static void tell_player(void)
+{
+    if (told) return;
+    told = 1;
+    if (G.on_event) G.on_event(DIAG_E_NOTE, 0, 0, "SD card nearly full: logging stopped");
 }
 
 /* At most one old file at a time, seldom during a game, never during an online one. */
@@ -230,6 +280,9 @@ static int write_all(const void *data, uint32_t len)
 {
     const uint8_t *p = data;
     DISK();
+    room -= len;
+    since_look += len;
+    errno = 0;
     while (len) {
         int n = (int)write(cur.fd, p, len);
         if (n <= 0) return 0;
@@ -256,10 +309,8 @@ static void history_add(const uint8_t *h, const uint8_t *body, uint32_t len)
 static void open_file(const char *kind);
 
 enum { NORMAL, DETAIL, MUST };
-static void emit(int type, uint32_t thread, int importance, const uint8_t *body, uint32_t len)
+static void chunk_header(uint8_t *h, int type, uint32_t thread, int importance, const uint8_t *body, uint32_t len)
 {
-    uint8_t h[FMT_CHUNK_HEADER];
-    if (cur.fd < 0 && !cur.failed && type != CH_HEADER) open_file("app");
     put_u32(h, FMT_SYNC);
     h[4] = (uint8_t)type;
     h[5] = (uint8_t)thread;
@@ -268,7 +319,67 @@ static void emit(int type, uint32_t thread, int importance, const uint8_t *body,
     put_u32(h + 8, cur.seq++);
     put_u32(h + 12, len);
     put_u32(h + 16, diag_crc32(diag_crc32(0, h, 16), body, len));
+}
 
+/* No more logging until the next session. keep: the file ends properly and stays. */
+static void stop_log(int keep)
+{
+    char path[192], t[80];
+    uint8_t h[FMT_CHUNK_HEADER];
+    struct entry e;
+    if (cur.fd < 0) return;
+    if (keep) {
+        uint32_t n = (uint32_t)snprintf(t, sizeof t, "reason=SD card nearly full\ntruncated=1\n");
+        chunk_header(h, CH_END, 0, MUST, (uint8_t *)t, n);
+        if (write_all(h, sizeof h)) write_all(t, n);
+        DISK();
+        fsync(cur.fd);
+    }
+    ASTORE(&cur_number, 0);
+    close(cur.fd);
+    cur.fd = -1;
+    cur.failed = 1;
+    for (int k = 0; k < 4; k++) {
+        if (keep && 1 << k != HAS_RUN) continue;
+        side_name(path, sizeof path, cur.leaf, exts[k]);
+        DISK();
+        unlink(path);
+    }
+    if (keep && parse_name(cur.leaf, &e)) {
+        e.size = cur.size;
+        if (cur.manual || cur.automatic) { e.has |= HAS_REP; AADD(&G.reported, 1); }
+        add_entry(&e);
+    }
+    cur.size = 0;
+    hist_tail = hist_head;
+    tell_player();
+}
+
+/* Too little space, also when the card just takes fewer bytes without an error: old logs go, oldest first, then
+ * this one. Another error, such as a card that was taken out: deleting would not help, so give up after a while.
+ * The reader skips the torn chunk. */
+static void write_failed(void)
+{
+    int full = errno == ENOSPC || !errno;
+    disk_errors++;
+    look_at_space();
+    if (full || (room_known && room < 0)) {
+        int wrong = room >= LOOK_BYTES;             /* full, but the number says otherwise: trust the error */
+        if (wrong) room_known = 0;
+        if (!give_back(LOOK_BYTES, 3) || wrong) stop_log(0);
+    } else if (disk_errors > 20) {
+        ASTORE(&cur_number, 0);
+        close(cur.fd);
+        cur.fd = -1;
+        cur.failed = 1;
+    }
+}
+
+static void emit(int type, uint32_t thread, int importance, const uint8_t *body, uint32_t len)
+{
+    uint8_t h[FMT_CHUNK_HEADER];
+    if (cur.fd < 0 && !cur.failed && type != CH_HEADER) open_file("app");
+    chunk_header(h, type, thread, importance, body, len);
     if (type != CH_BLOB) {
         static uint8_t whole[FMT_CHUNK_HEADER + 20000];
         if (len + FMT_CHUNK_HEADER <= sizeof whole) {
@@ -282,14 +393,8 @@ static void emit(int type, uint32_t thread, int importance, const uint8_t *body,
     if (importance == DETAIL && (after > limit * 3 / 8 || hist_head != hist_tail)) { history_add(h, body, len); return; }
     if (after > (importance == MUST ? limit * 3 / 4 : limit * 5 / 8)) { cur.truncated = 1; return; }
     make_room(len + FMT_CHUNK_HEADER);
-    if (!write_all(h, sizeof h) || !write_all(body, len)) {
-        /* Card full of other things, or removed. Drop our oldest file and try again next time; the
-         * reader skips the torn chunk. */
-        disk_errors++;
-        uint32_t i = pick_victim();
-        if (i < file_count) remove_file(i);
-        if (disk_errors > 20) { ASTORE(&cur_number, 0); close(cur.fd); cur.fd = -1; cur.failed = 1; }
-    }
+    if (!have_room(len + FMT_CHUNK_HEADER)) { stop_log(1); return; }
+    if (!write_all(h, sizeof h) || !write_all(body, len)) write_failed();
 }
 
 static void end_run(struct enc *e)
@@ -409,6 +514,8 @@ static void open_file(const char *kind)
     cur.fd = -1;
     cur.is_game = e.kind == 1;
     make_room(1 << 20);
+    look_at_space();
+    if (!have_room(1 << 18)) { cur.failed = 1; tell_player(); return; }
     for (int tries = 0; cur.fd < 0 && tries < 8; tries++) {     /* never an existing file */
         uint64_t t = port_time();
         if (port_random(&e.uid, 4)) e.uid = diag_crc32((uint32_t)t, &t, 8);
@@ -427,7 +534,7 @@ static void open_file(const char *kind)
     h[8] = FMT_VERSION;
     h[10] = FMT_FILE_HEADER;
     put_u32(h + 12, e.uid);
-    write_all(h, FMT_FILE_HEADER);
+    if (!write_all(h, FMT_FILE_HEADER)) { write_failed(); if (cur.fd < 0) return; }
     hist_head = hist_tail = 0;
     ASTORE(&cur_size, 0);
     ASTORE(&cur_number, cur.number);
@@ -443,7 +550,8 @@ static void history_dump(void)
         for (uint32_t i = 0; i < n; i++) t[i] = history[(hist_tail + i) % HISTORY];
         if (cur.size + n > (uint64_t)G.total_limit * 3 / 4) break;
         make_room(n);
-        if (!write_all(t, n)) { disk_errors++; break; }
+        if (!have_room(n)) { stop_log(1); break; }
+        if (!write_all(t, n)) { write_failed(); break; }
         hist_tail += n;
     }
     hist_tail = hist_head;
@@ -578,6 +686,7 @@ static void report_begin(const char *reason, int automatic)
     int n = snprintf(t, sizeof t, "id=%lu\nautomatic=%d\nreason=%.64s\nframe=%lu\ntime_us=%llu\n",
         (unsigned long)rep.id, automatic, reason, (unsigned long)RLOAD(&G.frame), (unsigned long long)now_us);
     emit(CH_REPORT, 0, MUST, (uint8_t *)t, (uint32_t)n);
+    if (cur.fd < 0) { RSTORE(&G.report_status, DIAG_REPORT_FAILED); return; }
     sync_file();
     touch(cur.leaf, ".rep");
     AADD(&G.reported, 1);
@@ -874,7 +983,7 @@ static void failure_report(const struct crash_info *c, const char *reason)
     rep.stage = 0;
     capture_unsafe();
     sync_file();
-    RSTORE(&G.report_status, DIAG_REPORT_SAVED);
+    RSTORE(&G.report_status, cur.fd < 0 ? DIAG_REPORT_FAILED : DIAG_REPORT_SAVED);
 }
 
 static uint32_t wd_beat, wd_hung;
@@ -910,7 +1019,7 @@ void writer_emergency(void)
     open_file("crash");
     write_crash(&G.crash);
     sync_file();
-    touch(cur.leaf, ".rep");
+    if (cur.fd >= 0) touch(cur.leaf, ".rep");
 }
 
 /* ---- the link asks for parts of the open file here */
@@ -1055,7 +1164,7 @@ int diag_init(const struct diag_config *c)
     G.ready = G.last_run_failed = G.misuse = G.report_status = G.capture = G.paused = G.beat = 0;
     G.stack2_size = 0;
     G.session_pending = G.crash_claim = G.crash_state = G.stop_writer = 0;
-    disk_errors = slow_n = underrun_n = 0;
+    disk_errors = slow_n = underrun_n = told = 0;
     wd_beat = wd_hung = 0;
     wd_since = 0;
     memset(&cur, 0, sizeof cur);

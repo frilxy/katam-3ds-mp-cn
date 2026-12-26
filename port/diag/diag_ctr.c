@@ -238,6 +238,14 @@ int port_list(const char *dir, void (*fn)(void *, const char *, uint32_t), void 
 
 const char *port_default_dir(void) { return "sdmc:/3ds/katam/diag"; }
 
+int port_free_bytes(uint64_t *bytes)
+{
+    FS_ArchiveResource r;
+    if (R_FAILED(FSUSER_GetSdmcArchiveResource(&r)) || !r.clusterSize) return -1;
+    *bytes = (uint64_t)r.freeClusters * r.clusterSize;
+    return 0;
+}
+
 /* The framebuffers stand on their side: columns from the left, each from the bottom up. */
 int port_default_screen(int which, uint16_t *dst)
 {
