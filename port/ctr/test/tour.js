@@ -1,5 +1,6 @@
 // Records a long, varied four-player session in the node build for the console to repeat.
-//   node tour.js <out.bin> <frames> <seed> <plan>
+//   node tour.js <out.bin> <frames> <seed> <plan> [players, default 4] [cpu]
+// With `cpu` people leave and come back all the time: the CPU takes over changing slots.
 // Plans:
 //   random     random play, the game's own warp sends the Kirbys through random doors
 //   doors      the same through the whole list of doors in order, 150 frames each
@@ -12,8 +13,8 @@
 // File: "TOU2", frames, seed, player mask; then per frame 4 buttons, CPU mask, 4 warps (room, x, y;
 // room 0xFFFF = none), the 12 parts of the desync check after the frame, 12 writes (address, word).
 const fs = require('fs'), path = require('path');
-const { Core, ROOT, players, doors, tourist, tasks, fn } = require('../../core/tests/core.js');
-const [, , file, framesArg, seedArg, plan] = process.argv;
+const { Core, ROOT, cpuPlan, players, doors, tourist, tasks, fn } = require('../../core/tests/core.js');
+const [, , file, framesArg, seedArg, plan, playersArg, leaving] = process.argv, MASK = (1 << Number(playersArg || 4)) - 1;
 const frames = Number(framesArg), seed = Number(seedArg || 1), WRITES = 12, SIZE = 76 + WRITES * 8;
 const types = fs.readFileSync(path.join(ROOT, 'build/web/port-src/include/constants/object_types.h'), 'utf8');
 const typeName = new Map([...types.matchAll(/^#define\s+OBJ_(\w+)\s+(0x[0-9A-Fa-f]+)/gm)].map((m) => [Number(m[2]), m[1]]));
@@ -47,9 +48,9 @@ function survey(c, list) {
 (async () => {
     const c = await Core.open(), list = doors(c), next = players(seed), out = Buffer.alloc(16 + frames * SIZE);
     const where = ['abilities', 'bosses', 'last', 'stars', 'maps'].includes(plan) ? survey(c, list) : null;
-    c.start(15, 0, seed);
+    c.start(MASK, 0, seed);
     out.write('TOU2');
-    [frames, seed, 15].forEach((v, i) => out.writeUInt32LE(v, 4 + 4 * i));
+    [frames, seed, MASK].forEach((v, i) => out.writeUInt32LE(v, 4 + 4 * i));
     let at, writes, notes = [];
     const warp = (i, d) => {
         const ok = c.m._NodeWarp(i, ...d);
@@ -187,12 +188,13 @@ function survey(c, list) {
     };
     const step = plans[plan || 'random']();
     const abilities = new Set(), rooms = new Set(), kinds = new Set(), hp = [0, 0, 0, 0];
+    const cpus = leaving ? cpuPlan(seed) : null;
     let deaths = 0;
     for (let f = 0; f < frames; f++) {
         at = out.subarray(16 + f * SIZE, 16 + (f + 1) * SIZE);
         writes = 0;
         for (let i = 0; i < 4; i++) at.writeUInt16LE(0xFFFF, 12 + i * 4);
-        const k = next(), cpu = f > frames * 0.85 && !where ? 2 : 0; // the second player leaves
+        const k = next(), cpu = cpus ? cpus() & MASK : f > frames * 0.85 && !where ? 2 : 0; // the second player leaves
         step(f, k);
         k.forEach((v, i) => at.writeUInt16LE(v, i * 2));
         at[8] = cpu;

@@ -159,6 +159,7 @@ bool app_init(const AppInit *in, char *err, size_t err_size)
     // The game runs on a stack of its own: a hang report must show that one too. The app starts
     // diagnostics before any game.
     diag_second_stack(sStack, sizeof sStack);
+    gCtrMix = false; // booting makes no sound, also when an earlier game left this on
     OnGameStack(Boot);
     sInit.rom = sInit.sram = NULL; // not ours to keep
     CtrCleanZeroPage();
@@ -314,6 +315,7 @@ bool app_player_pos(int slot, AppPlayerPos *out)
 
 size_t app_sram_size(void) { return CTR_SRAM_SIZE; }
 const uint8_t *app_sram(void) { return (const u8 *)GBA_SRAM_BASE; }
+uint32_t app_sram_version(void) { return sSramVersion; } // equal numbers mean equal save memory
 
 // ---- Snapshots -------------------------------------------------------------------------------
 
@@ -387,6 +389,7 @@ void app_state_load(const void *src)
 }
 
 uint64_t app_state_hash(void) { return KatamStateHash(NULL); }
+bool app_session_over(void) { return KatamSessionOver(); }
 
 // ---- What the shared platform code asks of its host --------------------------------------------
 

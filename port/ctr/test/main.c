@@ -11,8 +11,8 @@
 //     rollback N D     N frames of single play, each drawn and again as a replay after a D-frame detour
 //     junk 0|1         fill the unused stack before replayed frames (default 1)
 //     online N         N frames as slot 0 and again as slot 1, same input; hashes must match
-//     tour S D N       repeat tourN.bin (test/tour.js) as slot S, comparing with what the node build
-//                      got; D > 0 checks each frame like rollback
+//     tour S D N [M]   repeat tourN.bin (test/tour.js), or its first M frames, as slot S, comparing with
+//                      what the node build got; D > 0 checks each frame like rollback
 //     bench F D N      from frame F: N times restore, D replayed frames with snapshots, one drawn frame,
 //                      results in bench.txt
 //     wide 0|1         the wide view (default 0); must not change anything but the picture
@@ -31,7 +31,7 @@
 #include "gbamap.h"
 
 #define DIR_ "sdmc:/3ds/katam/"
-extern bool gCtrNoSoundDevice, gCtrMix;
+extern bool gCtrNoSoundDevice;
 extern u32 gCtrStackFill;
 extern char gCtrLog[4096];
 u32 CtrStateAddress(u32 at);
@@ -201,7 +201,6 @@ static void sound(u32 n, const char *file)
     char name[64];
     u32 h = 2166136261u;
     read_keys(file);
-    gCtrMix = false; // left on by an earlier game, it makes the start mix one block more than the first game's
     if (!start(false, 0, 0)) return;
     snprintf(name, sizeof name, DIR_ "sound-%s.txt", file);
     FILE *each = fopen(name, "w");
@@ -304,12 +303,13 @@ struct TourFrame {
     struct { u32 address, word; } write[12];
 };
 
-static void tour(int slot, u32 depth, u32 number)
+static void tour(int slot, u32 depth, u32 number, u32 most)
 {
     char name[64];
     static struct TourFrame now;
     u32 head[4], parts[12], seen[12] = {0}, f, i, bad = 0;
-    u32 broken = 0;
+    u32 broken = 0, turns[8] = {0};
+    u64 ticks[8] = {0};
     snprintf(name, sizeof name, DIR_ "tour%lu.bin", number);
     FILE *in = fopen(name, "rb");
     char err[160] = "";
@@ -321,6 +321,7 @@ static void tour(int slot, u32 depth, u32 number)
     app_exit();
     if (!app_init(&start, err, sizeof err)) { say("app_init: %s", err); return; }
     if (memcmp(head, "TOU2", 4)) { say("%s is not a tour", name); fclose(in); return; }
+    if (most && most < head[1]) head[1] = most;
     for (f = 0; f < head[1]; f++) {
         if (fread(&now, sizeof now, 1, in) != 1) break;
         for (i = 0; i < 4; i++)
@@ -330,7 +331,11 @@ static void tour(int slot, u32 depth, u32 number)
             *(volatile u32 *)now.write[i].address = now.write[i].word;
         frame = f;
         if (depth) broken += checked_frame(now.keys, now.cpu, depth, slot) != 0;
-        else app_run_frame(now.keys, now.cpu, f % 64 ? APP_NO_VIDEO : 0);
+        else {
+            u64 t = svcGetSystemTick();
+            app_run_frame(now.keys, now.cpu, f % 64 ? APP_NO_VIDEO | APP_NO_AUDIO : 0);
+            if (f % 64) ticks[f % 8] += svcGetSystemTick() - t, turns[f % 8]++;
+        }
         if (f % 64 == 0) show();
         KatamStateHash(parts);
         // Part 9 holds effects.
@@ -348,6 +353,12 @@ static void tour(int slot, u32 depth, u32 number)
     gCtrStackFill = 0;
     say("tour %lu: slot %d, detour %lu, %lu frames, %lu parts differ, effects differ in %lu frames, rollback differs in %lu, "
         "%lu of %lu shown frames wide", number, slot, depth, f, bad, seen[9], broken, wide_frames, drawn_frames);
+    if (!depth) { // in an emulator this counts instructions, not time
+        char line[160];
+        int at = 0;
+        for (i = 0; i < 8; i++) at += snprintf(line + at, sizeof line - at, " %.1f", turns[i] ? (double)ticks[i] / turns[i] / 1000 : 0);
+        say("ticks: tour %lu slot %d, thousands for an undrawn frame, by frame number modulo 8:%s", number, slot, line);
+    }
     wide_frames = drawn_frames = 0;
 }
 
@@ -450,7 +461,7 @@ int main(void)
 {
     char line[128], file[16];
     FILE *f;
-    u32 a, b, c;
+    u32 a, b, c, d;
 
     osSetSpeedupEnable(true);
     gfxInitDefault();
@@ -479,7 +490,8 @@ int main(void)
         if (sscanf(line, "sound %lu %15s", &a, file) == 2) sound(a, file);
         if (sscanf(line, "rollback %lu %lu", &a, &b) == 2) rollback(a, b);
         if (sscanf(line, "online %lu", &a) == 1) online(a);
-        if (sscanf(line, "tour %lu %lu %lu", &a, &b, &c) == 3) tour(a, b, c);
+        d = 0;
+        if (sscanf(line, "tour %lu %lu %lu %lu", &a, &b, &c, &d) >= 3) tour(a, b, c, d);
 #ifdef REAL_DIAG
         if (sscanf(line, "hang %lu", &a) == 1) hang(a);
 #endif
