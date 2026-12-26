@@ -3,8 +3,7 @@
 #ifndef KN_UDP_H
 #define KN_UDP_H
 
-#include <stddef.h>
-#include <stdint.h>
+#include "transport.h"
 
 typedef struct {
     int fd;                 /* -1 when closed */
@@ -26,5 +25,8 @@ void kn_udp_send(void *u, const uint8_t *data, size_t len);
 size_t kn_udp_recv(kn_udp *u, uint8_t *buf, size_t cap);
 
 void kn_udp_close(kn_udp *u);
+
+/* The same three functions as a transport. *u must stay where it is. */
+kn_transport kn_udp_transport(kn_udp *u);
 
 #endif

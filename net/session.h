@@ -1,7 +1,7 @@
 /* Glue: one client plus one rollback session. This is what the game uses.
  *
  * Every displayed frame:
- *     while ((n = kn_udp_recv(&udp, buf, sizeof buf)) > 0)
+ *     while ((n = net.recv(net.self, buf, sizeof buf)) > 0)      (transport.h)
  *         kn_session_recv(&s, buf, n, now);
  *     read the buttons, as late as possible
  *     kn_session_frame(&s, now, &keys);

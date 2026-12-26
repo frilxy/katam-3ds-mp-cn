@@ -84,3 +84,11 @@ void kn_udp_close(kn_udp *u)
         close(u->fd);
     u->fd = -1;
 }
+
+static size_t recv_any(void *self, uint8_t *buf, size_t cap) { return kn_udp_recv(self, buf, cap); }
+static void close_any(void *self) { kn_udp_close(self); }
+
+kn_transport kn_udp_transport(kn_udp *u)
+{
+    return (kn_transport){ kn_udp_send, recv_any, close_any, u };
+}

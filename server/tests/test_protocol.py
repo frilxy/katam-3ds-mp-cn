@@ -788,6 +788,16 @@ class Leaving(Case):
             self.assertEqual([(x.type, x.reason, x.token) for x, a in out if a == p.addr],
                              [(BYE, 0, p.token)] * 3)
 
+    def test_closing_on_a_busy_computer_still_sends_every_copy(self):
+        players, _ = self.b.begin(4)
+        self.b.sent.clear()
+
+        def sleep(seconds):
+            self.b.now += 0.2
+        ks.close(self.b.relay, lambda: self.b.now, sleep)
+        for p in players:
+            self.assertEqual([Packet(d).type for d, a in self.b.sent if a == p.addr], [BYE] * 3)
+
     def test_closing_an_empty_server_does_not_wait(self):
         ks.close(self.b.relay, lambda: self.b.now, lambda s: self.fail("waited"))
 

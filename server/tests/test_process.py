@@ -74,6 +74,13 @@ class CommandLine(unittest.TestCase):
 
 
 class Stopping(unittest.TestCase):
+    def test_only_the_first_signal_interrupts(self):
+        handler = ks.interrupt_once()
+        with self.assertRaises(KeyboardInterrupt):
+            handler(signal.SIGINT, None)
+        for how in (signal.SIGINT, signal.SIGTERM):
+            handler(how, None)
+
     def test_players_are_told_and_exit_is_quick(self):
         for how in (signal.SIGINT, signal.SIGTERM):
             server = Server()

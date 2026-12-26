@@ -51,6 +51,7 @@ test: arm bot $(TESTS:%=$(B)/san/%)
 	$(B)/san/test_rollback
 	$(B)/san/test_client
 	$(B)/san/test_sim $(FRAMES)
+	$(B)/san/test_sim 3000 queued
 	@echo "net: all tests passed"
 
 mutants: | dirs

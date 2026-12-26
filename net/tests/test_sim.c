@@ -2,8 +2,13 @@
  * drifting clocks, all in one process on virtual time. Every client must reach
  * the same confirmed states as a reference run that has no network at all.
  *
- *   test_sim [frames per case]      default 36000 (10 minutes of play) */
+ *   test_sim [frames per case] [queued]      default 36000 (10 minutes of play)
+ *
+ * queued: packets wait in the transport until the client's next tick, in a
+ * buffer as small as the one of the 3DS's local wireless, and are lost if it is
+ * full. Otherwise a client gets each packet the moment it arrives. */
 #include "../session.h"
+#include "../transport.h"
 #include "relay.h"
 #include "toy.h"
 #include "link.h"
@@ -26,15 +31,27 @@ typedef struct {
     kn_pace_mode pace;
     fault faults[3];
     uint32_t frames;
+    int host_polls;                 /* the server's part runs once per frame of client 0 */
     double max_stall_pct;           /* asserted when > 0 */
 } sim_case;
 
 typedef struct { kn_trace *ev; size_t n, cap; } recording;
+
+/* A transport that never leaves this program. */
+enum { BOX_BYTES = 0x2E30, BOX_OVERHEAD = 32, BOX_PACKETS = BOX_BYTES / BOX_OVERHEAD };
+typedef struct {
+    struct { uint16_t len; uint8_t data[KN_MAX_DATAGRAM]; } p[BOX_PACKETS];
+    unsigned head, count, bytes, lost;
+    int id, open;
+} mailbox;
+
 typedef struct { uint8_t load, replay, save, hash, live; } tick_work;    /* calls in one tick */
 
 typedef struct {
     int id, used, alive;
     kn_session s;
+    kn_transport net;
+    mailbox box;
     uint8_t save_buf[KN_SAVE_MAX];
     toy_state live, snap[KN_RB_MAX_SLOTS];
     double next_tick, period, clock_rate;
@@ -56,6 +73,7 @@ typedef struct {
 typedef struct { double at; uint64_t order; int to, from; size_t len; int next_free; uint8_t data[KN_MAX_DATAGRAM]; } packet;
 
 static const sim_case *K;
+static int queued;
 static client_t C[KN_SLOTS];
 static relay Rl;
 static packet *pool;
@@ -98,6 +116,7 @@ static double unit(void) { return (double)(rnd(&R) >> 11) / 9007199254740992.0; 
 
 static double hop_ms(int client)
 {
+    if (K->link[client] < 0) return 0;          /* on the same console */
     double base = K->link[client] > 0 ? K->link[client] : K->delay / 2;
     double d = base + (unit() - 0.5) * K->jitter;
     if (unit() < 0.005) d += unit() * 40;       /* a straggler, overtaken by later packets */
@@ -131,12 +150,37 @@ static void transmit(int to, int from, const uint8_t *data, size_t len)
         deliver(T + hop_ms(client) * 1000, to, from, data, len);
 }
 
-static void client_send(void *u, const uint8_t *d, size_t n)
+static void box_send(void *self, const uint8_t *d, size_t n)
 {
-    client_t *c = u;
-    if (d[5] == KN_INPUT) c->sent_input = 1;
-    transmit(-1, c->id, d, n);
+    mailbox *b = self;
+    CHECK(b->open && n <= KN_MAX_DATAGRAM);
+    if (d[5] == KN_INPUT) C[b->id].sent_input = 1;
+    transmit(-1, b->id, d, n);
 }
+
+static void box_put(mailbox *b, const uint8_t *d, size_t n)
+{
+    if (!b->open || b->count == BOX_PACKETS || b->bytes + n + BOX_OVERHEAD > BOX_BYTES) { b->lost++; return; }
+    unsigned i = (b->head + b->count++) % BOX_PACKETS;
+    b->p[i].len = (uint16_t)n;
+    memcpy(b->p[i].data, d, n);
+    b->bytes += (unsigned)n + BOX_OVERHEAD;
+}
+
+static size_t box_recv(void *self, uint8_t *buf, size_t cap)
+{
+    mailbox *b = self;
+    if (!b->open || !b->count) return 0;
+    size_t n = b->p[b->head].len;
+    CHECK(n <= cap);
+    memcpy(buf, b->p[b->head].data, n);
+    b->head = (b->head + 1) % BOX_PACKETS;
+    b->count--;
+    b->bytes -= (unsigned)n + BOX_OVERHEAD;
+    return n;
+}
+
+static void box_close(void *self) { ((mailbox *)self)->open = 0; }
 
 static void relay_send(void *u, uint64_t addr, const uint8_t *d, size_t n) { (void)u; transmit((int)addr, -1, d, n); }
 
@@ -263,6 +307,8 @@ static void check_tick(const client_t *c)
 static void client_tick(client_t *c)
 {
     kn_session *s = &c->s;
+    uint8_t buf[KN_MAX_DATAGRAM];
+    for (size_t n; (n = c->net.recv(c->net.self, buf, sizeof buf)) > 0;) kn_session_recv(s, buf, n, client_ms(c));
     int playing = kn_client_state(&s->client) == KN_PLAYING;
     uint32_t f = s->rb.frame;
     for (int i = 0; i < 3 && playing; i++) {
@@ -391,8 +437,11 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
         sc.trace_user = &c->rec;
         snprintf(cc.tag, sizeof cc.tag, "P%d", i);
         cc.save_buf = c->save_buf;
-        cc.send = client_send;
-        cc.send_user = c;
+        c->box.id = i;
+        c->box.open = 1;
+        c->net = (kn_transport){ box_send, box_recv, box_close, &c->box };
+        cc.send = c->net.send;
+        cc.send_user = c->net.self;
         CHECK(kn_session_init(&c->s, &sc, &cc) == 0);
         CHECK(kn_client_join(&c->s.client, (uint32_t)rnd(&R), client_ms(c)) == 0);
     }
@@ -400,6 +449,8 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
 
     double next_relay = 0, next_sample = 0, spread_sum = 0, spread_max = 0, begun = 0;
     uint32_t samples = 0;
+    static int host_box[MAX_PACKETS];
+    int host_n = 0;
     double limit = (K->frames * 3.0 + 6000) * FRAME_US;
     for (;;) {
         CHECK(T < limit, "case \"%s\" did not finish: frames %u %u %u %u", K->name,
@@ -411,7 +462,9 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
         if (heap_n && pool[heap[0]].at <= t) {          /* arrivals before ticks */
             int p = pop();
             T = pool[p].at;
+            if (pool[p].to < 0 && K->host_polls) { host_box[host_n++] = p; continue; }
             if (pool[p].to < 0) relay_recv(&Rl, (uint64_t)pool[p].from, pool[p].data, pool[p].len, (uint32_t)(T / 1000));
+            else if (C[pool[p].to].alive && queued) box_put(&C[pool[p].to].box, pool[p].data, pool[p].len);
             else if (C[pool[p].to].alive) kn_session_recv(&C[pool[p].to].s, pool[p].data, pool[p].len, client_ms(&C[pool[p].to]));
             pool[p].next_free = free_head;
             free_head = p;
@@ -420,6 +473,11 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
         T = t;
         if (who >= 0) {
             client_t *c = &C[who];
+            if (who == 0)
+                for (int p; host_n; pool[p].next_free = free_head, free_head = p) {
+                    p = host_box[--host_n];
+                    relay_recv(&Rl, (uint64_t)pool[p].from, pool[p].data, pool[p].len, (uint32_t)(T / 1000));
+                }
             client_tick(c);
             if (kn_client_can_start(&c->s.client)) {
                 int n = 0;
@@ -546,6 +604,7 @@ static void header(const char *title)
 
 int main(int argc, char **argv)
 {
+    queued = argc > 2 && !strcmp(argv[2], "queued");
     if (argc > 1) frames_default = (uint32_t)strtoul(argv[1], NULL, 10);
     CHECK(frames_default >= 600 && frames_default < MAX_FRAMES);
     int quick = frames_default < 36000;
@@ -599,6 +658,15 @@ int main(int argc, char **argv)
         c.drift[0] = 0.0002;
         run_case(&c, 1500 + i, LINKS);
     }
+
+    header("Local wireless, assumed 3 ms +-2 per hop: player 1's console hosts, the others are one hop away");
+    for (int p = 2; p <= 4; p += 2)
+        for (int polls = 0; polls < 2; polls++)
+            for (int l = 0; l < 2; l++) {
+                sim_case c = { .name = polls ? "host once per frame" : "host at once", .players = p, .delay = 6, .jitter = 4,
+                               .loss = l ? 0.05 : 0.01, .link = { -1, 3, 3, 3 }, .host_polls = polls, .max_stall_pct = 0.1 };
+                run_case(&c, 1800 + (uint64_t)(p * 10 + polls * 2 + l), 1);
+            }
 
     header("Clocks that run at different speeds");
     static const double drifts[] = { 0.001, 0.003, 0.01 };

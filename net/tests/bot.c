@@ -35,6 +35,7 @@ typedef struct { int used; double at; size_t len; uint8_t data[KN_MAX_DATAGRAM];
 
 static delayed outq[QUEUE], inq[QUEUE];
 static kn_udp udp;
+static kn_transport net;
 static uint64_t R;
 static double delay_ms, jitter_ms, loss;
 static const link_profile *profile;
@@ -82,7 +83,7 @@ static void enqueue(delayed *q, const uint8_t *data, size_t len)
 static void on_send(void *u, const uint8_t *d, size_t n)
 {
     (void)u;
-    if (!profile && delay_ms <= 0 && jitter_ms <= 0 && loss <= 0) kn_udp_send(&udp, d, n);
+    if (!profile && delay_ms <= 0 && jitter_ms <= 0 && loss <= 0) net.send(net.self, d, n);
     else enqueue(outq, d, n);
 }
 
@@ -90,13 +91,13 @@ static void pump(int force)
 {
     uint8_t buf[KN_MAX_DATAGRAM + 1];   /* one extra byte, so oversize shows */
     size_t n;
-    while ((n = kn_udp_recv(&udp, buf, sizeof buf)) > 0)
+    while ((n = net.recv(net.self, buf, sizeof buf)) > 0)
         if (n <= KN_MAX_DATAGRAM) enqueue(inq, buf, n);
     double t = now_us();
     for (int i = 0; i < QUEUE; i++) {
         if (outq[i].used && (force || outq[i].at <= t)) {
             outq[i].used = 0;
-            kn_udp_send(&udp, outq[i].data, outq[i].len);
+            net.send(net.self, outq[i].data, outq[i].len);
         }
         if (inq[i].used && inq[i].at <= t) {
             inq[i].used = 0;
@@ -186,6 +187,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "bad address or no socket\n");
         return 1;
     }
+    net = kn_udp_transport(&udp);
 
     R = (uint64_t)now_us() ^ (uint64_t)getpid() << 40;
     kn_session_config sc;
@@ -277,7 +279,7 @@ int main(int argc, char **argv)
         nap_us(1000);
     }
     if (S.rb.frame < die_at) pump(1);
-    kn_udp_close(&udp);
+    net.close(net.self);
 
     const kn_rb_stats *r = &S.rb.stats;
     const kn_client_stats *c = kn_client_get_stats(cl);

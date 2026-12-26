@@ -864,6 +864,27 @@ def close(relay, clock=time.monotonic, sleep=time.sleep):
     while relay.goodbyes and clock() < end:
         sleep(0.004)
         relay.repeat_goodbyes(clock())
+    for packet, addr, copies, _ in relay.goodbyes:      # a busy computer: no time to space them
+        for _ in range(copies):
+            relay.send(packet, addr)
+    relay.goodbyes = []
+
+
+def interrupt_once():
+    """A signal handler that stops the program, once.
+
+    An impatient second Ctrl-C can arrive at any moment, also right after the first. It must
+    not cut the goodbye to the players short.
+    """
+    stopping = False
+
+    def interrupt(signum, frame):
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            raise KeyboardInterrupt
+
+    return interrupt
 
 
 def guarded(relay, function, *args):
@@ -1738,13 +1759,11 @@ def main(argv=None):
     if args.port_helper:
         return port_helper(args.port, args.bind, args.test_router)
 
-    def interrupt(signum, frame):
-        raise KeyboardInterrupt
-
     stop_signals = [signal.SIGINT, signal.SIGTERM]
     # Sent when the terminal is closed. nohup sets it to be ignored, and then it stays so.
     if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
         stop_signals.append(signal.SIGHUP)
+    interrupt = interrupt_once()
     show = Writer(Writer.to_descriptor(1))
     note = None
     try:
@@ -1805,9 +1824,6 @@ def main(argv=None):
                 serve(sock, relay, side=side,
                       packet_info=args.bind == "0.0.0.0" and ask_for_packet_info(sock))
             except KeyboardInterrupt:
-                # A second Ctrl-C must not cut the goodbye short.
-                for number in stop_signals:
-                    signal.signal(number, signal.SIG_IGN)
                 close(relay)
                 show()
                 if helper:
