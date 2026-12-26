@@ -150,6 +150,8 @@ const void *WideTestFar(int scale, int mirror, int corner) {
 int WideTestFarSize(void) { return PpuWideLastScene()->far.w << 16 | PpuWideLastScene()->far.h; }
 int WideTestFarMap(void) { return (int)(uintptr_t)PpuWideLastScene()->far.map; }
 
+const void *PpuWideTestDrawn(int *count, int *view);
+const void *WideTestDrawn(int *info) { return PpuWideTestDrawn(info, info + 1); }
 const void *WideTestScene(void) { return PpuWideLastScene(); }
 int WideTestSceneSize(void) { return sizeof(PpuWideScene); }
 const void *PpuWideTestNoteList(int *size, int *count, int *kept, uint32_t *frame);

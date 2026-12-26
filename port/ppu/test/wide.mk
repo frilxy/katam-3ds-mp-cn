@@ -20,7 +20,7 @@ RENAME := -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8
 TESTFRONT := -DDisplaySprite=WideDisplaySprite -Dsub_081564D8=Wide_sub_081564D8
 WIDE_EXPORTS := KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer KatamStartSession \
     KatamFrame KatamStateSize KatamStateSave KatamStateLoad malloc free WideTestInit WideTestSet WideTestWorld \
-    WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList
+    WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestDrawn
 empty :=
 space := $(empty) $(empty)
 comma := ,
@@ -66,7 +66,7 @@ CTRF := -O2 -g0 $(ARMF) -mword-relocations -mstructure-size-boundary=32 -fno-sho
     -DPORT_GLOBAL_BASE=0x00100000u -D__3DS__ -DPPU_FORMAT=1 -DPPU_PORT_RGBA32=0 -DPPU_WIDE_SIM -I$(R)/port/ctr \
     -I$(WEB)/port-src/include -I$(WEB)/generated -I$(WEB)/port-src -I$(KP)/.. -I$(KP) -I$(R)/ctr/source -I$(R)/port -I. \
     -include port/prelude.h -include port/ram_symbols.h -include port/rom_data.h
-SIMO := $(addprefix $(W)/arm/,ppu_fast.o ppu_wide.o ppu_capture.o ppu_port.o ppu_wide_game.o sim_frame.o)
+SIMO := $(addprefix $(W)/arm/,ppu_fast.o ppu_wide.o ppu_capture.o ppu_port.o ppu_wide_game.o sim_frame.o video_conv.o)
 wide-frame-sim: $(B)/armsim $(W)/arm/frame.elf
 	$(B)/armsim -frame $(W)/arm/frame.elf $(R)/third_party/katam/baserom.gba $(SCENES)
 $(W)/arm/frame.elf: $(SIMO)
@@ -77,6 +77,9 @@ $(W)/arm/ppu_fast.o $(W)/arm/ppu_wide.o $(W)/arm/ppu_capture.o: $(W)/arm/%.o: %.
 $(W)/arm/ppu_port.o $(W)/arm/ppu_wide_game.o: $(W)/arm/%.o: %.c $(HDRS)
 	@mkdir -p $(@D)
 	@$(ARMCC) $(CTRF) -c $< -o $@
+$(W)/arm/video_conv.o: $(R)/ctr/source/video_conv.c
+	@mkdir -p $(@D)
+	@$(ARMCC) $(ARMF) -O2 -mword-relocations -I$(R)/ctr/source -c $< -o $@
 $(W)/arm/sim_frame.o: test/sim_frame.c $(HDRS)
 	@mkdir -p $(@D)
 	@$(ARMCC) $(CTRF) -c $< -o $@

@@ -8,6 +8,7 @@
 #include "ppu_wide.h"
 #include "ppu_wide_game.h"
 #include "sim_map.h"
+#include "video_conv.h"
 
 u8 sim_notes[200 * 64];
 u32 sim_number, sim_picture;
@@ -29,17 +30,18 @@ void PpuWideTestSetNotes(const void *list, int count, int kept, u32 frame);
 
 // The picture in two halves, as two cores would draw it: here one after the other, each timed.
 static u64 work[2][PPU_WIDE_WORK_MAX / 8];
-static __attribute__((noinline)) void sim_half(const PpuWideFrame *f, uint16_t *out, size_t stride, int k)
+static u16 texture[VTEX_WIDE_BYTES / 2] __attribute__((aligned(32)));
+static __attribute__((noinline)) void sim_half(const PpuWideFrame *f, uint16_t *out, size_t stride, int lines, int k)
 {
     ppu_wide_work_begin((void *)work[k], f);
-    ppu_wide_lines((void *)work[k], f, k * 120, k * 120 + 120, out, stride);
+    ppu_wide_lines((void *)work[k], f, k * lines / 2, (k + 1) * lines / 2, out, stride);
 }
-__attribute__((noinline)) void sim_upper(const PpuWideFrame *f, uint16_t *out, size_t stride) { sim_half(f, out, stride, 0); __asm__(""); }
-__attribute__((noinline)) void sim_lower(const PpuWideFrame *f, uint16_t *out, size_t stride) { sim_half(f, out, stride, 1); __asm__(""); }
-static void Halves(const PpuWideFrame *f, uint16_t *out, size_t stride)
+__attribute__((noinline)) void sim_upper(const PpuWideFrame *f, uint16_t *out, size_t stride, int lines) { sim_half(f, out, stride, lines, 0); __asm__(""); }
+__attribute__((noinline)) void sim_lower(const PpuWideFrame *f, uint16_t *out, size_t stride, int lines) { sim_half(f, out, stride, lines, 1); __asm__(""); }
+static void Halves(const PpuWideFrame *f, uint16_t *out, size_t stride, int lines)
 {
-    sim_upper(f, out, stride);
-    sim_lower(f, out, stride);
+    sim_upper(f, out, stride, lines);
+    sim_lower(f, out, stride, lines);
 }
 
 int sim_entry(int step, int count, int size)
@@ -72,6 +74,13 @@ int sim_entry(int step, int count, int size)
         break;
     case 7: // not timed
         PpuWideSetDraw(count ? Halves : NULL);
+        break;
+    case 8: // the console's conversion of the picture to a texture
+        PpuWidePicture(&p);
+        if (p.width == PPU_WIDE_W)
+            video_tile_wide(p.pixels, p.width, p.height, p.stride, texture);
+        else
+            video_tile(PpuPortPicture(NULL), texture);
         break;
     case 6: // not timed
         drawn = 0;

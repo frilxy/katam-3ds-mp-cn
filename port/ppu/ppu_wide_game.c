@@ -31,6 +31,10 @@ extern "C" {
 #define EDGE_TOP 8
 #define EDGE_RIGHT 8
 #define EDGE_BOTTOM 40
+// The display and the arrows keep this distance from all four sides: one tile.
+#define MARGIN 8
+// For rooms too small for the full size: it fills 400x240 when enlarged 1.5 times. As high as the original.
+#define WIDE_MIDDLE_W 268
 
 // All of this starts as zero, which keeps the large buffers out of the program file.
 #define CACHE_LINE __attribute__((aligned(32)))
@@ -42,6 +46,7 @@ static struct {
     WideStats stats;
     bool8 now;  // the picture is wide
     bool8 free; // to change that
+    bool8 asked; // just switched on: change it at once, also in the middle of a room
     u16 room;   // decided for this room
     WideReason kept_out; // why it is not
 } sWide;
@@ -403,13 +408,15 @@ enum { ARROW_RIGHT, ARROW_LEFT, ARROW_UP_RIGHT, ARROW_UP_LEFT, ARROW_UP, ARROW_D
 
 // DrawHudOtherKirbys() for a larger screen. kx, ky: the Kirby on it. nth: 1 to 3, which Kirby.
 // Returns FALSE if that Kirby is in the picture.
-static bool32 Arrow(s32 kx, s32 ky, int nth, struct Sprite *s)
+static bool32 Arrow(s32 kx, s32 ky, int nth, struct Sprite *s, int w, int h)
 {
     int off = ((const u8 *)0x0834BD80)[nth];
-    int w = PPU_WIDE_W, h = PPU_WIDE_H;
 
     if (abs(kx - w / 2) <= w / 2 + 15 && abs(ky - h / 2) <= h / 2 + 15)
         return FALSE;
+    // The original's rules for a screen without the margin.
+    kx -= MARGIN, ky -= MARGIN;
+    w -= 2 * MARGIN, h -= 2 * MARGIN;
     s->x = kx < 6 ? 6 : kx > w - 8 ? w - 8 : kx;
     s->y = ky < 10 ? 10 : ky > h - 20 ? h - 20 : ky;
     if (s->x <= 21 || s->x > w - 24) {
@@ -434,6 +441,8 @@ static bool32 Arrow(s32 kx, s32 ky, int nth, struct Sprite *s)
         s->variant = ARROW_DOWN;
         s->y -= off;
     }
+    s->x += MARGIN;
+    s->y += MARGIN;
     return TRUE;
 }
 
@@ -445,6 +454,8 @@ struct View {
     const struct GameplayHud *hud;
     int cam_x, cam_y, x, y;     // corner of the original and of the wide view in the room
     int left, top;              // of the original view in the wide one
+    int w, h;                   // of the wide one
+    bool8 held_x, held_y;       // it is at an end of the room, wherever the camera goes
 };
 
 // Tiles of the room around the view. Also compares the original's part with VRAM.
@@ -487,21 +498,51 @@ static int BuildRoom(const struct View *v)
     return 0;
 }
 
-// The background moves as far as its enlarged picture allows while the wide view crosses the
-// room, just as the original one does for the original view.
-static u32 FarScroll(int now, int rate, int cam, int wide, int room, int edge, int screen, int wide_screen,
-                     int size, int in, int out)
-{
-    int span = room - edge, travel = span - screen, wide_travel = span - wide_screen;
-    // Where the original camera would be, in 1/256 pixels, if it were as far across as the wide one.
-    s32 as = wide_travel > 0 ? 8 * 256 + (s32)((s64)(wide - 8) * travel * 256 / wide_travel) : (8 + travel / 2) * 256;
-    s32 at = now * 256 + (s32)((s64)(as - cam * 256) * rate / 256);
-    int room_for = size * out / in - wide_screen, had = size - screen;
-    s32 to = had > 0 ? (s32)((s64)at * room_for / had) >> 8 : at * out / in >> 8;
+// One direction of the background. Next to the room it moves as fast as the original one, and in the
+// middle of the room both show the same part of it. All of it comes from the place of the wide view
+// alone and is rounded once: the camera of the original goes on where the wide view stands still.
+struct Far {
+    s32 middle;           // what the original shows with its camera in the middle, in 1/256 pixels
+    int rate;             // pixels for each 16 of the room
+    int own;              // moves by itself, in 1/256 pixels
+    int now, least, most; // the wide view, and where it can be
+    int shown, wide;      // size of both views
+    int size, in, out;    // of the background, and how much it is enlarged
+    int over;             // so many pixels may be missing at each side
+};
 
-    if (had > 0 || to < 0)
-        return to < 0 ? 0 : to > room_for ? room_for : to;
-    return to;
+static u32 FarScroll(const struct Far *f)
+{
+    int half = (f->most - f->least) / 2;
+    s32 room_for = (f->size * f->out / f->in - f->wide + 2 * f->over) * 256, reach = abs(f->rate) * half * 16;
+    s32 at = (s32)((s64)(f->middle + f->shown * 128) * f->out / f->in) - f->wide * 128 + f->over * 256, move;
+
+    if (f->own) {
+        // It goes round.
+        s32 round = f->size * f->out / f->in * 256;
+
+        at = (at - f->over * 256 + (f->now - f->least - half) * f->rate * 16 + f->own) % round;
+        return (at < 0 ? at + round : at) >> 8;
+    }
+    if (room_for < 0)
+        return 0;
+    // Both ends of the room stay within the picture, more slowly if it is too small.
+    if (reach > room_for / 2)
+        reach = room_for / 2;
+    at = at < reach ? reach : at > room_for - reach ? room_for - reach : at;
+    move = (f->now - f->least - half) * f->rate * 16;
+    if (half > 0 && abs(f->rate) * half * 16 > reach)
+        move = (s32)((s64)move * reach / (abs(f->rate) * half * 16));
+    at += move;
+    at = ((at < 0 ? 0 : at > room_for ? room_for : at) >> 8) - f->over;
+    // Before the artwork comes the end of its mirror image.
+    return at < 0 ? at + 2 * f->size : at;
+}
+
+// How far a background has moved by itself: where it is without where the camera puts it.
+static int FarOwn(s32 at, s32 camera)
+{
+    return abs(at - camera) < 2 * 256 ? 0 : at - camera;
 }
 
 // Enlarged rows of the background, and what they were made of.
@@ -581,7 +622,7 @@ static int BuildFar(const struct View *v)
     const struct Background *bg = &v->level->unkC0[2];
     const u16 *map = (const u16 *)bg->unk10;
     PpuWideFar *f = &sScene.far;
-    int w = bg->unk14, h = bg->unk16, row, col, cx, cy, in, out;
+    int w = bg->unk14, h = bg->unk16, row, col, cx, cy, in, out, over = 0, fx_own = 0;
     s16 x = bg->scrollX, y = bg->scrollY;
     bool32 whole = !(bg->unk2E & 0x20); // all of it is in VRAM, and the hardware scrolls it
     u16 cnt = sScene.io[4], mask = whole ? 0x1FF : 7;
@@ -614,20 +655,49 @@ static int BuildFar(const struct View *v)
     f->h = h;
     f->add = 0;
     f->flags = 0;
-    if (w * 8 * 3 >= PPU_WIDE_W * 2 && h * 8 * 3 >= PPU_WIDE_H * 2)
+    // The middle size needs a few more columns than the original: at the ends of the room the
+    // artwork goes on as its mirror image, if it is too narrow.
+    if (v->w != PPU_WIDE_W && w * 8 >= SCREEN_W && h * 8 >= v->h)
+        f->scale = PPU_FAR_1_1, in = out = 1, over = (v->w - SCREEN_W) / 2;
+    else if (w * 8 * 3 >= v->w * 2 && h * 8 * 3 >= v->h * 2)
         f->scale = PPU_FAR_3_2, in = 2, out = 3;
     else
         f->scale = PPU_FAR_5_3, in = 3, out = 5;
-    f->x = FarScroll(x, v->level->unkB8, v->cam_x, v->x, v->level->roomWidth, EDGE_LEFT + EDGE_RIGHT,
-                     SCREEN_W, PPU_WIDE_W, w * 8, in, out);
-    f->y = FarScroll(y, v->level->unkBA, v->cam_y, v->y, v->level->roomHeight, EDGE_TOP + EDGE_BOTTOM,
-                     SCREEN_H, PPU_WIDE_H, h * 8, in, out);
-    KeepFar(out, in);
+    {
+        const struct LevelInfo *l = v->level;
+        const struct RoomProps *p = &gRoomProps[l->currentRoom];
+        // sub_080019F8(), which rounds the rate.
+        int rate_x = l->unkB8 >> 4, rate_y = l->unkBA >> 4, off_x = p->unk0A * 256;
+        int off_y = h * 0x800 - 0xA000 - (l->roomHeight - SCREEN_H) * 16 * rate_y - p->unk0C * 256;
+        int span_x = l->roomWidth - EDGE_RIGHT, span_y = l->roomHeight - EDGE_BOTTOM;
+        struct Far fx = { 0, rate_x, 0, v->x, EDGE_LEFT, span_x - v->w, SCREEN_W, v->w, w * 8, in, out, over };
+        struct Far fy = { 0, rate_y, 0, v->y, EDGE_TOP, span_y - v->h, SCREEN_H, v->h, h * 8, in, out, 0 };
+
+        if (p->priorityFlags & 4) { // no camera, it only moves by itself
+            fx.rate = fy.rate = 0;
+            off_x = off_y = 0;
+            fx.own = l->altViewport_34.x;
+            fy.own = l->altViewport_34.y;
+        } else {
+            fx.own = FarOwn(l->altViewport_34.x, (l->viewportPosition.x >> 4) * rate_x + off_x);
+            fy.own = FarOwn(l->altViewport_34.y, (l->viewportPosition.y >> 4) * rate_y + off_y);
+        }
+        fx.middle = (EDGE_LEFT + span_x - SCREEN_W) * 8 * rate_x + off_x;
+        fy.middle = (EDGE_TOP + span_y - SCREEN_H) * 8 * rate_y + off_y;
+        f->x = FarScroll(&fx);
+        fx_own = fx.own;
+        f->y = FarScroll(&fy);
+    }
+    if (over && !fx_own)
+        f->flags = PPU_FAR_MIRROR_X;
+    f->cache = NULL;
+    if (v->w == PPU_WIDE_W) // else it costs little, and its rows are shorter than the lines drawn
+        KeepFar(out, in);
     return 0;
 }
 
-// The display: its top stays, the bottom goes down, the bottom right corner also to the right,
-// and messages in the middle stay in the middle.
+// The display: one group in each corner, and messages stay in the middle. The top left group is
+// already away from the left side.
 static void BuildFront(const struct View *v)
 {
     u16 cnt = sScene.io[5];
@@ -644,22 +714,24 @@ static void BuildFront(const struct View *v)
     memset(t->end, 0, sizeof t->end);
     t->fine_x = t->fine_y = 0;
     for (row = 0; row < SCREEN_H / 8; row++) {
-        int down = row < 2 ? 0 : row < 14 ? 5 : 10, right = row < 2 ? 0 : 10;
+        int down = row < 2 ? 1 : (v->h - SCREEN_H) / (row < 14 ? 16 : 8) - (row >= 14);
+        int right = row < 2 ? 0 : (v->w - SCREEN_W + 8) / 16;
 
         for (col = 0; col < SCREEN_W / 8; col++) {
             u16 e = screen[row * ROW_CELLS + col];
-            int to = row < 14 ? col + right : col < 19 ? col : col + 20;
+            int to = row < 14 ? col + right : col < 19 ? col + 1 : col + (v->w - SCREEN_W) / 8 - 1;
 
             if (skip && (e & 0x3FF) == 0x184)
                 continue;
-            // Cells between two used ones must be blank.
+            // Cells between two used ones must be blank. Two rows can meet in one.
             if (t->end[row + down] == 0)
-                t->first[row + down] = to;
-            else
-                for (i = t->end[row + down]; i < to; i++)
+                for (i = 0; i < PPU_WIDE_COLS; i++)
                     t->cell[row + down][i] = 0x184;
             t->cell[row + down][to] = e;
-            t->end[row + down] = to + 1;
+            if (to < t->first[row + down])
+                t->first[row + down] = to;
+            if (to >= t->end[row + down])
+                t->end[row + down] = to + 1;
         }
     }
     for (row = 0; row < PPU_WIDE_ROWS; row++)
@@ -735,6 +807,31 @@ static void CompareTiles(const struct Note *n, const struct Placed *p)
 }
 #endif
 
+#ifdef PPU_WIDE_TEST
+// Where each sprite was put, for the test of how things move.
+static struct { const void *at; s32 x, y; } sDrawn[NOTES];
+static int sDrawnCount, sDrawnView[4];
+const void *PpuWideTestDrawn(int *count, int *view)
+{
+    *count = sDrawnCount;
+    memcpy(view, sDrawnView, sizeof sDrawnView);
+    return sDrawn;
+}
+#endif
+
+// The game rounds the place of its own Kirby on the screen together with the camera, everything else
+// on its own. So this Kirby would shiver where the wide view stands still and the camera goes on.
+static void Steady(const struct View *v, int *dx, int *dy)
+{
+    const struct ObjectBase *k = &gKirbys[gLocalPlayerId].base;
+    s32 cam_x = v->level->viewportPosition.x, cam_y = v->level->viewportPosition.y;
+
+    if (v->held_x)
+        *dx += (k->x >> 8) - v->cam_x - ((k->x - cam_x) >> 8);
+    if (v->held_y)
+        *dy += (k->y >> 8) - v->cam_y - ((k->y - cam_y) >> 8);
+}
+
 static int BuildSprites(const struct View *v)
 {
     static s16 next[NOTES];
@@ -760,6 +857,13 @@ static int BuildSprites(const struct View *v)
     }
     sScene.sprites = 0;
     sScene.arena_used = 0;
+#ifdef PPU_WIDE_TEST
+    sDrawnCount = 0;
+    sDrawnView[0] = v->x;
+    sDrawnView[1] = v->y;
+    sDrawnView[2] = sScene.io[0] & 0x100 ? sScene.far.x : -1;
+    sDrawnView[3] = sScene.far.y;
+#endif
     memset(sWide.stats.display_oam, 0, sizeof sWide.stats.display_oam);
     trouble = 0;
     for (order = 0; order < 64 && !trouble; order++) {
@@ -781,12 +885,12 @@ static int BuildSprites(const struct View *v)
                 int before = sScene.sprites;
 
                 dx = 0;
-                dy = n->sprite.y >= SCREEN_H / 2 ? PPU_WIDE_H - SCREEN_H : 0;
+                dy = n->sprite.y >= SCREEN_H / 2 ? v->h - SCREEN_H - MARGIN : MARGIN;
                 if (n->sprite.animId == 0x2DC) {
                     const struct Kirby *k = &gKirbys[slot];
                     struct Note moved = *n;
                     int nth = slot + (slot < gLocalPlayerId);
-                    bool32 shown = Arrow((k->base.x >> 8) - v->x, (k->base.y >> 8) - v->y, nth, &moved.sprite);
+                    bool32 shown = Arrow((k->base.x >> 8) - v->x, (k->base.y >> 8) - v->y, nth, &moved.sprite, v->w, v->h);
 
                     if (shown && moved.sprite.variant != n->sprite.variant)
                         tiles = LoadedTiles(0x2DC, moved.sprite.variant, moved.sprite.animCursor, &count);
@@ -817,8 +921,15 @@ static int BuildSprites(const struct View *v)
                     tiles = ListedTiles(p.frame, &count);
                 sWide.stats.from_rom += tiles != NULL;
             }
+            if (!gWideTestWorldOnly && OfKirby(n->at, &slot) && slot == gLocalPlayerId)
+                Steady(v, &dx, &dy);
             trouble = AddSprite(n, &p, dx, dy, tiles, count, i < displayed ? &check : NULL);
 #ifdef PPU_WIDE_TEST
+            if (!check.display) {
+                sDrawn[sDrawnCount].at = n->at;
+                sDrawn[sDrawnCount].x = n->sprite.x + dx;
+                sDrawn[sDrawnCount++].y = n->sprite.y + dy;
+            }
             CompareTiles(n, &p);
 #endif
         }
@@ -913,24 +1024,31 @@ static WideReason Build(const PpuCapture *c)
     v.c = c;
     v.level = &gCurLevelInfo[gLocalPlayerId];
     v.hud = Hud();
-    if (v.level->roomWidth < PPU_WIDE_W + EDGE_LEFT + EDGE_RIGHT
-     || v.level->roomHeight < PPU_WIDE_H + EDGE_TOP + EDGE_BOTTOM)
-        return WIDE_ROOM;
+    v.w = PPU_WIDE_W;
+    v.h = PPU_WIDE_H;
+    if (v.level->roomWidth < v.w + EDGE_LEFT + EDGE_RIGHT || v.level->roomHeight < v.h + EDGE_TOP + EDGE_BOTTOM) {
+        v.w = WIDE_MIDDLE_W;
+        v.h = SCREEN_H;
+        if (v.level->roomWidth < v.w + EDGE_LEFT + EDGE_RIGHT)
+            return WIDE_ROOM;
+    }
     v.cam_x = v.level->viewportPosition.x >> 8;
     v.cam_y = v.level->viewportPosition.y >> 8;
-    v.x = v.cam_x - (PPU_WIDE_W - SCREEN_W) / 2;
-    v.y = v.cam_y - (PPU_WIDE_H - SCREEN_H) / 2;
-    if (v.x > v.level->roomWidth - EDGE_RIGHT - PPU_WIDE_W)
-        v.x = v.level->roomWidth - EDGE_RIGHT - PPU_WIDE_W;
-    if (v.y > v.level->roomHeight - EDGE_BOTTOM - PPU_WIDE_H)
-        v.y = v.level->roomHeight - EDGE_BOTTOM - PPU_WIDE_H;
+    v.x = v.cam_x - (v.w - SCREEN_W) / 2;
+    v.y = v.cam_y - (v.h - SCREEN_H) / 2;
+    if (v.x > v.level->roomWidth - EDGE_RIGHT - v.w)
+        v.x = v.level->roomWidth - EDGE_RIGHT - v.w;
+    if (v.y > v.level->roomHeight - EDGE_BOTTOM - v.h)
+        v.y = v.level->roomHeight - EDGE_BOTTOM - v.h;
     if (v.x < EDGE_LEFT)
         v.x = EDGE_LEFT;
     if (v.y < EDGE_TOP)
         v.y = EDGE_TOP;
     // The original view is always inside, also where a room lets its camera go further.
-    v.x = v.x > v.cam_x ? v.cam_x : v.x < v.cam_x + SCREEN_W - PPU_WIDE_W ? v.cam_x + SCREEN_W - PPU_WIDE_W : v.x;
-    v.y = v.y > v.cam_y ? v.cam_y : v.y < v.cam_y + SCREEN_H - PPU_WIDE_H ? v.cam_y + SCREEN_H - PPU_WIDE_H : v.y;
+    v.x = v.x > v.cam_x ? v.cam_x : v.x < v.cam_x + SCREEN_W - v.w ? v.cam_x + SCREEN_W - v.w : v.x;
+    v.y = v.y > v.cam_y ? v.cam_y : v.y < v.cam_y + SCREEN_H - v.h ? v.cam_y + SCREEN_H - v.h : v.y;
+    v.held_x = v.x == EDGE_LEFT || v.x == v.level->roomWidth - EDGE_RIGHT - v.w;
+    v.held_y = v.y == EDGE_TOP || v.y == v.level->roomHeight - EDGE_BOTTOM - v.h;
     v.left = v.cam_x - v.x;
     v.top = v.cam_y - v.y;
 
@@ -964,6 +1082,8 @@ static WideReason Build(const PpuCapture *c)
     }
     if (sScene.io[0] & 0x200)
         BuildFront(&v);
+    sWide.picture.width = v.w;
+    sWide.picture.height = v.h;
     sWide.picture.left = v.left;
     sWide.picture.top = v.top;
     return WIDE_OK;
@@ -971,12 +1091,12 @@ static WideReason Build(const PpuCapture *c)
 
 // ---- Every frame -----------------------------------------------------------------------------
 
-static void DrawHere(const PpuWideFrame *f, uint16_t *out, size_t stride)
+static void DrawHere(const PpuWideFrame *f, uint16_t *out, size_t stride, int lines)
 {
     PpuWideWork *w = (void *)sWorkMemory;
 
     ppu_wide_work_begin(w, f);
-    ppu_wide_lines(w, f, 0, PPU_WIDE_H, out, stride);
+    ppu_wide_lines(w, f, 0, lines, out, stride);
 }
 
 static int DrawFrame(PpuCapture *c, void *user UNUSED)
@@ -992,7 +1112,7 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
 
         // The picture becomes wide only while nothing can be seen. Another room or the end of a
         // menu without such a moment means that a rollback has undone it: decide again.
-        if (!sWide.now && (room != sWide.room || sWide.kept_out == WIDE_SCREEN || NothingShown()))
+        if (!sWide.now && (sWide.asked || room != sWide.room || sWide.kept_out == WIDE_SCREEN || NothingShown()))
             sWide.free = TRUE;
         sWide.room = room;
         p->reason = sWide.now || sWide.free ? Build(c) : sWide.kept_out;
@@ -1000,6 +1120,9 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
             sWide.kept_out = p->reason;
         sWide.now = p->reason == WIDE_OK;
         sWide.free = FALSE;
+        // The first frame can miss sprites, which are noted only while this is on.
+        if (sWide.now || p->reason == WIDE_ROOM)
+            sWide.asked = FALSE;
     }
     if (p->reason != WIDE_OK) {
         sWide.stats.classic++;
@@ -1007,7 +1130,7 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
     }
     sWide.stats.wide++;
     ppu_wide_begin(f, &sScene);
-    (sWide.draw ? sWide.draw : DrawHere)(f, sPixels, PPU_WIDE_W);
+    (sWide.draw ? sWide.draw : DrawHere)(f, sPixels, PPU_WIDE_W, p->height);
     return 1;
 }
 
@@ -1027,8 +1150,8 @@ void PpuWideInit(void)
 
 void PpuWideSet(bool on)
 {
-    if (on && !sWide.on)
-        sWide.free = TRUE;
+    if (on != sWide.on)
+        sWide.asked = on;
     sWide.on = on;
     sWide.now = sWide.now && on;
 }
@@ -1065,8 +1188,7 @@ void PpuWidePicture(WidePicture *out)
     *out = sWide.picture;
     if (sWide.now) {
         out->pixels = sPixels;
-        out->width = out->stride = PPU_WIDE_W;
-        out->height = PPU_WIDE_H;
+        out->stride = PPU_WIDE_W;
         return;
     }
     if (out->reason == WIDE_OK)

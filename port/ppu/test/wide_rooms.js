@@ -10,7 +10,7 @@ const KIRBY = 0x02020EE0, LEVEL = 0x02023530;
 
 (async () => {
     const c = await Wide.open(1), keys = [0, 0, 0, 0], list = new Map(), count = { places: 0, ok: 0 }, bad = [], not = {};
-    const wide = new Set(), n = () => c.frame(keys, 0, 0);
+    const wide = new Set(), full = new Set(), n = () => c.frame(keys, 0, 0);
     let frames = 0, max = 0;
     for (const d of doors(c)) if (!list.has(d[0])) list.set(d[0], d);
     c.start(1, 0, 1);
@@ -45,17 +45,18 @@ const KIRBY = 0x02020EE0, LEVEL = 0x02023530;
             const p = c.picture();
             if (p.reason !== 'ok') continue;
             wide.add(room);
+            if (p.width === 400) full.add(room);
             const at = [c.u32(LEVEL + 12), c.u32(LEVEL + 16)].join();
             if (seen.has(at)) continue;
             seen.add(at);
             c.m._WideTestWorld(0);
             n();
-            if (dir && c.picture().reason === 'ok') c.write(`${dir}/r${String(room).padStart(3, '0')}_${place}.ppm`, c.picture().pixels, 400, 240);
+            if (dir && c.picture().reason === 'ok') c.write(`${dir}/r${String(room).padStart(3, '0')}_${place}.ppm`, c.picture().pixels, c.picture().width, c.picture().height, 400);
         }
         max = Math.max(max, seen.size);
     }
     const s = c.stats();
-    console.log(`${list.size} rooms, part ${part + 1} of ${parts}: ${wide.size} wide, ${frames} frames, up to ${max} places each`);
+    console.log(`${list.size} rooms, part ${part + 1} of ${parts}: ${full.size} at 400x240, ${wide.size - full.size} at 268x160, ${frames} frames, up to ${max} places each`);
     for (const r in not) console.log(' ', r, not[r].size, r === 'room' ? '' : [...not[r]].join(' '));
     console.log('  sprites outside the original view', s.culled, 'of', s.sprites, 'with tiles from ROM', s.fromRom, 'doubts', s.why.join(' '));
     console.log(bad.length ? 'FAIL\n' + bad.slice(0, 40).join('\n') : 'ok');

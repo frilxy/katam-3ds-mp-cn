@@ -428,21 +428,23 @@ static uint32_t call(uint32_t a, uint32_t b, uint32_t c) {
 }
 
 // The parts of one frame, in cycles.
-enum { NOTING, SKIPPED, CLASSIC, WIDE_ALL, WIDE_CHECK, WIDE_DRAW, WIDE_FIRST, WIDE_FILL, TWO_FIRST, TWO_FILL, PARTS };
+enum { NOTING, SKIPPED, CLASSIC, WIDE_ALL, WIDE_CHECK, WIDE_DRAW, WIDE_FIRST, WIDE_FILL, TWO_FIRST, TWO_FILL, CONV_CLASSIC, CONV_WIDE, PARTS };
 static const char *const part_name[PARTS] = {
     "noting the sprites, every simulated frame", "scanlines without a picture, every simulated frame",
     "classic frame, all of it", "wide frame, all of it", "  of that: self-check and scene", "  of that: renderer",
     "wide frame, the background is new", "wide frame, keeping rows of the background",
     "  the same on two cores, background is new", "  the same on two cores, keeping rows",
+    "conversion to a texture, classic", "conversion to a texture, wide",
 };
 
 static int right_picture(const uint16_t *want) {
     uint32_t w = call(3, 0, 0), p;
     memcpy(&p, variable("sim_picture", 4), 4);
-    if (w != WIDE_W) return 0;
+    if (w != WIDE_W && w != 268) return 0;
+    int lines = w == WIDE_W ? WIDE_H : 160; // the middle size has fewer
     const uint16_t *is = (const uint16_t *)(const void *)at(p, WIDE_W * WIDE_H * 2);
     static int told;
-    for (int i = 0; i < WIDE_W * WIDE_H; i++)
+    for (int i = 0; i < WIDE_W * lines; i++)
         if (is[i] != want[i]) {
             if (told++ < 5) printf("x %d y %d is %04x, should be %04x\n", i % WIDE_W, i / WIDE_W, is[i], want[i]);
             return 0;
@@ -480,6 +482,8 @@ static int frame_parts(const WideHead *h, const WideRest *rest, const uint8_t *c
     part[WIDE_CHECK] = watch[0].c - part[WIDE_DRAW];
     if (detail) report("wide frame", 1);
     same &= right_picture(want);
+    call(8, 0, 0);
+    part[CONV_WIDE] = cycles;
     // The same on two cores: what both halves do at the same time counts once.
     memcpy(code, clean, sizeof code);
     call(0, 0, 0);
@@ -499,6 +503,8 @@ static int frame_parts(const WideHead *h, const WideRest *rest, const uint8_t *c
     call(4, 0, 0);
     call(2, 0, 0);
     part[CLASSIC] = cycles;
+    call(8, 0, 0);
+    part[CONV_CLASSIC] = cycles;
     call(6, 0, 0);
     call(2, 0, 0);
     part[SKIPPED] = cycles;

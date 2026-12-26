@@ -1,9 +1,9 @@
 // Records wide frames for armsim: the scene for -wide, and the game's memory for -frame.
-//   node wide_record.js FILE [seed] [frames] [every]
+//   node wide_record.js FILE [seed] [frames] [every] [width: 400, or 268 for smaller rooms]
 'use strict';
 const fs = require('fs');
 const { Wide, players, doors, tourist } = require('./wide.js');
-const [file, seed = 1, frames = 6000, every = 100] = [process.argv[2], ...process.argv.slice(3).map(Number)];
+const [file, seed = 1, frames = 6000, every = 100, width = 400] = [process.argv[2], ...process.argv.slice(3).map(Number)];
 (async () => {
     const c = await Wide.open(1), next = players(seed), out = fs.openSync(file, 'w');
     c.start(15, seed % 4, seed);
@@ -14,7 +14,7 @@ const [file, seed = 1, frames = 6000, every = 100] = [process.argv[2], ...proces
         tour([c]);
         c.frame(next(), 0, 0);
         const p = c.picture();
-        if (f % every || p.reason !== 'ok') continue;
+        if (f % every || p.width !== width) continue;
         const at = c.m._WideTestScene(), m = c.m.HEAPU8;
         const list = c.m._WideTestNoteList(info), [note, notes, kept, number] = c.m.HEAPU32.subarray(info >> 2, (info >> 2) + 4);
         fs.writeSync(out, Buffer.from(new Uint32Array([at, size, f, c.room(), note, notes, kept, number]).buffer));

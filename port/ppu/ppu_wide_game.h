@@ -21,7 +21,8 @@ typedef enum { WIDE_OK, WIDE_OFF, WIDE_ROOM, WIDE_SCREEN, WIDE_TROUBLE } WideRea
 
 typedef struct {
     const uint16_t *pixels; // PPU_FORMAT
-    int width, height, stride;
+    int width, height;      // 400x240, 268x160 in rooms too small for that, or 240x160
+    int stride;
     int left, top;          // where the original view starts in this picture
     WideReason reason;
 } WidePicture;
@@ -33,7 +34,7 @@ void PpuWidePicture(WidePicture *out); // the last drawn frame, wide or classic
 
 // Another way to draw the lines of a finished scene: for more than one core. NULL: here.
 struct PpuWideFrame;
-typedef void PpuWideDraw(const struct PpuWideFrame *f, uint16_t *out, size_t stride);
+typedef void PpuWideDraw(const struct PpuWideFrame *f, uint16_t *out, size_t stride, int lines);
 void PpuWideSetDraw(PpuWideDraw *draw);
 
 // For tests.
