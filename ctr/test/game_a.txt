@@ -3,22 +3,19 @@
 40 A
 41 wait lobby
 42 wait players 2
-50 route natural.txt
+44 shot lobby lobby_a
+50 route online_a.txt
 70 START
 80 wait game
-600 shot game a_start
-3000 shot game a_middle
-3010 stats
-6000 shot game a_late
-6010 stats
-7000 shot game a_end
-7010 hold ZL+ZR+START+SELECT
-7014 hold -
-7030 shot game a_log
-7040 touch 175 225
-7080 touch 80 140
-7090 wait online
-7150 shot online a_left
-7160 B
-7170 wait main
-7180 START
+3000 stats
+6000 stats
+9000 stats
+12800 stats
+13400 hold ZL+ZR+START+SELECT
+13404 hold -
+13430 touch 175 225
+13470 touch 80 140
+13480 wait online
+13560 B
+13570 wait main
+13580 START

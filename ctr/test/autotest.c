@@ -209,6 +209,7 @@ static u32 route_step(void) {
     static u32 done;
     if (!route) return 0;
     if (next_game_frame == 0) done = 0;
+    if (next_game_frame + 1 == done && nif_state() == NIF_PLAYING) return route_keys; // a stall: that frame is still to come
     if (next_game_frame != done) return 0; // paused, or not in the game
     if (!route_left && fscanf(route, "%lu %lx", &route_left, &route_keys) != 2) {
         fclose(route);

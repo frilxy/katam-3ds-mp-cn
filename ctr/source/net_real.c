@@ -409,6 +409,7 @@ static bool make_ring(void) {
     n.ring = aligned_alloc(LINE, slots * n.stride);
     if (!n.ring) return false;
     memset(n.ring, 0, slots * n.stride);
+    diag_event(DIAG_E_NOTE, (int32_t)slots, (int32_t)(slots * n.stride / 1024), "snapshots for rollback: how many, KB in all");
     return true;
 }
 

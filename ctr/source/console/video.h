@@ -44,6 +44,7 @@ float video_gpu_ms(void); // last finished frame
 // arrives on the screen together with the first picture that has it.
 void video_forget_picture(void);         // a new game: nothing to draw until the first frame
 void video_upload_picture(const AppPicture *p); // between video_begin() and video_end()
+void video_upload_ticks(uint32_t *convert, uint32_t *flush); // how long the last upload took: conversion, cache flush
 PicturePlace video_show_picture(PictureSize want); // draws the last upload on the top screen; w = 0: there is none
 const char *video_picture_label(PictureSize want); // what that looks like, for people
 

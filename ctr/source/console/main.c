@@ -213,6 +213,7 @@ static struct {
     int header_age;
     MapView map;
     Fade fade, lobby_fade; // the game appears; online, the lobby goes first
+    bool memory_said;
     uint32_t sound_skips, sound_overflows; // as last logged
     u64 sound_said;
     u64 size_until; // the name of the picture size is shown
@@ -589,12 +590,14 @@ static const char *report_label(void) {
 }
 
 // Two lines of numbers above the log.
+static uint32_t free_kb(void) { return (osGetMemRegionFree(MEMREGION_APPLICATION) + (u32)mallinfo().fordblks) / 1024; }
+
 static const char *log_header(void) {
     static char s[200];
     SoundStats a = sound_stats();
-    uint32_t free_kb = (osGetMemRegionFree(MEMREGION_APPLICATION) + (u32)mallinfo().fordblks) / 1024;
+    uint32_t kb = free_kb();
     int n = snprintf(s, sizeof s, "%.1f fps  cpu %.1f gpu %.1f late %.1f ms  missed %lu/%lu  free %lu.%lu MB\n", g.fps, g.cpu_ms, video_gpu_ms(),
-                     g.late_ms, g.cpu_misses, g.gpu_misses, free_kb / 1024, free_kb % 1024 * 10 / 1024);
+                     g.late_ms, g.cpu_misses, g.gpu_misses, kb / 1024, kb % 1024 * 10 / 1024);
     if (g.online)
         n += snprintf(s + n, sizeof s - (size_t)n, "ping %d  rollback %d/%d  stalls %lu  behind %lu  %+d ppm  ", g.net.ping_ms, g.net.rollback_last,
                       g.net.rollback_max, g.net.stalls, g.net.frame - g.net.confirmed, g.net.speed_ppm);
@@ -905,6 +908,10 @@ static bool play_refresh(void) {
         g.sound_said = platform_ms();
     }
     float secs = ms_since(g.fps_since) / 1000.0f;
+    if (secs >= 2 && !g.memory_said) { // by now everything for this game is allocated
+        g.memory_said = true;
+        diag_event(DIAG_E_NOTE, (s32)free_kb(), (s32)(linearSpaceFree() / 1024), "free memory in play: KB in all, KB for textures and sound");
+    }
     if (secs >= 2) {
         g.fps = (float)g.fps_frames / secs;
         g.fps_frames = 0;

@@ -19,8 +19,8 @@ if any(line.startswith("EMULATOR") for line in lines):
 
 BAD = re.compile(r"\bFAIL\b|\bMISSING\b|\bABOVE\b|does not fit|over the limit|will stop the program|^Memory map: (?!good)")
 SHOW = re.compile(r"^(Host|Clock|Cores that run|Memory map:|Game memory:|Classic view|Wide view|Wide frames|Frame,|Busiest|Replayed frame|"
-                  r"Snapshot|Restore|Rollback \d+|Check of|\s*\d+ replayed frames)")
-bad = [line.strip() for line in lines if BAD.search(line) and not line.startswith("16 ")]  # 16 is over the target
+                  r"Covers:|Snapshot|Restore|Rollback \d+|Old way|(classic|268x160|400x240), |Check of|\s*\d+ (replayed frames|frames back))")
+bad = [line.strip() for line in lines if BAD.search(line) and not line.startswith(("16 ", "For comparison"))]  # 16: over the target
 for title, part in (("NOT USABLE", unusable), ("WRONG OR TOO SLOW", bad),
                     ("RESULTS", [line.strip() for line in lines if SHOW.search(line) and line.strip() not in bad])):
     if part:

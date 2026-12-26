@@ -1,4 +1,5 @@
 // Speed test: how many frames can be rolled back and replayed within one refresh?
+// Rollbacks are done in the order and with the numbers of net/rollback.h.
 //
 // It runs one short piece per call of speedtest_step(), so the screen keeps
 // moving, and takes about a minute, 90 seconds at most. The rollbacks repeat the
@@ -26,6 +27,7 @@ typedef struct {
     int scenes;                        // busy places for a game of its own, 0 to SPEED_SCENES
     bool (*scene)(int i);              // takes everybody there. Called before each frame until it returns true
     void (*picture)(const AppPicture *); // converts a drawn frame for the screen; counts as part of the frame. May be NULL
+    void (*picture_ticks)(uint32_t *convert, uint32_t *flush); // of the last picture(). May be NULL
     void (*wide_set)(bool on);         // app_wide_set() and app_picture(). NULL: a library without the wide view
     void (*get_picture)(AppPicture *);
     // The check of the page at address 0 that follows every simulated frame. NULL: this build has none.

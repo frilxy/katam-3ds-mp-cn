@@ -115,11 +115,14 @@ static int kind(const AppPicture *p) { // for the log
     return p->reason == APP_WIDE_OK && p->width < APP_WIDE_W ? 5 : (int)p->reason;
 }
 
+static u32 convert_ticks, flush_ticks; // of the last upload
+void video_upload_ticks(uint32_t *convert, uint32_t *flush) { *convert = convert_ticks, *flush = flush_ticks; }
+
 void video_upload_picture(const AppPicture *p) {
     bool wide = p->width > APP_FB_W;
     if (kind(p) != kind(&picture))
         diag_event(DIAG_E_NOTE, kind(&picture), kind(p), "picture: from, to. 0 wide, 1 off, 2 small room, 3 other screen, 4 trouble, 5 wide 1.5x");
-    u64 start = svcGetSystemTick();
+    u64 start = svcGetSystemTick(), converted;
     shown ^= 1;
     twice_done = false;
     picture = *p;
@@ -127,12 +130,16 @@ void video_upload_picture(const AppPicture *p) {
         // The renderer could write RGBA5551 itself (PPU_FORMAT 0). Then this only
         // has to reorder pixels, for about half the time.
         video_tile_wide(p->pixels, p->width, p->height, p->stride, wide_tex[shown].data);
+        converted = svcGetSystemTick();
         GSPGPU_FlushDataCache(wide_tex[shown].data, VTEX_WIDE_BYTES);
     } else {
         video_tile(p->pixels, tex[shown].data);
+        converted = svcGetSystemTick();
         C3D_TexFlush(&tex[shown]);
     }
-    log_cost(wide, svcGetSystemTick() - start);
+    u64 end = svcGetSystemTick();
+    flush_ticks = (u32)(end - converted), convert_ticks = (u32)(converted - start);
+    log_cost(wide, end - start);
 }
 
 static void draw_part(C3D_Tex *t, float x, float y, float w, float h, float scale) { // the top left w x h of it

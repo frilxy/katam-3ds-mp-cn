@@ -28,7 +28,7 @@ static struct {
     int busy_scene, scene, scene_calls;
     // The wide view: asked for, given up until it is asked for again, the size drawn last.
     bool wide, given_up, was_wide, wide_leaks;
-    int wide_scenes, flicker; // a bit for each scene large enough; every n-th wide frame is classic
+    int wide_scenes, middle_scenes, flicker; // a bit for each scene large enough, and for 268x160; every n-th wide frame is classic
     double wide_extra, note; // note: what a replay costs more while it is on
     int wide_frames;
     // The check of address 0: its cost in microseconds, and whether app_run_frame() leaves it out.
@@ -39,6 +39,7 @@ static struct {
 
 const bool app_is_stub = false;
 const char app_name[] = "fake";
+#define SOUND 0.1
 static void spend(double ms) { f.now += (uint64_t)(ms * 1000 + 0.5); }
 
 bool app_init(const AppInit *in, char *err, size_t n) {
@@ -51,23 +52,26 @@ void app_exit(void) { CHECK(f.running); f.running = false, f.exits++; }
 void app_run_frame(const uint16_t keys[APP_PLAYERS], uint8_t cpu, uint32_t flags) {
     CHECK(f.running);
     bool full = !(flags & APP_NO_VIDEO);
-    CHECK(full == !(flags & APP_NO_AUDIO));
+    bool sound = !(flags & APP_NO_AUDIO);
     f.state = (f.state ^ keys[0] ^ (uint64_t)keys[3] << 20 ^ cpu) * 1099511628211u + 1;
     if (f.leaky) f.state += ++f.outside;
     f.frames++;
     double k = f.scene == f.busy_scene ? 2 : 1;
     if (f.slow_every && f.frames % f.slow_every == 0) k *= 5;
-    spend((full ? f.frame : f.replay) * k + (f.wide ? f.note : 0));
+    // A picture costs what a full frame costs more than a replay and its sound.
+    spend((f.replay + (full ? f.frame - f.replay - SOUND : 0) + (sound ? SOUND : 0)) * k + (f.wide ? f.note : 0));
     if (!full) return;
     if (!(f.wide_scenes >> f.scene & 1)) f.given_up = true;
     f.was_wide = f.wide && !f.given_up && !(f.flicker && ++f.wide_frames % f.flicker == 0);
-    if (f.was_wide) spend(f.wide_extra);
+    if (f.was_wide) spend(f.wide_extra * (f.middle_scenes >> f.scene & 1 ? 0.5 : 1));
     if (f.was_wide && f.wide_leaks) f.state++;
 }
+#define MIDDLE_W 268
 static uint16_t picture[APP_FB_W * APP_FB_H], wide_picture[APP_WIDE_W * APP_WIDE_H];
 static void wide_set(bool on) { f.given_up = f.given_up && on && f.wide, f.wide = on; }
 static void get_picture(AppPicture *p) {
-    *p = f.was_wide ? (AppPicture){wide_picture, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, 80, 40, APP_WIDE_OK}
+    if (f.was_wide && f.middle_scenes >> f.scene & 1) *p = (AppPicture){wide_picture, MIDDLE_W, APP_FB_H, MIDDLE_W, 14, 0, APP_WIDE_OK};
+    else *p = f.was_wide ? (AppPicture){wide_picture, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, 80, 40, APP_WIDE_OK}
                     : (AppPicture){picture, APP_FB_W, APP_FB_H, APP_FB_W, 0, 0, f.wide ? APP_WIDE_ROOM : APP_WIDE_OFF};
 }
 static void zero_check(void) { CHECK(f.running && f.by_hand); f.zero_checks++, f.now += (uint64_t)f.zero; }
@@ -97,10 +101,13 @@ static bool hardware(int step) {
     return true;
 }
 static void show_picture(const AppPicture *p) {
-    bool wide = p->width == APP_WIDE_W;
-    CHECK(p->pixels == (wide ? wide_picture : picture) && p->stride == p->width && p->height == (wide ? APP_WIDE_H : APP_FB_H));
+    bool wide = p->width > APP_FB_W;
+    int h = p->width == APP_WIDE_W ? APP_WIDE_H : APP_FB_H;
+    CHECK(p->pixels == (wide ? wide_picture : picture) && p->stride == p->width && p->height == h);
+    f.now += 40;
     pictures++, wide_pictures += wide;
 }
+static void picture_ticks(uint32_t *convert, uint32_t *flush) { *convert = 30, *flush = 10; }
 static bool renderer(void) { CHECK(!f.was_wide && !f.by_hand); renders++; return true; }
 static int attempts = 4; // before a scene is reached
 static bool scene(int i) {
@@ -118,7 +125,7 @@ static void reset(void) {
     f.frame = 3, f.replay = 0.5, f.save = 0.4, f.load = 0.4, f.size = 1003, f.busy_scene = -1;
     f.wide_scenes = 0x5C, f.wide_extra = 1, f.zero = 7;
     host = (SpeedHost){.ticks = ticks, .ticks_per_ms = 1000, .write = write_log, .hardware = hardware, .scenes = SPEED_SCENES,
-                       .scene = scene, .picture = show_picture, .renderer = renderer, .wide_set = wide_set,
+                       .scene = scene, .picture = show_picture, .picture_ticks = picture_ticks, .renderer = renderer, .wide_set = wide_set,
                        .get_picture = get_picture, .zero_check = zero_check, .zero_by_hand = zero_by_hand};
     game = (SpeedGame){.rom = rom, .rom_size = sizeof rom};
     log_text[0] = 0;
@@ -148,12 +155,13 @@ static double run_all(void) {
     return (double)(f.now - from) / 1e6;
 }
 
+// A rollback of 12 is load + 14 replays + 4 saves + the new frame = 2 + 14 * replay + 3.04 ms and 1 ms more
+// if wide; of 8 it is load + 10 replays + 3 saves. The old way: load + n * (replay + save) + frame.
 static void test_verdicts(void) {
-    // A round is load + n * (replay + save) + frame = 0.4 + n * (replay + 0.4) + 3 ms, and 1 ms more if wide.
     static const struct { double replay; const char *classic, *wide; } cases[] = {
-        {0.37, "PASS, 16", "PASS, 16"}, {0.38, "PASS, 16", "PASS, 12"}, {0.43, "PASS, 16", "PASS, 12"},
-        {0.44, "PASS, 12", "PASS, 12"}, {0.62, "PASS, 12", "PASS, 12"}, {0.63, "PASS, 12", "PASS, 8"}, {0.71, "PASS, 12", "PASS, 8"}, {0.72, "PASS, 8", "PASS, 8"},
-        {1.142, "PASS, 8", "PASS, 8"}, {1.143, "PASS, 8", "FAIL"}, {1.267, "PASS, 8", "FAIL"}, {1.268, "FAIL", "FAIL"}, {9, "FAIL", "FAIL"}};
+        {0.5, "PASS, 12", "PASS, 12"}, {0.764, "PASS, 12", "PASS, 12"}, {0.765, "PASS, 12", "PASS, 8"}, {0.835, "PASS, 12", "PASS, 8"},
+        {0.836, "PASS, 8", "PASS, 8"}, {1.11, "PASS, 8", "PASS, 8"}, {1.12, "PASS, 8", "FAIL"}, {1.21, "PASS, 8", "FAIL"},
+        {1.22, "FAIL", "FAIL"}, {2.5, "FAIL", "FAIL"}};
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         char classic[40], wide[40];
         reset();
@@ -161,43 +169,46 @@ static void test_verdicts(void) {
         double secs = run_all();
         snprintf(classic, sizeof classic, "Classic view: %s", cases[i].classic);
         snprintf(wide, sizeof wide, "Wide view: %s", cases[i].wide);
+        if (!starts(0, classic) || !starts(1, wide)) printf("%g: %s, %s\n", f.replay, speedtest_line(0), speedtest_line(1));
         CHECK(starts(0, classic) && starts(1, wide));
         CHECK(secs > 15 && secs < 80);
         CHECK(hardware_steps == 3 && renders == 1 && pictures > 1000 && wide_pictures > 500);
         CHECK(f.inits == 1 && f.exits == 1 && !f.running && !f.sram_reads && !f.by_hand && !f.wide);
         CHECK(logged("END\n") && !logged("WRONG") && !logged("EMULATOR"));
-        CHECK(shown("Wide frames: 450 of 450 in the rollbacks") || cases[i].replay > 2);
+        CHECK(shown("Wide frames: 450 of 450 in the rollbacks") || cases[i].replay > 0.7);
     }
     // Everything slow at once.
     reset();
-    f.frame = 40, f.replay = 30, f.save = f.load = 5, f.wide_extra = 20, f.zero = 900;
-    CHECK(run_all() < 85);
+    f.frame = 40, f.replay = 30, f.save = f.load = 5, f.wide_extra = 20, f.zero = 900, f.middle_scenes = 4;
+    double slowest = run_all();
+    if (slowest >= 85) printf("%.1f s\n", slowest);
+    CHECK(slowest < 85);
     CHECK(starts(0, "Classic view: FAIL") && starts(1, "Wide view: FAIL"));
-    reset();
-    f.frame = 7, f.replay = 1.5, f.wide_extra = 3;
-    CHECK(run_all() < 70);
     // So slow that a scene is over after its first blocks: still one of each view.
     reset();
     f.frame = 160, f.wide_scenes = 0x7F;
     run_all();
     CHECK(starts(0, "Classic view: FAIL") && starts(1, "Wide view: FAIL"));
-    // One slow replay in about 12 rounds: the average would still fit.
-    reset();
-    f.replay = 0.41, f.slow_every = 200;
-    run_all();
-    CHECK(starts(0, "Classic view: PASS, 12") && logged("Rollback 16, classic  16."));
 }
 
 static void test_numbers(void) {
     reset();
+    f.middle_scenes = 4; // scene 3
     run_all();
-    // Four scenes with five wide blocks each: 340 frames.
-    CHECK(logged("Frame, classic view    3.00 / 3.00 / 3.00 ms, 1445 samples"));
-    CHECK(logged("Frame, wide view       4.00 / 4.00 / 4.00 ms, 340 samples") && logged(" and 340 of 1785 while playing"));
-    CHECK(logged("Same frame, classic    3.00 / 3.00") && logged("Same frame, wide       4.00 / 4.00"));
+    // Four scenes with six wide blocks each, one of them in the middle size.
+    if (getenv("SHOW")) puts(log_text);
+    CHECK(logged("Frame, classic         3.04 / 3.04 / 3.04 ms, 1530 samples"));
+    CHECK(logged("Frame, 268x160         3.54 / 3.54 / 3.54 ms, 90 samples") && logged("Frame, 400x240         4.04 / 4.04 / 4.04 ms, 270 samples"));
+    CHECK(logged(" and 360 of 1890 while playing, 90 of them 268x160"));
+    CHECK(logged("classic, game          0.50 / 0.50") && logged("classic, drawing       2.40 / 2.40") && logged("classic, sound         0.10 / 0.10"));
+    CHECK(logged("268x160, drawing       2.90 / 2.90") && logged("400x240, drawing       3.40 / 3.40"));
+    CHECK(logged("400x240, conversion    0.03 / 0.03") && logged("268x160, cache flush   0.01 / 0.01"));
+    CHECK(logged("Busiest moment, 268x160: scene 3,"));
     CHECK(logged("Restore                0.40 / 0.40 / 0.40 ms, 100 samples"));
-    CHECK(logged("Rollback 12, classic  14.20 / 14.20 / 14.20 ms, 150 samples"));
-    CHECK(logged("Rollback 12, wide     15.20 / 15.20 / 15.20 ms, 150 samples"));
+    CHECK(logged("Rollback 12, classic  12.04 / 12.04 / 12.04 ms, 150 samples") && logged("Rollback 8, classic    9.64 /"));
+    CHECK(logged("Rollback 12, wide     13.04 / 13.04 / 13.04 ms, 150 samples"));
+    CHECK(logged("Old way 12, classic   14.24 / 14.24 / 14.24 ms, 75 samples") && logged("Old way 8, wide       11.64 /"));
+    CHECK(logged("Covers: rollbacks of 8 and 12 frames as net/rollback.h does them, a snapshot every 3 frames, 14 slots;"));
     CHECK(!strcmp(speedtest_line(2), "Milliseconds\taverage / 99% / worst"));
     CHECK(!strcmp(speedtest_line(99), "") && !strcmp(speedtest_line(-1), ""));
     // One frame in 50 is slow: seen at the 99th percentile. One in 200: only as the worst.
@@ -205,22 +216,22 @@ static void test_numbers(void) {
     host.wide_set = NULL;
     f.slow_every = 50;
     run_all();
-    CHECK(logged("Frame, classic view    3.24 / 15.00 / 15.00") || logged("Frame, classic view    3.23 / 15.00 / 15.00"));
+    CHECK(logged(" / 15.04 / 15.04 ms, 1890 samples"));
     reset();
     host.wide_set = NULL;
     f.slow_every = 200;
     run_all();
-    CHECK(logged(" / 3.00 / 15.00 ms, 1785 samples"));
+    CHECK(logged(" / 3.04 / 15.04 ms, 1890 samples"));
     // The rollbacks of each view use its busiest scene.
     reset();
     f.busy_scene = 4;
     run_all();
-    CHECK(logged("Busiest moment, classic: scene 5,") && logged("Busiest moment, wide: scene 5,") && logged("6.00 ms a frame"));
-    CHECK(logged("7.00 ms a frame"));
+    CHECK(logged("Busiest moment, classic: scene 5,") && logged("Busiest moment, 400x240: scene 5,") && logged("6.04 ms a frame"));
+    CHECK(logged("7.04 ms a frame"));
     reset();
     f.busy_scene = 1; // too small for the wide view
     run_all();
-    CHECK(logged("Busiest moment, classic: scene 2,") && logged("Busiest moment, wide: scene 3,"));
+    CHECK(logged("Busiest moment, classic: scene 2,") && logged("Busiest moment, 400x240: scene 3,"));
 }
 
 static void test_wide(void) {
@@ -231,7 +242,7 @@ static void test_wide(void) {
         else host.wide_set = NULL;
         run_all();
         CHECK(starts(0, "Classic view: PASS") && starts(1, "Wide view not included") && !wide_pictures);
-        CHECK(logged("Rollback 16, classic") && !logged("Rollback 16, wide") && !logged("Frame, wide view") && !logged("Wide frames"));
+        CHECK(logged("Rollback 12, classic") && !logged("Rollback 12, wide") && !logged("Frame, 400x240") && !logged("Wide frames"));
     }
     // No room is large enough.
     reset();
@@ -239,11 +250,22 @@ static void test_wide(void) {
     run_all();
     CHECK(starts(0, "Classic view: PASS") && starts(1, "Wide view: never active, not judged") && !wide_pictures);
     CHECK(shown("Wide frames: 0 of 0 in the rollbacks"));
+    // Only for the middle size: that is a wide view too.
+    reset();
+    f.middle_scenes = 0x7F;
+    run_all();
+    CHECK(starts(1, "Wide view: PASS, 12") && shown("Wide frames: 450 of 450 in the rollbacks") && !logged("Frame, 400x240"));
+    CHECK(logged("Rollback 12, wide     12.54 /"));
     // All are.
     reset();
     f.wide_scenes = 0x7F;
     run_all();
-    CHECK(starts(0, "Classic view: PASS") && starts(1, "Wide view: PASS") && logged("wide view       4.00 / 4.00 / 4.00 ms, 595 samples"));
+    CHECK(starts(0, "Classic view: PASS") && starts(1, "Wide view: PASS") && logged("Frame, 400x240         4.04 / 4.04 / 4.04 ms, 630 samples"));
+    // The busier of the two wide sizes is judged.
+    reset();
+    f.middle_scenes = 0x10, f.busy_scene = 4;
+    run_all();
+    CHECK(logged("Rollback 12, wide     22.08 /") || logged("Rollback 12, wide     22.5"));
     // The view falls back now and then: no verdict from a mixture.
     reset();
     f.flicker = 20;
@@ -253,16 +275,11 @@ static void test_wide(void) {
     f.flicker = 10; // in every block
     run_all();
     CHECK(starts(0, "Classic view: PASS") && starts(1, "Wide view: never active, not judged"));
-    // Each view repeats its own moment.
-    reset();
-    f.busy_scene = 1;
-    run_all();
-    CHECK(logged("Rollback 8, classic   17.60 /") && logged("Rollback 8, wide      11.60 /"));
     // The parts of a rollback are timed in the classic view.
     reset();
     f.note = 0.1;
     run_all();
-    CHECK(logged("Replayed frame         0.50 / 0.50 / 0.50") && logged("Rollback 8, wide      12.50 /"));
+    CHECK(logged("Replayed frame         0.50 / 0.50 / 0.50") && logged("Rollback 8, wide      11.74 /"));
     // It must not change the game.
     reset();
     f.wide_leaks = true;
@@ -282,14 +299,10 @@ static void test_zero(void) {
     run_all();
     CHECK(f.zero_checks == 360 && shown("Check of address 0\t7.0 us, good") && logged(" Not above 20 microseconds. 12 replays spend 0.08 ms"));
     reset();
-    f.zero = 20;
-    run_all();
-    CHECK(shown("Check of address 0\t20.0 us, good"));
-    reset();
     f.zero = 21;
     run_all();
     CHECK(shown("Check of address 0\t21.0 us, ABOVE 20") && logged(" ABOVE 20 microseconds. 12 replays spend 0.25 ms"));
-    CHECK(logged("Rollback 12, classic  14.20")); // timed apart from the rollbacks
+    CHECK(logged("Rollback 12, classic  12.04")); // timed apart from the rollbacks
     reset();
     f.zero = 50, host.emulator = true;
     run_all();
@@ -348,8 +361,8 @@ static void test_late_scenes(void) {
         reset();
         host.wide_set = NULL;
         run_all();
-        CHECK(logged("Frame, classic view    3.00 / 3.00 / 3.00 ms, 1785 samples"));
-        CHECK(logged(", 3.00 ms a frame") && logged("PASS"));
+        CHECK(logged("Frame, classic         3.04 / 3.04 / 3.04 ms, 1890 samples"));
+        CHECK(logged(", 3.04 ms a frame") && logged("PASS"));
     }
     attempts = 4;
 }

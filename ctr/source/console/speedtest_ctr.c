@@ -276,11 +276,11 @@ static bool hardware(int step) {
 // --- Game -------------------------------------------------------------------------
 
 // Rooms with much going on, as room, x, y of an entrance. The view can be wide in those
-// of at least 416x288; the rooms of the three bosses are smaller.
+// of at least 416x288, or 268x160 in somewhat smaller ones; the rooms of the three bosses are smaller still.
 static const struct { u16 room; u8 x, y; } rooms[] = {
     {0x2E2, 14, 7}, // Mega Titan
     {0x2C6, 5, 5},  // King Golem
-    {0x2E6, 19, 8}, // wide, 496x528
+    {0x33D, 3, 5},  // 268x160, many sprites
     {0x3CA, 15, 6}, // wide, 464x512, the most sprites and tasks
     {0x203, 2, 3},  // wide, 496x688, Bonkers and flying enemies
     {0x144, 4, 19}, // Kracko
@@ -370,7 +370,7 @@ void speedtest_page(const SpeedGame *game) {
     scene_now = -1;
     SpeedHost host = {
         .ticks = svcGetSystemTick, .ticks_per_ms = SYSCLOCK_ARM11 / 1000.0, .emulator = emulator, .write = write_line,
-        .hardware = hardware, .picture = video_upload_picture, .renderer = renderer,
+        .hardware = hardware, .picture = video_upload_picture, .picture_ticks = video_upload_ticks, .renderer = renderer,
         .wide_set = app_wide_set, .get_picture = app_picture,
         .scenes = sub_080551FC ? ROOMS + 1 : 0, .scene = scene,
     };

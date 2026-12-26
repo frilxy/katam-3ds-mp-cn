@@ -3,25 +3,17 @@
 40 A
 41 wait lobby
 42 wait players 2
+50 route online_b.txt
 60 wait game
-600 shot game b_start
-2500 hold RIGHT
-2600 mash B 2900
-3000 shot game b_middle
-3010 stats
-3400 hold LEFT
-3600 mash A 5600
-4200 hold RIGHT
-6000 shot game b_late
-6010 stats
-6020 hold -
-6200 hold ZL+ZR+START+SELECT
-6204 hold -
-6220 shot game b_log
-6230 touch 175 225
-6270 touch 80 140
-6280 wait online
-6340 shot online b_left
-6350 B
-6360 wait main
-6370 START
+3000 stats
+6000 stats
+9000 stats
+11000 stats
+11050 hold ZL+ZR+START+SELECT
+11054 hold -
+11080 touch 175 225
+11120 touch 80 140
+11130 wait online
+11210 B
+11220 wait main
+11230 START
