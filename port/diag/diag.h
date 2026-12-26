@@ -75,7 +75,7 @@ struct diag_config {            /* everything is copied; zero or NULL = default 
     const uint8_t *build_hash;  /* 16 bytes */
     const char *git_commit;
     const char *settings;       /* "key=value" lines; no personal data */
-    const char *app_path;       /* 3dsx only: argv[0], replaced by a new build */
+    const char *app_path;       /* not used */
     const struct diag_supplier *supplier;
     uint32_t total_limit;       /* bytes on the card, default 64 MB */
     uint32_t slow_frame_us;     /* work above this is a slow frame, default 16700 */
@@ -99,15 +99,7 @@ struct diag_session {
 
 enum { DIAG_REPORT_NONE, DIAG_REPORT_SAVING, DIAG_REPORT_SAVED, DIAG_REPORT_FAILED };
 enum { DIAG_LINK_OFF, DIAG_LINK_UNPAIRED, DIAG_LINK_SEARCHING, DIAG_LINK_PAIRING, DIAG_LINK_CONNECTED,
-    DIAG_LINK_REFUSED, DIAG_LINK_BAD_ADDRESS };
-enum { DIAG_BUILD_NONE, DIAG_BUILD_RECEIVING, DIAG_BUILD_ASK, DIAG_BUILD_INSTALLING,
-    DIAG_BUILD_DONE, DIAG_BUILD_FAILED };
-
-struct diag_build {             /* a build that arrived over the link */
-    int32_t status;             /* DIAG_BUILD_*. ASK: show it and call diag_build_answer */
-    uint32_t is_cia, size, received;
-    char name[48], id[36];      /* file name and build hash as text */
-};
+    DIAG_LINK_REFUSED, DIAG_LINK_CONFIRM, DIAG_LINK_PAUSED };
 
 #ifndef DIAG_DISABLED
 /* Life cycle. Call these from the game thread, outside the frame loop. */
@@ -132,16 +124,18 @@ void diag_step(enum diag_step kind, uint32_t local_frame, uint32_t frame, int32_
 int diag_report_status(void);
 int diag_last_run_failed(void);     /* 1: the previous run did not end cleanly; its log is kept. 0 until diag_ready */
 
-/* Wireless link. start after socInit, stop before socExit. code as shown by tools/devlink.py. address
- * "a.b.c.d" or "a.b.c.d:port", or NULL: the 16-character code contains it. */
+/* Wireless link to tools/devlink.py on a computer in the same network. It finds the computer by itself. The first
+ * time the status becomes CONFIRM: show diag_link_number() as six digits and pass on what the player says.
+ * After that it connects without a question. Call start after socInit and stop before socExit; stop waits
+ * for the thread, normally below 0.1 s. The other calls return at once. */
 void diag_link_start(void);
 void diag_link_stop(void);
 int diag_link_status(void);
-int diag_link_pair(const char *address, const char *code);  /* 0 = trying; watch the status */
-int diag_link_set_address(const char *address);             /* same Mac, new address */
-void diag_link_forget(void);
-void diag_build_info(struct diag_build *out);
-void diag_build_answer(int install);                /* only after confirmation on the console */
+const char *diag_link_text(void);                   /* the status as one short sentence */
+int32_t diag_link_number(void);                     /* 0..999999, or -1: nothing to confirm */
+void diag_link_answer(int32_t number, int same);    /* the number that was on the screen; 1 = same on the computer */
+void diag_link_forget(void);                        /* pair again */
+void diag_link_online(int allowed);                 /* 0, the default: no traffic at all during an online game */
 #else
 #include "diag_off.h"
 #endif

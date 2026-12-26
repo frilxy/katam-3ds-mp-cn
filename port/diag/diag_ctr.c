@@ -267,11 +267,16 @@ int port_default_screen(int which, uint16_t *dst)
 
 /* ---- network: only an address in our own private subnet */
 
-uint32_t port_own_ip(void)
+int port_places(struct port_place *out, int cap, uint16_t port)
 {
     SOCU_IPInfo i;
     socklen_t n = sizeof i;
-    return SOCU_GetNetworkOpt(SOL_CONFIG, NETOPT_IP_INFO, &i, &n) ? 0 : ntohl(i.ip.s_addr);
+    if (cap < 2 || SOCU_GetNetworkOpt(SOL_CONFIG, NETOPT_IP_INFO, &i, &n)) return 0;
+    uint32_t ip = ntohl(i.ip.s_addr), mask = ntohl(i.netmask.s_addr);
+    if (!mask || !port_net_allowed(ip ^ 1)) return 0;
+    out[0] = (struct port_place){ ip | ~mask, port };
+    out[1] = (struct port_place){ 0xFFFFFFFFu, port };
+    return 2;
 }
 
 int port_net_allowed(uint32_t ip)
@@ -282,67 +287,5 @@ int port_net_allowed(uint32_t ip)
     if (!is_private || SOCU_GetNetworkOpt(SOL_CONFIG, NETOPT_IP_INFO, &i, &n)) return 0;
     uint32_t mask = ntohl(i.netmask.s_addr), own = ntohl(i.ip.s_addr);
     return own && mask && (ip & mask) == (own & mask) && ip != own;
-}
-
-/* ---- installing a build that was confirmed on the console */
-
-static uint8_t copy_buf[0x8000];
-
-static int install_3dsx(const char *path, char *err, size_t cap)
-{
-    char fresh[272], old[272];
-    int in, out, n, ok;
-    if (!G.app_path[0]) { snprintf(err, cap, "own .3dsx path unknown"); return -1; }
-    snprintf(fresh, sizeof fresh, "%s.new", G.app_path);
-    snprintf(old, sizeof old, "%s.old", G.app_path);
-    in = open(path, O_RDONLY);
-    out = open(fresh, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    ok = in >= 0 && out >= 0;
-    while (ok && (n = (int)read(in, copy_buf, sizeof copy_buf)) != 0) ok = n > 0 && write(out, copy_buf, (size_t)n) == n;
-    if (out >= 0) { fsync(out); close(out); }
-    if (in >= 0) close(in);
-    if (!ok) { unlink(fresh); snprintf(err, cap, "SD card full or faulty"); return -1; }
-    unlink(old);
-    if (rename(G.app_path, old)) { unlink(fresh); snprintf(err, cap, "own .3dsx is locked"); return -1; }
-    if (rename(fresh, G.app_path)) { rename(old, G.app_path); snprintf(err, cap, "cannot replace the .3dsx"); return -1; }
-    return 0;
-}
-
-static int install_cia(const char *path, char *err, size_t cap)
-{
-    AM_TitleEntry t;
-    Handle file = 0, cia = 0;
-    u64 own = 0;
-    u32 put, at = 0;
-    int in = -1, n = 0;
-    Result r;
-    if (R_FAILED(amInit())) { snprintf(err, cap, "no access to the installer"); return -1; }
-    const char *p = strchr(path, ':');      /* "sdmc:/x" -> "/x" */
-    r = FSUSER_OpenFileDirectly(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, p ? p + 1 : path),
-        FS_OPEN_READ, 0);
-    if (R_SUCCEEDED(r)) { r = AM_GetCiaFileInfo(MEDIATYPE_SD, &t, file); FSFILE_Close(file); svcCloseHandle(file); }
-    if (R_SUCCEEDED(r)) r = APT_GetProgramID(&own);
-    if (R_SUCCEEDED(r) && t.titleID != own) { amExit(); snprintf(err, cap, "this .cia is another title"); return -1; }
-    if (R_SUCCEEDED(r)) r = AM_StartCiaInstall(MEDIATYPE_SD, &cia);
-    if (R_SUCCEEDED(r)) {
-        in = open(path, O_RDONLY);
-        while (in >= 0 && R_SUCCEEDED(r) && (n = (int)read(in, copy_buf, sizeof copy_buf)) > 0) {
-            r = FSFILE_Write(cia, &put, at, copy_buf, (u32)n, FS_WRITE_FLUSH);
-            at += (u32)n;
-        }
-        if (in < 0 || n < 0) r = -1;
-        if (in >= 0) close(in);
-        if (R_SUCCEEDED(r)) r = AM_FinishCiaInstall(cia);
-        else AM_CancelCIAInstall(cia);
-    }
-    amExit();
-    if (R_FAILED(r)) { snprintf(err, cap, "installer error %08lx", (unsigned long)r); return -1; }
-    return 0;
-}
-
-int port_install_build(const char *path, int is_cia, char *err, size_t cap)
-{
-    if (is_cia == envIsHomebrew()) { snprintf(err, cap, is_cia ? "running as .3dsx: use FBI" : "running as .cia"); return -1; }
-    return is_cia ? install_cia(path, err, cap) : install_3dsx(path, err, cap);
 }
 #endif

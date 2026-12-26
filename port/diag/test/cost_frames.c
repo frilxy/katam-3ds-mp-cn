@@ -2,7 +2,7 @@
 #include "../diag_int.h"
 
 static uint32_t words[65536];
-uint32_t link_sending, link_status, writer_online;
+uint32_t link_sending, link_status, writer_online, writer_playing;
 static uint64_t now;
 uint64_t port_time(void) { return now += 2681; }
 void port_thread_enter(struct thread_slot *s) { (void)s; }

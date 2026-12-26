@@ -1,6 +1,7 @@
-/* Wireless link, console side. Wire format: LINK.md. The console only ever connects out, to the one
- * paired address on its own network, and both ends prove that they know the key before anything else
- * is said. Sockets never block: on the 3DS a blocked call would hold up the game's own network. */
+/* Wireless link, console side. Wire format: LINK.md. The console never listens for connections: it asks
+ * its own network where the computer is, connects to it, and both ends prove that they know the key made
+ * at pairing before anything else is said. The computer can only choose which part of a reported file it
+ * wants. Sockets never block: on the 3DS a blocked call would hold up the game's own network. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -13,20 +14,22 @@
 #include <unistd.h>
 #include "diag_int.h"
 
-enum { DEFAULT_PORT = 27886, MAX_BODY = 32768 + 64, HEAD = 8, MAC = 16, PIECE = 16384, LIVE_RING = 65536,
-    PBKDF2_ROUNDS = 10000, MAX_BUILD = 64 << 20 };
-enum { M_INFO = 1, M_LIVE, M_OFFER, M_DATA, M_DONE, M_BUILD_STATE, M_PING, M_BUILD_WANT,
-    M_WELCOME = 16, M_WANT, M_RESULT, M_BUILD_OFFER, M_BUILD_DATA, M_PONG };
-enum { HELLO_LEN = 56, CHALLENGE_LEN = 72 };
+enum { PORT = 27886, MAX_BODY = 32768 + 64, HEAD = 8, MAC = 16, PIECE = 16384, LIVE_RING = 65536, MAX_TEXT = 32768 };
+enum { M_INFO = 1, M_LIVE, M_OFFER, M_DATA, M_DONE, M_TEXT, M_PING, M_WELCOME = 16, M_WANT, M_RESULT, M_PONG };
+enum { TO_PAIR = 1, TO_CONNECT };                               /* what a hello or a search is for */
+enum { HELLO_LEN = 56, CHALLENGE_LEN = 72, REVEAL_LEN = 64, FIND_LEN = 40, MAX_FOUND = 4 };
+enum { S_OK, S_UNKNOWN, S_NO_PAIRING, S_BUSY };                 /* status of a challenge */
+enum { FIND_MS = 1000, FIND_EVERY_MS = 300, CONFIRM_MS = 60000, DECLINED_MS = 30000 };
 
 uint32_t link_sending, link_status;
 
 /* ---- from other threads */
 
-static struct { uint32_t state; char address[40], code[24]; } ask;  /* 0 free 1 filling 2 pair 3 address 4 forget */
+enum { NO_NUMBER = 1000000 };                                   /* numbers have six digits */
+static uint32_t number = NO_NUMBER, answer = NO_NUMBER;         /* answer: number, | 1 << 31 if they are the same */
+static uint32_t forget, online_too, running, note;
+enum { N_NONE, N_DECLINED, N_FAILED, N_NO_RANDOM };
 static struct { uint32_t head, tail, dropped; uint8_t buf[LIVE_RING]; } live;
-static struct { uint32_t status, answer, is_cia, size, received; char name[48], id[36]; uint8_t sha[32]; } build;
-static uint32_t running;
 
 void link_live(const uint8_t *p, uint32_t len)
 {
@@ -38,121 +41,49 @@ void link_live(const uint8_t *p, uint32_t len)
     ASTORE(&live.head, h + n);
 }
 
-static int post(uint32_t what, const char *address, const char *code)
-{
-    if (!RLOAD(&running) || !acas(&ask.state, 0, 1)) return -1;
-    copy_text(ask.address, sizeof ask.address, address);
-    copy_text(ask.code, sizeof ask.code, code);
-    ASTORE(&ask.state, what);
-    return 0;
-}
-
-/* a.b.c.d or a.b.c.d:port */
-static int parse_address(const char *s, uint32_t *ip, uint16_t *port)
-{
-    uint32_t part[5] = { 0, 0, 0, 0, DEFAULT_PORT };
-    int i = 0, digits = 0;
-    for (;; s++) {
-        if (*s >= '0' && *s <= '9') {
-            part[i] = digits ? part[i] * 10 + (uint32_t)(*s - '0') : (uint32_t)(*s - '0');
-            if (++digits > 5 || part[i] > (i == 4 ? 65535u : 255u)) return -1;
-        } else {
-            if (!digits) return -1;
-            if (!*s) break;
-            if (*s != (i == 3 ? ':' : '.') || ++i > 4) return -1;
-            digits = 0;
-        }
-    }
-    if (i < 3 || !part[4]) return -1;
-    *ip = part[0] << 24 | part[1] << 16 | part[2] << 8 | part[3];
-    *port = (uint16_t)part[4];
-    return 0;
-}
-
-/* Letters and digits of the code, upper case; look-alikes are folded as in Crockford base 32. */
-static int clean_code(char o[17], const char *in)
-{
-    int n = 0;
-    for (; *in; in++) {
-        char c = *in >= 'a' && *in <= 'z' ? (char)(*in - 32) : *in;
-        if (c == '-' || c == ' ') continue;
-        if (c == 'O') c = '0';
-        if (c == 'I' || c == 'L') c = '1';
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) || n == 16) return -1;
-        o[n++] = c;
-    }
-    o[n] = 0;
-    return n == 12 || n == 16 ? n : -1;
-}
-
-/* The last 4 characters of a 16-character code are the low 20 bits of the Mac's address. */
-static int address_from_code(char *o, size_t cap, const char *tail)
-{
-    static const char letters[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    uint32_t v = 0, own = port_own_ip();
-    for (int i = 0; i < 4; i++) {
-        const char *p = strchr(letters, tail[i]);
-        if (!p) return -1;
-        v = v << 5 | (uint32_t)(p - letters);
-    }
-    if (!own) return -1;
-    v |= own & 0xFFF00000u;
-    snprintf(o, cap, "%u.%u.%u.%u", (unsigned)(v >> 24), (unsigned)(v >> 16 & 255), (unsigned)(v >> 8 & 255), (unsigned)(v & 255));
-    return 0;
-}
-
 int diag_link_status(void) { return (int)RLOAD(&link_status); }
 
-int diag_link_pair(const char *address, const char *code)
+const char *diag_link_text(void)
 {
-    uint32_t ip; uint16_t port; char c[17], from_code[20];
-    int n = code ? clean_code(c, code) : -1;
-    if (n < 0) return -1;
-    if (!address) {
-        if (n != 16 || address_from_code(from_code, sizeof from_code, c + 12)) return -1;
-        address = from_code;
+    switch (RLOAD(&link_status)) {
+    case DIAG_LINK_UNPAIRED:
+        switch (RLOAD(&note)) {
+        case N_DECLINED: return "Not paired. Looking for a computer again.";
+        case N_FAILED: return "Pairing did not work. Trying again.";
+        case N_NO_RANDOM: return "Pairing is not possible: no secure random numbers.";
+        default: return "Looking for a computer. Start the pairing there.";
+        }
+    case DIAG_LINK_PAIRING: return "Computer found. Agreeing on a key...";
+    case DIAG_LINK_CONFIRM: return "Does the computer show the same number?";
+    case DIAG_LINK_SEARCHING: return "Paired. Looking for the computer.";
+    case DIAG_LINK_CONNECTED: return "Connected to the computer.";
+    case DIAG_LINK_REFUSED: return "The computer does not know this console. Forget it here and pair again.";
+    case DIAG_LINK_PAUSED: return "Waits until the online game is over.";
+    default: return "Off. Logs stay on the SD card.";
     }
-    c[12] = 0;
-    if (parse_address(address, &ip, &port)) return -1;
-    if (post(2, address, c)) return -1;
-    RSTORE(&link_status, DIAG_LINK_PAIRING);
-    return 0;
 }
 
-int diag_link_set_address(const char *address)
+int32_t diag_link_number(void)
 {
-    uint32_t ip; uint16_t port;
-    if (!address || parse_address(address, &ip, &port)) return -1;
-    return post(3, address, "");
+    uint32_t n = ALOAD(&number);
+    return n < NO_NUMBER ? (int32_t)n : -1;
 }
 
-void diag_link_forget(void) { post(4, "", ""); }
-
-void diag_build_info(struct diag_build *o)
+void diag_link_answer(int32_t shown, int same)
 {
-    memset(o, 0, sizeof *o);
-    o->status = (int32_t)ALOAD(&build.status);
-    if (!o->status) return;
-    o->is_cia = build.is_cia;
-    o->size = build.size;
-    o->received = RLOAD(&build.received);
-    memcpy(o->name, build.name, sizeof o->name);
-    memcpy(o->id, build.id, sizeof o->id);
+    if (shown >= 0 && shown < NO_NUMBER) ASTORE(&answer, (uint32_t)shown | (same ? 1u << 31 : 0));
 }
 
-void diag_build_answer(int install)
-{
-    uint32_t s = ALOAD(&build.status);
-    if (s == DIAG_BUILD_ASK) ASTORE(&build.answer, install ? 1 : 2);
-    else if (s >= DIAG_BUILD_DONE) ASTORE(&build.answer, 3);    /* the result has been read */
-}
+void diag_link_forget(void) { if (RLOAD(&running)) ASTORE(&forget, 1); }
+void diag_link_online(int allowed) { ASTORE(&online_too, allowed != 0); }
 
 void diag_link_start(void)
 {
     if (!RLOAD(&G.on) || !G.dev_link || RLOAD(&running)) return;
     ASTORE(&G.stop_link, 0);
-    ASTORE(&ask.state, 0);
+    ASTORE(&forget, 0);
     ASTORE(&running, 1);
+    RSTORE(&note, N_NONE);
     RSTORE(&link_status, DIAG_LINK_UNPAIRED);
     if (port_start_thread(1, link_main, G.core)) { ASTORE(&running, 0); RSTORE(&link_status, DIAG_LINK_OFF); }
 }
@@ -168,7 +99,8 @@ void diag_link_stop(void)
 
 /* ---- everything below runs on the link thread */
 
-static struct { char address[40]; uint8_t id[16], key[32]; int paired; } peer;
+struct place { uint32_t ip; uint16_t port; };
+static struct { struct place last; uint8_t key[32]; int paired; } peer;
 static struct {
     int fd;
     struct hmac tx_key, rx_key;
@@ -177,13 +109,20 @@ static struct {
     uint32_t rx_len, tx_len, tx_at, last_rx, last_ping;
 } con;
 static struct { int fd; uint32_t number, size, at, want_from, offered, is_current, active; char leaf[40]; struct sha256 sha; } out;
-static uint32_t held_number;    /* the open file: the Mac has the report in it */
+static uint32_t held_number;    /* the open file: the computer has the report in it */
+static struct { struct place at; uint32_t when; } declined[MAX_FOUND];
+static uint32_t declines;
 
 static uint32_t now_ms(void) { return (uint32_t)(port_time() / (port_tick_hz / 1000)); }
 static void put32(uint8_t *p, uint32_t v)
 { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t get32(const uint8_t *p)
 { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static int in_the_way(void) { return RLOAD(&writer_online) && !ALOAD(&online_too); }
+static int stopping(void) { return ALOAD(&G.stop_link) || ALOAD(&forget) || in_the_way(); }
+static int would_block(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EINTR; }
+
+/* ---- the key file */
 
 static int unhex(uint8_t *o, const char *s, int n)
 {
@@ -194,39 +133,60 @@ static int unhex(uint8_t *o, const char *s, int n)
     }
     return 0;
 }
-static void to_hex(char *o, const uint8_t *p, int n) { for (int i = 0; i < n; i++) snprintf(o + 2 * i, 3, "%02x", p[i]); }
 
-static void load_key(void)
+static int read_key(const char *leaf)
 {
-    char path[192], t[256] = "", *p, *q;
-    uint32_t ip; uint16_t port;
-    memset(&peer, 0, sizeof peer);
-    writer_make_name(path, sizeof path, "link.key");
+    char path[192], t[256] = "", *p;
+    unsigned a, b, c, d, port;
+    writer_make_name(path, sizeof path, leaf);
     int fd = open(path, O_RDONLY);
-    if (fd < 0) return;
+    if (fd < 0) return 0;
     int n = (int)read(fd, t, sizeof t - 1);
     close(fd);
-    if (n <= 0) return;
-    if (!(p = strstr(t, "address=")) || !(q = strchr(p, '\n')) || q - p - 8 >= (int)sizeof peer.address) return;
-    memcpy(peer.address, p + 8, (size_t)(q - p - 8));
-    if (parse_address(peer.address, &ip, &port)) return;
-    if (!(p = strstr(t, "\nid=")) || strlen(p) < 36 || unhex(peer.id, p + 4, 16)) return;
-    if (!(p = strstr(t, "\nkey=")) || strlen(p) < 69 || unhex(peer.key, p + 5, 32)) return;
+    memset(&peer, 0, sizeof peer);
+    if (n <= 0 || strncmp(t, "link=2\n", 7) || !(p = strstr(t, "\nkey=")) || strlen(p) < 70 || p[69] != '\n'
+        || unhex(peer.key, p + 5, 32)) return 0;
+    if ((p = strstr(t, "\nlast=")) && sscanf(p + 6, "%3u.%3u.%3u.%3u:%5u", &a, &b, &c, &d, &port) == 5
+        && (a | b | c | d) < 256 && port < 65536) {
+        peer.last.ip = a << 24 | b << 16 | c << 8 | d;
+        peer.last.port = (uint16_t)port;
+    }
     peer.paired = 1;
+    return 1;
 }
 
+/* A new file is complete before the old one goes. */
 static void save_key(void)
 {
-    char path[192], t[256], id[33], key[65];
-    to_hex(id, peer.id, 16);
-    to_hex(key, peer.key, 32);
-    int n = snprintf(t, sizeof t, "address=%s\nid=%s\nkey=%s\n", peer.address, id, key);
+    char path[192], fresh[192], t[256];
+    uint32_t ip = peer.last.ip;
+    int n = snprintf(t, sizeof t, "link=2\nlast=%u.%u.%u.%u:%u\nkey=", (unsigned)(ip >> 24), (unsigned)(ip >> 16 & 255),
+        (unsigned)(ip >> 8 & 255), (unsigned)(ip & 255), (unsigned)peer.last.port);
+    for (int i = 0; i < 32; i++) n += snprintf(t + n, sizeof t - (size_t)n, "%02x", peer.key[i]);
+    t[n++] = '\n';
     writer_make_name(path, sizeof path, "link.key");
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    writer_make_name(fresh, sizeof fresh, "link.new");
+    int fd = open(fresh, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return;
-    if (write(fd, t, (size_t)n) == n) fsync(fd);
+    int ok = write(fd, t, (size_t)n) == n && !fsync(fd);
     close(fd);
+    memset(t, 0, sizeof t);
+    if (!ok) { unlink(fresh); return; }
+    unlink(path);                       /* rename does not replace on the 3DS */
+    rename(fresh, path);
 }
+
+static void delete_key(void)
+{
+    char path[192];
+    writer_make_name(path, sizeof path, "link.key");
+    unlink(path);
+    writer_make_name(path, sizeof path, "link.new");
+    unlink(path);
+    memset(&peer, 0, sizeof peer);
+}
+
+/* ---- one connection: opening and closing */
 
 static void end_out(void)
 {
@@ -244,9 +204,6 @@ static void drop_connection(void)
     end_out();
 }
 
-static int stopping(void) { return ALOAD(&G.stop_link) || ALOAD(&ask.state) > 1; }
-static int would_block(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EINTR; }
-
 /* 1 when complete, 0 on failure, timeout or a request to stop. */
 static int transfer(uint8_t *p, uint32_t len, int sending)
 {
@@ -260,27 +217,34 @@ static int transfer(uint8_t *p, uint32_t len, int sending)
     return 1;
 }
 
-static int open_socket(const char *address)
+static int set_nonblocking(int fd)
+{
+    int fl = fcntl(fd, F_GETFL, 0);
+    return fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0 ? -1 : 0;
+}
+
+static struct sockaddr_in to_sockaddr(struct place p)
 {
     struct sockaddr_in a;
-    uint32_t ip, t0 = now_ms();
-    uint16_t port;
-    if (parse_address(address, &ip, &port) || !port_net_allowed(ip)) {
-        RSTORE(&link_status, DIAG_LINK_BAD_ADDRESS);
-        return -1;
-    }
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(p.port);
+    a.sin_addr.s_addr = htonl(p.ip);
+    return a;
+}
+
+static int open_socket(struct place p)
+{
+    struct sockaddr_in a = to_sockaddr(p);
+    uint32_t t0 = now_ms();
+    if (!port_net_allowed(p.ip) || !p.port) return -1;
     con.fd = socket(AF_INET, SOCK_STREAM, 0);
     if (con.fd < 0) return -1;
 #ifdef SO_NOSIGPIPE
     int one = 1;
     setsockopt(con.fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons(port);
-    a.sin_addr.s_addr = htonl(ip);
-    int fl = fcntl(con.fd, F_GETFL, 0);
-    if (fl < 0 || fcntl(con.fd, F_SETFL, fl | O_NONBLOCK) < 0) { drop_connection(); return -1; }
+    if (set_nonblocking(con.fd)) { drop_connection(); return -1; }
     /* Calling connect() again tells the outcome on every system; poll() on the 3DS is known to report
      * errors late. */
     while (connect(con.fd, (struct sockaddr *)&a, sizeof a) < 0) {
@@ -291,45 +255,195 @@ static int open_socket(const char *address)
     return 0;
 }
 
+/* ---- finding the computer. A search and its answer are 40 bytes: magic, kind, 0, u16 port, nonce[16], tag[16].
+ * The tag lets only the paired computer recognise its console, and the console its computer. Without a pairing
+ * an answer proves nothing; the connection does that. */
+
+static void find_tag(uint8_t o[32], const char *label, const uint8_t *p)
+{
+    struct hmac h;
+    hmac_init(&h, peer.key, 32);
+    hmac_add(&h, label, strlen(label));
+    hmac_add(&h, p, 24);
+    hmac_end(&h, o);
+}
+
+static int was_declined(struct place p)
+{
+    for (int i = 0; i < MAX_FOUND; i++)
+        if (declined[i].at.ip == p.ip && declined[i].at.port == p.port && now_ms() - declined[i].when < DECLINED_MS) return 1;
+    return 0;
+}
+
+/* Returns how many were found; *unknown = a computer answered that does not know our key. */
+static int find(int kind, struct place found[MAX_FOUND], int *unknown)
+{
+    uint8_t ask[FIND_LEN] = "KDF2", p[FIND_LEN + 8], t[32];
+    struct port_place to[MAX_FOUND + 1];
+    uint32_t t0 = now_ms(), sent = 0;
+    int n = 0, one = 1, places = port_places(to, MAX_FOUND, PORT), fd;
+    *unknown = 0;
+    if (kind == TO_CONNECT && port_net_allowed(peer.last.ip)) to[places++] = (struct port_place){ peer.last.ip, peer.last.port };
+    if (!places) return 0;
+    ask[4] = (uint8_t)kind;
+    if (port_random(ask + 8, 16)) return 0;
+    if (kind == TO_CONNECT) { find_tag(t, "find", ask); memcpy(ask + 24, t, 16); }
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 0;
+    if (set_nonblocking(fd)) { close(fd); return 0; }
+    if (SO_BROADCAST) setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);      /* 0: not needed on the 3DS */
+    while (!stopping() && now_ms() - t0 < FIND_MS) {
+        if (now_ms() - t0 >= sent * FIND_EVERY_MS) {
+            for (int i = 0; i < places; i++) {
+                struct sockaddr_in a = to_sockaddr((struct place){ to[i].ip, to[i].port });
+                sendto(fd, ask, FIND_LEN, 0, (struct sockaddr *)&a, sizeof a);
+            }
+            sent++;
+        }
+        for (int k = 0; k < 16; k++) {
+            struct sockaddr_in a;
+            socklen_t alen = sizeof a;
+            int len = (int)recvfrom(fd, p, sizeof p, 0, (struct sockaddr *)&a, &alen), known = 0;
+            if (len < 0) break;
+            struct place at = { ntohl(a.sin_addr.s_addr), (uint16_t)(p[6] | p[7] << 8) };
+            if (len != FIND_LEN || memcmp(p, "KDA2", 4) || memcmp(p + 8, ask + 8, 16) || !port_net_allowed(at.ip) || !at.port) continue;
+            if (kind == TO_CONNECT) {
+                if (p[4] == TO_CONNECT) find_tag(t, "here", p);
+                if (p[4] != TO_CONNECT || !same_bytes(t, p + 24, 16)) { *unknown = 1; continue; }
+                found[0] = at;
+                close(fd);
+                return 1;
+            }
+            if (p[4] != TO_PAIR || was_declined(at)) continue;
+            for (int i = 0; i < n; i++) known |= found[i].ip == at.ip && found[i].port == at.port;
+            if (!known && n < MAX_FOUND) found[n++] = at;
+        }
+        port_sleep_ms(10);
+    }
+    close(fd);
+    return n;
+}
+
+/* ---- proving the key */
+
 static void derive(uint8_t o[32], const uint8_t key[32], const char *label, const uint8_t *hello, const uint8_t *challenge)
 {
     struct hmac h;
     hmac_init(&h, key, 32);
     hmac_add(&h, label, strlen(label));
-    hmac_add(&h, hello, HELLO_LEN);
-    hmac_add(&h, challenge, 40);
+    if (hello) { hmac_add(&h, hello, HELLO_LEN); hmac_add(&h, challenge, 40); }
     hmac_end(&h, o);
 }
 
-/* 1 connected, 0 try later, -1 refused */
-static int handshake(const char *code)
+static void open_channel(const uint8_t to_computer[32], const uint8_t to_console[32])
 {
-    uint8_t hello[HELLO_LEN] = "KDL1", ch[CHALLENGE_LEN], key[32], m[32], salt[80];
-    hello[4] = code ? 1 : 2;
-    memcpy(hello + 8, peer.id, 16);
-    if (port_random(hello + 24, 32)) return 0;
-    if (!transfer(hello, HELLO_LEN, 1) || !transfer(ch, 8, 0)) return 0;
-    if (memcmp(ch, "KDL1", 4)) return -1;
-    if (ch[4]) return ch[4] == 3 ? 0 : -1;
-    if (!transfer(ch + 8, CHALLENGE_LEN - 8, 0)) return 0;
-    if (code) {
-        memcpy(salt, peer.id, 16);
-        memcpy(salt + 16, hello + 24, 32);
-        memcpy(salt + 48, ch + 8, 32);
-        pbkdf2_sha256(code, salt, sizeof salt, PBKDF2_ROUNDS, key);
-    } else memcpy(key, peer.key, 32);
-    derive(m, key, "mac", hello, ch);
-    if (!same_bytes(m, ch + 40, 32)) return -1;         /* not the paired Mac: tell it nothing */
-    derive(m, key, "console", hello, ch);
-    if (!transfer(m, 32, 1)) return 0;
-    derive(m, key, "to mac", hello, ch);
-    hmac_init(&con.tx_key, m, 32);
-    derive(m, key, "to console", hello, ch);
-    hmac_init(&con.rx_key, m, 32);
+    hmac_init(&con.tx_key, to_computer, 32);
+    hmac_init(&con.rx_key, to_console, 32);
     con.tx_seq = con.rx_seq = 0;
-    if (code) derive(peer.key, key, "long term", hello, ch);
+}
+
+/* S_OK and the whole challenge, another status, or -1 */
+static int say_hello(uint8_t *hello, uint8_t *ch)
+{
+    if (!transfer(hello, HELLO_LEN, 1) || !transfer(ch, 8, 0) || memcmp(ch, "KDL2", 4)) return -1;
+    if (ch[4] == S_OK && !transfer(ch + 8, CHALLENGE_LEN - 8, 0)) return -1;
+    return ch[4];
+}
+
+/* 1 connected, 0 try later, -1 refused */
+static int handshake(void)
+{
+    uint8_t hello[HELLO_LEN] = "KDL2", ch[CHALLENGE_LEN], m[32], n[32];
+    struct hmac h;
+    hello[4] = TO_CONNECT;
+    if (port_random(hello + 24, 32)) return 0;
+    hmac_init(&h, peer.key, 32);
+    hmac_add(&h, "who", 3);
+    hmac_add(&h, hello + 24, 32);
+    hmac_end(&h, m);
+    memcpy(hello + 8, m, 16);
+    int s = say_hello(hello, ch);
+    if (s) return s == S_UNKNOWN ? -1 : 0;
+    derive(m, peer.key, "computer", hello, ch);
+    if (!same_bytes(m, ch + 40, 32)) return -1;         /* not the paired computer: tell it nothing */
+    derive(m, peer.key, "console", hello, ch);
+    if (!transfer(m, 32, 1)) return 0;
+    derive(m, peer.key, "to computer", hello, ch);
+    derive(n, peer.key, "to console", hello, ch);
+    open_channel(m, n);
     return 1;
 }
+
+/* ---- pairing */
+
+/* Shows the number until the player answers: 1 the same, -1 not, 0 no answer or the computer left. */
+static int ask_owner(uint32_t shown)
+{
+    uint32_t t0 = now_ms(), a;
+    uint8_t b;
+    int r = 0;
+    ASTORE(&answer, NO_NUMBER);
+    ASTORE(&number, shown);
+    ASTORE(&link_status, DIAG_LINK_CONFIRM);
+    while (!stopping() && now_ms() - t0 < CONFIRM_MS) {
+        a = ALOAD(&answer);
+        if ((a & 0x7FFFFFFF) == shown) { r = a >> 31 ? 1 : -1; break; }
+        if (recv(con.fd, &b, 1, 0) >= 0 || !would_block()) break;       /* nothing may come before the answer */
+        port_sleep_ms(20);
+    }
+    ASTORE(&link_status, DIAG_LINK_PAIRING);
+    ASTORE(&number, NO_NUMBER);
+    return r;
+}
+
+/* The console is bound to its key and nonce by a hash before the computer sends its own, and the computer sends
+ * its own before it sees them. So nobody in between can try keys until both numbers are the same.
+ * 1 paired and connected, 0 failed, -1 declined */
+static int pair(struct place at)
+{
+    static const uint8_t base[32] = { 9 };
+    uint8_t t[HELLO_LEN + CHALLENGE_LEN + REVEAL_LEN] = "KDL2", secret[32], shared[32], key[32], m[32], n[32], got[32];
+    uint8_t *ch = t + HELLO_LEN, *mine = ch + CHALLENGE_LEN;
+    struct sha256 s;
+    struct hmac h;
+    int r = 0;
+    RSTORE(&link_status, DIAG_LINK_PAIRING);
+    if (port_random(secret, 32) || port_random(mine + 32, 32)) { RSTORE(&note, N_NO_RANDOM); return 0; }
+    x25519(mine, secret, base);
+    t[4] = TO_PAIR;
+    sha256_init(&s);
+    sha256_add(&s, "KDL2 commit", 11);
+    sha256_add(&s, mine, REVEAL_LEN);
+    sha256_end(&s, t + 24);
+    if (open_socket(at)) return 0;
+    if (say_hello(t, ch) || x25519(shared, secret, ch + 40) || !transfer(mine, REVEAL_LEN, 1)) goto end;
+    hmac_init(&h, shared, 32);
+    hmac_add(&h, "pair", 4);
+    hmac_add(&h, t, sizeof t);
+    hmac_end(&h, key);
+    derive(m, key, "number", 0, 0);
+    r = ask_owner((uint32_t)((get32(m) | (uint64_t)get32(m + 4) << 32) % NO_NUMBER));
+    if (r <= 0) goto end;
+    derive(m, key, "same", 0, 0);
+    derive(n, key, "stored", 0, 0);
+    r = transfer(m, 32, 1) && transfer(got, 32, 0) && same_bytes(n, got, 32);
+    if (!r) goto end;
+    derive(peer.key, key, "long term", 0, 0);
+    peer.last = at;
+    peer.paired = 1;
+    save_key();
+    derive(m, key, "to computer", 0, 0);
+    derive(n, key, "to console", 0, 0);
+    open_channel(m, n);
+end:
+    memset(secret, 0, sizeof secret);
+    memset(shared, 0, sizeof shared);
+    memset(key, 0, sizeof key);
+    if (r < 0) { declined[declines % MAX_FOUND].at = at; declined[declines++ % MAX_FOUND].when = now_ms(); }
+    return r;
+}
+
+/* ---- messages */
 
 static void tag_of(uint8_t o[32], const struct hmac *base, uint64_t seq, const uint8_t *msg, uint32_t len)
 {
@@ -403,7 +517,8 @@ static void see_name(void *user, const char *name, uint32_t size)
     if (!f->number || k < f->number) { f->number = k; memcpy(f->stem, name, n - 4); f->stem[n - 4] = 0; }
 }
 
-/* Offers the oldest reported file that the Mac does not have. The folder is only read after something changed. */
+/* Offers the oldest reported file that the computer does not have. The folder is only read after something
+ * changed. */
 static uint32_t none_at;
 static void offer_file(void)
 {
@@ -455,7 +570,7 @@ static int read_out(uint8_t *dst, uint32_t n)
     return 1;
 }
 
-/* What the Mac already has is still read, for the checksum over the whole file. */
+/* What the computer already has is still read, for the checksum over the whole file. */
 static void send_piece(void)
 {
     uint8_t *b = con.tx + HEAD;
@@ -478,118 +593,25 @@ static void send_piece(void)
     queue(M_DATA, 8 + n);
 }
 
-/* ---- receiving a build */
+/* ---- the speed test's result, next to our folder: sent when it is new to this connection */
 
-static int build_fd = -1;
-static uint32_t build_wanted, build_note;       /* note: tell the Mac the new status */
-
-static void build_path(char *p, size_t cap) { writer_make_name(p, cap, build.is_cia ? "incoming.cia" : "incoming.3dsx"); }
-
-static void build_end(uint32_t status, const char *text)
-{
-    if (build_fd >= 0) close(build_fd);
-    build_fd = -1;
-    if (text) copy_text(build.name, sizeof build.name, text);
-    ASTORE(&build.answer, 0);
-    ASTORE(&build.status, status);
-    build_note = 1;
-}
-
-static void build_offer(const uint8_t *b, uint32_t len)
-{
-    uint32_t st = RLOAD(&build.status), n = 0;
-    if (len < 54 || b[53] > len - 54) return;
-    if (st == DIAG_BUILD_ASK || st == DIAG_BUILD_INSTALLING) { build_note = 1; return; }
-    if (st == DIAG_BUILD_RECEIVING && !memcmp(build.sha, b + 4, 32)) {      /* after a lost connection */
-        build_wanted = 1;
-        return;
-    }
-    uint32_t size = get32(b);
-    if (!size || size > MAX_BUILD || b[36] > 1) return;
-    if (build_fd >= 0) close(build_fd);
-    build_fd = -1;
-    ASTORE(&build.status, DIAG_BUILD_NONE);
-    build.size = size;
-    build.is_cia = b[36];
-    memcpy(build.sha, b + 4, 32);
-    to_hex(build.id, b + 37, 16);
-    for (uint32_t i = 0; i < b[53] && n + 1 < sizeof build.name; i++) {
-        char c = (char)b[54 + i];
-        int ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '-' || c == '_';
-        build.name[n++] = ok ? c : '_';
-    }
-    build.name[n] = 0;
-    RSTORE(&build.received, 0);
-    ASTORE(&build.answer, 0);
-    ASTORE(&build.status, DIAG_BUILD_RECEIVING);
-    build_wanted = 1;
-}
-
-static void build_data(const uint8_t *b, uint32_t len)
-{
-    if (RLOAD(&build.status) != DIAG_BUILD_RECEIVING || build_fd < 0 || len < 5) return;
-    uint32_t have = build.received, n = len - 4;
-    if (get32(b) != have || n > build.size - have) return;
-    if (write(build_fd, b + 4, n) != (int)n) { build_end(DIAG_BUILD_FAILED, "SD card full or faulty"); return; }
-    RSTORE(&build.received, have + n);
-}
-
-/* Checks what is really on the card. Uses con.tx as its buffer, so nothing may be waiting there. */
-static void build_check(void)
+static struct { int32_t size; int64_t time; } text_sent;
+static int send_text(void)
 {
     char path[192];
-    uint8_t d[32], *t = con.tx + HEAD;
-    struct sha256 s;
-    int n;
-    uint32_t total = 0;
-    fsync(build_fd);
-    close(build_fd);
-    build_path(path, sizeof path);
-    build_fd = open(path, O_RDONLY);
-    sha256_init(&s);
-    while (build_fd >= 0 && (n = (int)read(build_fd, t, PIECE)) > 0) { sha256_add(&s, t, (uint32_t)n); total += (uint32_t)n; }
-    sha256_end(&s, d);
-    if (total == build.size && same_bytes(d, build.sha, 32)) { build_end(DIAG_BUILD_ASK, 0); return; }
-    build_end(DIAG_BUILD_FAILED, "damaged on the way");
-    unlink(path);
-}
-
-static void build_step(void)        /* nothing is waiting to be sent */
-{
-    char path[192], err[48] = "";
-    uint32_t st = RLOAD(&build.status), a = AXCHG(&build.answer, 0);
-    if (st == DIAG_BUILD_ASK && a) {
-        build_path(path, sizeof path);
-        if (a == 2) { unlink(path); build_end(DIAG_BUILD_NONE, "declined"); return; }
-        ASTORE(&build.status, DIAG_BUILD_INSTALLING);
-        int bad = port_install_build(path, (int)build.is_cia, err, sizeof err);
-        if (!bad) unlink(path);
-        build_end(bad ? DIAG_BUILD_FAILED : DIAG_BUILD_DONE, bad ? err : "installed: restart the game");
-        return;
-    }
-    if (st >= DIAG_BUILD_DONE && a == 3) { ASTORE(&build.status, DIAG_BUILD_NONE); return; }
-    if (RLOAD(&link_status) != DIAG_LINK_CONNECTED) return;
-    if (st == DIAG_BUILD_RECEIVING && build_wanted && !RLOAD(&writer_online)) {
-        build_wanted = 0;
-        if (build_fd < 0) {
-            build_path(path, sizeof path);
-            build_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            RSTORE(&build.received, 0);
-            if (build_fd < 0) { build_end(DIAG_BUILD_FAILED, "cannot write to the SD card"); return; }
-        }
-        put32(con.tx + HEAD, build.received);
-        queue(M_BUILD_WANT, 4);
-        return;
-    }
-    if (st == DIAG_BUILD_RECEIVING && build_fd >= 0 && build.received == build.size) build_check();
-    if (build_note) {
-        uint8_t *b = con.tx + HEAD;
-        uint32_t n = (uint32_t)strlen(build.name);
-        build_note = 0;
-        b[0] = (uint8_t)RLOAD(&build.status);
-        memcpy(b + 1, build.name, n);
-        queue(M_BUILD_STATE, 1 + n);
-    }
+    struct stat st;
+    const char *slash = strrchr(G.dir, '/');
+    snprintf(path, sizeof path, "%.*sspeedtest.txt", slash ? (int)(slash - G.dir) + 1 : 0, G.dir);
+    if (stat(path, &st) || st.st_size <= 0 || ((int32_t)st.st_size == text_sent.size && (int64_t)st.st_mtime == text_sent.time)) return 0;
+    text_sent.size = (int32_t)st.st_size;
+    text_sent.time = (int64_t)st.st_mtime;
+    int fd = open(path, O_RDONLY), n;
+    uint32_t len = 0;
+    if (fd < 0) return 0;
+    while (len < MAX_TEXT && (n = (int)read(fd, con.tx + HEAD + len, MAX_TEXT - len)) > 0) len += (uint32_t)n;
+    close(fd);
+    if (len) queue(M_TEXT, len);
+    return len != 0;
 }
 
 /* ---- one connection */
@@ -619,8 +641,6 @@ static int handle(int type, const uint8_t *b, uint32_t len)
         }
         end_out();
         return 1;
-    case M_BUILD_OFFER: build_offer(b, len); return 1;
-    case M_BUILD_DATA: build_data(b, len); return 1;
     case M_WELCOME: case M_PONG: return 1;
     default: return 0;
     }
@@ -638,10 +658,12 @@ static void send_live(void)
 static void talk(void)
 {
     char id[33], *text = (char *)con.tx + HEAD;
-    uint32_t len, now = now_ms(), last_scan = now - 10000;
-    to_hex(id, G.build_hash, 16);
-    queue(M_INFO, (uint32_t)snprintf(text, 1024, "link=1\ngit_commit=%s\nbuild_hash=%s\n", G.git_commit, id));
+    uint32_t len, now = now_ms(), last_scan = now - 10000, last_text = now - 20000;
+    for (int i = 0; i < 16; i++) snprintf(id + 2 * i, 3, "%02x", G.build_hash[i]);
+    queue(M_INFO, (uint32_t)snprintf(text, 1024, "link=2\ngit_commit=%s\nbuild_hash=%s\n", G.git_commit, id));
     con.last_rx = con.last_ping = now;
+    text_sent.size = 0;
+    RSTORE(&note, N_NONE);
     ASTORE(&live.tail, ALOAD(&live.head));
     ASTORE(&link_status, DIAG_LINK_CONNECTED);
     while (!stopping()) {
@@ -660,12 +682,12 @@ static void talk(void)
         now = now_ms();
         if (now - con.last_rx > 20000) return;
         if (out.number && out.active != 1 && now - out.offered > 15000) end_out();
-        if (!con.tx_len) build_step();
         if (!con.tx_len) {
             if (ALOAD(&live.head) != live.tail) { send_live(); busy = 1; }
             else if (now - con.last_ping > 5000) { con.last_ping = now; queue(M_PING, 0); }
-            else if (RLOAD(&writer_online)) ;       /* the game needs the network: bundles wait */
+            else if (RLOAD(&writer_online)) ;       /* the game needs the network: files wait */
             else if (out.active == 1) { send_piece(); busy = 1; }
+            else if (!RLOAD(&writer_playing) && now - last_text > 10000) { last_text = now; send_text(); }
             else if (!out.number && now - last_scan > 3000) { last_scan = now; offer_file(); }
         }
         port_sleep_ms(busy ? 1 : 15);
@@ -675,69 +697,55 @@ static void talk(void)
 static void pause_ms(uint32_t ms)
 {
     uint32_t t0 = now_ms();
-    while (!stopping() && now_ms() - t0 < ms) { build_step(); port_sleep_ms(50); }
-}
-
-static void pair(const char *address, const char *code)
-{
-    static const uint8_t zero[16];
-    int r = 0, bad = 0;
-    typeof(peer) old = peer;
-    copy_text(peer.address, sizeof peer.address, address);
-    RSTORE(&link_status, DIAG_LINK_PAIRING);
-    if (!memcmp(peer.id, zero, 16) && port_random(peer.id, 16)) r = -1;
-    for (int i = 0; i < 3 && !r && !bad && !stopping(); i++) {
-        if (!open_socket(peer.address)) r = handshake(code);
-        else bad = RLOAD(&link_status) == DIAG_LINK_BAD_ADDRESS;
-        if (r > 0) {        /* the first message proves that the Mac has stored the key as well */
-            uint32_t len, t0 = now_ms();
-            int type = 0;
-            while (!(type = next_message(&len)) && now_ms() - t0 < 5000 && !stopping()) port_sleep_ms(10);
-            r = type == M_WELCOME ? 1 : -1;
-        }
-        if (r <= 0) { drop_connection(); if (!r) port_sleep_ms(500); }
-    }
-    if (r > 0) { peer.paired = 1; save_key(); talk(); drop_connection(); return; }
-    peer = old;
-    if (!bad) RSTORE(&link_status, DIAG_LINK_REFUSED);
-    if (peer.paired) pause_ms(5000);
+    while (!stopping() && now_ms() - t0 < ms) port_sleep_ms(50);
 }
 
 void link_main(void)
 {
+    uint32_t rounds = 0;                            /* without success */
     port_thread_enter(0);
     con.fd = out.fd = -1;
     held_number = none_at = 0;
-    load_key();
+    memset(declined, 0, sizeof declined);
+    memset(&peer, 0, sizeof peer);
+    if (!read_key("link.key") && !read_key("link.new")) memset(&peer, 0, sizeof peer);
     while (!ALOAD(&G.stop_link)) {
-        uint32_t what = ALOAD(&ask.state);
-        if (what > 1) {
-            char address[40], code[24], path[192];
-            memcpy(address, ask.address, sizeof address);
-            memcpy(code, ask.code, sizeof code);
-            ASTORE(&ask.state, 0);
-            if (what == 2) pair(address, code);
-            else if (what == 3) {
-                copy_text(peer.address, sizeof peer.address, address);
-                if (peer.paired) save_key();
-            } else {
-                writer_make_name(path, sizeof path, "link.key");
-                unlink(path);
-                memset(&peer, 0, sizeof peer);
-                RSTORE(&link_status, DIAG_LINK_UNPAIRED);
-            }
+        struct place found[MAX_FOUND];
+        int unknown, n, r = 0;
+        if (AXCHG(&forget, 0)) {
+            delete_key();
+            memset(declined, 0, sizeof declined);
+            RSTORE(&note, N_NONE);
+            RSTORE(&link_status, DIAG_LINK_UNPAIRED);
+            rounds = 0;
+        }
+        if (in_the_way()) {
+            RSTORE(&link_status, DIAG_LINK_PAUSED);
+            port_sleep_ms(100);
             continue;
         }
-        if (!peer.paired) { pause_ms(200); continue; }
-        if (RLOAD(&link_status) != DIAG_LINK_REFUSED) RSTORE(&link_status, DIAG_LINK_SEARCHING);
-        int r = 0;
-        if (!open_socket(peer.address)) r = handshake(0);
-        if (r > 0) { talk(); RSTORE(&link_status, DIAG_LINK_SEARCHING); }
-        drop_connection();
-        if (r < 0) RSTORE(&link_status, DIAG_LINK_REFUSED);
-        /* Absent Mac: one attempt every 15 s, every 60 s during an online game. */
-        pause_ms(r > 0 ? 1000 : r < 0 ? 30000 : RLOAD(&writer_online) ? 60000 : 15000);
+        uint32_t resting = peer.paired ? DIAG_LINK_SEARCHING : DIAG_LINK_UNPAIRED, st = RLOAD(&link_status);
+        if (st != resting && !(peer.paired && st == DIAG_LINK_REFUSED)) RSTORE(&link_status, resting);
+        n = find(peer.paired ? TO_CONNECT : TO_PAIR, found, &unknown);
+        for (int i = 0; i < n && r <= 0 && !stopping(); i++) {
+            if (peer.paired) r = open_socket(found[i]) ? 0 : handshake();
+            else {
+                r = pair(found[i]);
+                if (r <= 0 && RLOAD(&note) != N_NO_RANDOM) RSTORE(&note, r < 0 ? N_DECLINED : N_FAILED);
+                RSTORE(&link_status, r > 0 ? DIAG_LINK_PAIRING : DIAG_LINK_UNPAIRED);
+            }
+            if (r > 0) {
+                if (peer.last.ip != found[i].ip || peer.last.port != found[i].port) { peer.last = found[i]; save_key(); }
+                talk();
+            }
+            drop_connection();
+        }
+        if (stopping()) continue;
+        if (peer.paired) RSTORE(&link_status, r < 0 || (!n && unknown) ? DIAG_LINK_REFUSED : DIAG_LINK_SEARCHING);
+        rounds = r > 0 ? 0 : rounds + 1;
+        /* Nobody there: often at first, later every 15 s, every 60 s during an online game. */
+        pause_ms(r > 0 ? 1000 : RLOAD(&writer_online) ? 60000 : rounds < 30 ? 3000 : 15000);
     }
     drop_connection();
-    if (build_fd >= 0) { close(build_fd); build_fd = -1; ASTORE(&build.status, DIAG_BUILD_NONE); }
+    memset(&peer, 0, sizeof peer);
 }

@@ -52,7 +52,7 @@ static struct { int fd; uint32_t number, size, seq, is_game, failed, truncated, 
 static uint32_t cur_number, cur_size;       /* for the link thread */
 static uint64_t start_time, now_us, last_sync;
 static uint32_t disk_errors;
-uint32_t writer_online;
+uint32_t writer_online, writer_playing;
 
 static uint8_t *history;
 static uint32_t hist_head, hist_tail;       /* free running */
@@ -823,6 +823,7 @@ static void session_change(int from, uint32_t time, uint32_t which)
     struct session_slot *n = &G.session[which];
     close_file(n->is_end ? n->reason : cur.is_game ? "another session started" : "game started");
     RSTORE(&writer_online, !n->is_end && n->s.online);
+    RSTORE(&writer_playing, !n->is_end);
     slow_n = underrun_n = 0;
     auto_after = 0;
     quiet_until = now_us + 2000000;
@@ -1020,7 +1021,6 @@ int diag_init(const struct diag_config *c)
     copy_text(G.dir, sizeof G.dir, c->dir ? c->dir : port_default_dir());
     copy_text(G.git_commit, sizeof G.git_commit, c->git_commit ? c->git_commit : "unknown");
     copy_text(G.settings, sizeof G.settings, c->settings);
-    copy_text(G.app_path, sizeof G.app_path, c->app_path);
     memset(G.build_hash, 0, 16);
     if (c->build_hash) memcpy(G.build_hash, c->build_hash, 16);
     G.total_limit = c->total_limit ? c->total_limit : 64u << 20;
@@ -1066,6 +1066,7 @@ int diag_init(const struct diag_config *c)
     quiet_until = 2000000;
     want_report = 0;
     RSTORE(&writer_online, 0);
+    RSTORE(&writer_playing, 0);
     ASTORE(&cur_number, 0);
     for (int i = 0; i < ENCODERS; i++) {
         enc[i].p = 0;

@@ -1,5 +1,5 @@
-/* CRC-32 (zlib), SHA-256 (FIPS 180-4), HMAC (RFC 2104), PBKDF2 (RFC 8018). Checked against Python's
- * hashlib and zlib in the tests. */
+/* CRC-32 (zlib), SHA-256 (FIPS 180-4), HMAC (RFC 2104), checked against Python's hashlib and zlib in the
+ * tests. X25519 (RFC 7748), checked against the vectors of the RFC. */
 #include <string.h>
 #include "diag_int.h"
 
@@ -110,29 +110,140 @@ void hmac_end(struct hmac *h, uint8_t out[32])
     sha256_end(&h->out, out);
 }
 
-void pbkdf2_sha256(const char *pw, const void *salt, size_t salt_len, uint32_t rounds, uint8_t out[32])
-{
-    static const uint8_t one[4] = { 0, 0, 0, 1 };
-    struct hmac base, h;
-    uint8_t u[32];
-    hmac_init(&base, pw, strlen(pw));
-    h = base;
-    hmac_add(&h, salt, salt_len);
-    hmac_add(&h, one, 4);
-    hmac_end(&h, u);
-    memcpy(out, u, 32);
-    while (--rounds) {
-        h = base;
-        hmac_add(&h, u, 32);
-        hmac_end(&h, u);
-        for (int i = 0; i < 32; i++) out[i] ^= u[i];
-    }
-}
-
 int same_bytes(const void *a, const void *b, size_t len)
 {
     const uint8_t *x = a, *y = b;
     uint8_t d = 0;
     while (len--) d |= *x++ ^ *y++;
     return d == 0;
+}
+
+/* ---- X25519. Numbers modulo 2^255 - 19 are eight 32-bit words below 2^256, which is 38 modulo the prime.
+ * No branch and no address depends on a secret. */
+
+typedef uint32_t fe[8];
+
+static void fe_fold(fe r, uint32_t carry)       /* adds carry * 2^256 */
+{
+    for (int k = 0; k < 2; k++) {
+        uint64_t t = (uint64_t)carry * 38;
+        for (int i = 0; i < 8; i++) { t += r[i]; r[i] = (uint32_t)t; t >>= 32; }
+        carry = (uint32_t)t;
+    }
+}
+
+static void fe_add(fe r, const fe a, const fe b)
+{
+    uint64_t t = 0;
+    for (int i = 0; i < 8; i++) { t += (uint64_t)a[i] + b[i]; r[i] = (uint32_t)t; t >>= 32; }
+    fe_fold(r, (uint32_t)t);
+}
+
+static void fe_sub(fe r, const fe a, const fe b)
+{
+    uint32_t borrow = 0;
+    for (int i = 0; i < 8; i++) {
+        uint64_t t = (uint64_t)a[i] - b[i] - borrow;
+        r[i] = (uint32_t)t;
+        borrow = (uint32_t)(t >> 32) & 1;
+    }
+    for (int k = 0; k < 2; k++) {
+        uint32_t less = borrow * 38;
+        for (int i = 0; i < 8; i++) {
+            uint64_t t = (uint64_t)r[i] - less;
+            r[i] = (uint32_t)t;
+            less = (uint32_t)(t >> 32) & 1;
+        }
+        borrow = less;
+    }
+}
+
+static void fe_mul(fe r, const fe a, const fe b)
+{
+    uint32_t w[16] = { 0 };
+    uint64_t t;
+    for (int i = 0; i < 8; i++) {
+        t = 0;
+        for (int j = 0; j < 8; j++) { t += (uint64_t)a[i] * b[j] + w[i + j]; w[i + j] = (uint32_t)t; t >>= 32; }
+        w[i + 8] = (uint32_t)t;
+    }
+    t = 0;
+    for (int i = 0; i < 8; i++) { t += (uint64_t)w[i + 8] * 38 + w[i]; r[i] = (uint32_t)t; t >>= 32; }
+    fe_fold(r, (uint32_t)t);
+}
+
+static void fe_swap(fe a, fe b, uint32_t yes)
+{
+    uint32_t mask = 0u - yes;
+    for (int i = 0; i < 8; i++) { uint32_t t = (a[i] ^ b[i]) & mask; a[i] ^= t; b[i] ^= t; }
+}
+
+static void fe_invert(fe r, const fe a)         /* a^(p - 2); p - 2 has all of its 255 bits set but 2 and 4 */
+{
+    fe t;
+    memcpy(t, a, sizeof t);
+    for (int i = 253; i >= 0; i--) {
+        fe_mul(t, t, t);
+        if (i != 2 && i != 4) fe_mul(t, t, a);
+    }
+    memcpy(r, t, sizeof t);
+}
+
+static void fe_out(uint8_t o[32], fe a)         /* the one value below the prime */
+{
+    fe s;
+    uint64_t t = (uint64_t)(a[7] >> 31) * 19;
+    a[7] &= 0x7FFFFFFF;
+    for (int i = 0; i < 8; i++) { t += a[i]; a[i] = (uint32_t)t; t >>= 32; }
+    t = 19;
+    for (int i = 0; i < 8; i++) { t += a[i]; s[i] = (uint32_t)t; t >>= 32; }
+    fe_swap(a, s, s[7] >> 31);
+    a[7] &= 0x7FFFFFFF;
+    for (int i = 0; i < 32; i++) o[i] = (uint8_t)(a[i / 4] >> (8 * (i & 3)));
+}
+
+int x25519(uint8_t out[32], const uint8_t secret[32], const uint8_t point[32])
+{
+    static const fe a24 = { 121665 };
+    static const uint8_t zero[32];
+    fe x1 = { 0 }, x2 = { 1 }, z2 = { 0 }, x3, z3 = { 1 }, a, b, c, d, e;
+    uint8_t k[32];
+    uint32_t swap = 0;
+    memcpy(k, secret, 32);
+    k[0] &= 248;
+    k[31] = (uint8_t)((k[31] & 127) | 64);
+    for (int i = 0; i < 32; i++) x1[i / 4] |= (uint32_t)point[i] << (8 * (i & 3));
+    x1[7] &= 0x7FFFFFFF;
+    memcpy(x3, x1, sizeof x3);
+    for (int i = 254; i >= 0; i--) {
+        uint32_t bit = k[i / 8] >> (i & 7) & 1;
+        fe_swap(x2, x3, swap ^ bit);
+        fe_swap(z2, z3, swap ^ bit);
+        swap = bit;
+        fe_add(a, x2, z2);
+        fe_sub(b, x2, z2);
+        fe_add(c, x3, z3);
+        fe_sub(d, x3, z3);
+        fe_mul(d, d, a);                /* DA */
+        fe_mul(c, c, b);                /* CB */
+        fe_mul(a, a, a);                /* AA */
+        fe_mul(b, b, b);                /* BB */
+        fe_sub(e, a, b);                /* E */
+        fe_mul(x2, a, b);
+        fe_mul(z2, e, a24);
+        fe_add(z2, z2, a);
+        fe_mul(z2, z2, e);
+        fe_add(x3, d, c);
+        fe_mul(x3, x3, x3);
+        fe_sub(z3, d, c);
+        fe_mul(z3, z3, z3);
+        fe_mul(z3, z3, x1);
+    }
+    fe_swap(x2, x3, swap);
+    fe_swap(z2, z3, swap);
+    fe_invert(z2, z2);
+    fe_mul(x2, x2, z2);
+    fe_out(out, x2);
+    memset(k, 0, sizeof k);
+    return same_bytes(out, zero, 32) ? -1 : 0;
 }

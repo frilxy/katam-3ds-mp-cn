@@ -4,7 +4,7 @@ One session is one append-only file, `NNNNN-KIND-UUUUUUUU.kdg` (KIND `app`, `gam
 id). All numbers are little endian. Reader: `tools/diag.py`. Writer: `diag_writer.c`.
 
 Empty files with the same name mark its state: `.run` still open (or the run ended badly), `.rep`
-reported, `.snt` sent to the Mac.
+reported, `.snt` sent to the computer.
 
     file   = "KATAMDIA"  u16 version  u16 header size (16)  u32 id  chunk*
     chunk  = "KDGc"  u8 type  u8 thread  u16 flags  u32 sequence  u32 length  u32 crc  payload

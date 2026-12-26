@@ -21,13 +21,12 @@ static uint32_t state(void *user, void *dst, uint32_t cap, uint32_t *frame)
     return cap;
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
     static const uint8_t hash[16] = { 0xE0 }, rom[20] = { 1 };
     static const char *const regions[] = { "one", "two" };
     struct diag_supplier sup = { .state_capacity = 400000, .state = state };
-    struct diag_config cfg = { .dir = DIR, .build_hash = hash, .git_commit = "test", .supplier = &sup, .dev_link = 1,
-        .app_path = argc > 0 ? argv[0] : 0 };
+    struct diag_config cfg = { .dir = DIR, .build_hash = hash, .git_commit = "test", .supplier = &sup, .dev_link = 1 };
     struct diag_session ses = { .rom_sha1 = rom, .save = save, .save_size = sizeof save, .seed = 1, .player_mask = 1,
         .regions = regions, .region_count = 2 };
     volatile int *volatile nowhere = (volatile int *)4;
@@ -53,7 +52,9 @@ int main(int argc, char **argv)
     fprintf(log, "%srandom %d\n", text, port_random(random, sizeof random));
     soc = memalign(0x1000, 0x40000);
     int net = soc ? (int)socInit(soc, 0x40000) : -1;
-    fprintf(log, "soc %08x own network known %d, outside refused %d\n", net, port_own_ip() != 0, !port_net_allowed(0x08080808));
+    struct port_place place[2];
+    int places = port_places(place, 2, 1);
+    fprintf(log, "soc %08x places %d, outside refused %d\n", net, places, !port_net_allowed(0x08080808));
     diag_link_start();
     memset(second, 0x77, sizeof second);
     diag_second_stack(second, sizeof second);

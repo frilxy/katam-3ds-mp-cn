@@ -28,10 +28,9 @@ DIAG_OFF_ int diag_last_run_failed(void) { return 0; }
 DIAG_OFF_ void diag_link_start(void) {}
 DIAG_OFF_ void diag_link_stop(void) {}
 DIAG_OFF_ int diag_link_status(void) { return DIAG_LINK_OFF; }
-DIAG_OFF_ int diag_link_pair(const char *a, const char *c) { (void)a; (void)c; return -1; }
-DIAG_OFF_ int diag_link_set_address(const char *a) { (void)a; return -1; }
+DIAG_OFF_ const char *diag_link_text(void) { return ""; }
+DIAG_OFF_ int32_t diag_link_number(void) { return -1; }
+DIAG_OFF_ void diag_link_answer(int32_t n, int y) { (void)n; (void)y; }
 DIAG_OFF_ void diag_link_forget(void) {}
-DIAG_OFF_ void diag_build_info(struct diag_build *o) { o->status = 0; o->is_cia = o->size = o->received = 0;
-    o->name[0] = o->id[0] = 0; }
-DIAG_OFF_ void diag_build_answer(int y) { (void)y; }
+DIAG_OFF_ void diag_link_online(int y) { (void)y; }
 #undef DIAG_OFF_

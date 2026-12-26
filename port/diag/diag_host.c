@@ -142,14 +142,17 @@ void port_describe(char *out, size_t cap) { snprintf(out, cap, "console=host\npo
 void port_sample(int32_t *wifi, int32_t *battery, uint32_t *free_kb) { *wifi = -1; *battery = -1; *free_kb = 0; }
 int port_default_screen(int which, uint16_t *dst) { (void)which; (void)dst; return 0; }
 int port_net_allowed(uint32_t ip) { return ip >> 24 == 127; }
-uint32_t port_own_ip(void) { return 0x7F000001; }
 const char *port_default_dir(void) { return "diag"; }
 
-int port_install_build(const char *path, int is_cia, char *err, size_t cap)
+int port_places(struct port_place *out, int cap, uint16_t port)     /* DIAG_TEST_PORTS: "1234,1235" */
 {
-    char to[256];
-    if (is_cia) { snprintf(err, cap, "no AM service here"); return -1; }
-    writer_make_name(to, sizeof to, "installed.3dsx");
-    return rename(path, to);
+    const char *e = getenv("DIAG_TEST_PORTS");
+    int n = 0;
+    if (!e && cap) out[n++] = (struct port_place){ 0x7F000001, port };
+    while (e && *e && n < cap) {
+        out[n++] = (struct port_place){ 0x7F000001, (uint16_t)strtoul(e, (char **)&e, 10) };
+        if (*e) e++;
+    }
+    return n;
 }
 #endif

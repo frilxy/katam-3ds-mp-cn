@@ -3,7 +3,7 @@
  *   diag_core.c    the calls the game makes: write records into a ring, nothing else
  *   diag_writer.c  writer thread: rings -> file, rotation, triggers, reports, watchdog
  *   diag_link.c    wireless link thread
- *   diag_hash.c    CRC-32, SHA-256, HMAC, PBKDF2
+ *   diag_hash.c    CRC-32, SHA-256, HMAC, X25519
  *   diag_ctr.c / diag_host.c   everything that depends on the machine
  */
 #ifndef KATAM_DIAG_INT_H
@@ -98,7 +98,7 @@ struct globals {
     uint32_t ready;                 /* 0 the folder is being read, 1 done, 2 unusable */
     uint32_t reported;              /* +1 when a file becomes ready to be sent */
     /* config copies */
-    char dir[128], git_commit[48], settings[1024], app_path[256];
+    char dir[128], git_commit[48], settings[1024];
     uint8_t build_hash[16];
     uint32_t total_limit, slow_us, dev_link;
     void (*on_event)(enum diag_event, int32_t, int32_t, const char *);
@@ -136,8 +136,9 @@ void port_describe(char *out, size_t cap);      /* key=value lines: model, clock
 void port_sample(int32_t *wifi, int32_t *battery, uint32_t *free_kb);
 int port_default_screen(int which, uint16_t *dst);
 int port_net_allowed(uint32_t ip_host_order);   /* on our own local network? */
-uint32_t port_own_ip(void);                     /* host order, 0 = none */
-int port_install_build(const char *path, int is_cia, char *err, size_t cap);
+/* Where to look for the computer: the broadcast address of our network, host order. Returns how many. */
+struct port_place { uint32_t ip; uint16_t port; };
+int port_places(struct port_place *out, int cap, uint16_t port);
 const char *port_default_dir(void);
 /* Calls fn for each file in the folder, in any order, with its size, from the listing alone where the system
  * allows it: on the 3DS every look-up by name takes milliseconds. -1 = cannot be read. */
@@ -159,7 +160,8 @@ struct hmac { struct sha256 in, out; };
 void hmac_init(struct hmac *h, const void *key, size_t len);
 void hmac_add(struct hmac *h, const void *data, size_t len);
 void hmac_end(struct hmac *h, uint8_t out[32]);
-void pbkdf2_sha256(const char *pw, const void *salt, size_t salt_len, uint32_t rounds, uint8_t out[32]);
+/* RFC 7748. -1 = the result is zero: the other side sent a useless key. */
+int x25519(uint8_t out[32], const uint8_t secret[32], const uint8_t point[32]);
 int same_bytes(const void *a, const void *b, size_t len);   /* constant time */
 
 /* ---- diag_writer.c */
@@ -170,6 +172,7 @@ void writer_make_name(char *out, size_t cap, const char *leaf);
 int writer_read_current(uint32_t number, uint32_t offset, void *dst, uint32_t len); /* bytes, -1 */
 uint32_t writer_current(uint32_t *size);    /* number of the open file, 0 none */
 extern uint32_t writer_online;              /* an online game is running */
+extern uint32_t writer_playing;             /* any game is running */
 
 /* ---- diag_link.c */
 void link_main(void);

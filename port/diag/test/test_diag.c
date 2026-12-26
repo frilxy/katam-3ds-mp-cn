@@ -5,7 +5,8 @@
  *                                         disturbed once at frame BREAK
  *   test_diag startup DIR [play|crash] [FRAMES]     with DIAG_TEST_DISK_MS for a slow card
  *   test_diag overflow|threads|crash|hang|hangcrash|boundary|torn|rotate|long|flood|slow DIR
- *   test_diag link DIR ADDRESS CODE|- SECONDS [install|decline|online]
+ *   test_diag link DIR SECONDS yes|no|silent [no-report|online|online-too|forget]     DIAG_TEST_PORTS: the computers
+ *   test_diag x25519 -         lines of "secret point" on stdin
  *   test_diag bench DIR
  */
 #include <dirent.h>
@@ -158,12 +159,52 @@ static void hexed(const char *want, const uint8_t *p, int n)
     CHECK(!strcmp(t, want));
 }
 
+static void unhex(uint8_t o[32], const char *hex)
+{
+    for (int i = 0; i < 32; i++) { unsigned v = 0; sscanf(hex + 2 * i, "%2x", &v); o[i] = (uint8_t)v; }
+}
+
+static void key_exchange(void)          /* RFC 7748, 5.2 and 6.1 */
+{
+    static const uint8_t nine[32] = { 9 };
+    uint8_t k[32], u[32], o[32];
+    unhex(k, "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
+    unhex(u, "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
+    CHECK(!x25519(o, k, u));
+    hexed("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552", o, 32);
+    unhex(k, "4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
+    unhex(u, "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
+    CHECK(!x25519(o, k, u));
+    hexed("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957", o, 32);
+    memcpy(k, nine, 32);
+    memcpy(u, nine, 32);
+    for (int i = 0; i < 1000; i++) {
+        x25519(o, k, u);
+        memcpy(u, k, 32);
+        memcpy(k, o, 32);
+        if (!i) hexed("422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079", o, 32);
+    }
+    hexed("684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51", o, 32);
+    unhex(k, "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    x25519(o, k, nine);
+    hexed("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", o, 32);
+    unhex(k, "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    CHECK(!x25519(u, k, o));
+    hexed("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", u, 32);
+    x25519(o, k, nine);
+    hexed("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", o, 32);
+    memset(u, 0, 32);
+    CHECK(x25519(o, k, u) == -1);
+    u[0] = 1;
+    CHECK(x25519(o, k, u) == -1);
+}
+
 static void unit(void)
 {
     uint8_t d[32], big[200];
     struct sha256 s;
     struct hmac h;
-    /* published vectors: FIPS 180-4, RFC 4231 case 2 and 6, RFC 7914 */
+    /* published vectors: FIPS 180-4, RFC 4231 case 2 and 6 */
     sha256_init(&s); sha256_add(&s, "abc", 3); sha256_end(&s, d);
     hexed("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", d, 32);
     sha256_init(&s); sha256_end(&s, d);
@@ -173,8 +214,7 @@ static void unit(void)
     memset(big, 0xaa, 131);
     hmac_init(&h, big, 131); hmac_add(&h, "Test Using Larger Than Block-Size Key - Hash Key First", 54); hmac_end(&h, d);
     hexed("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", d, 32);
-    pbkdf2_sha256("passwd", "salt", 4, 1, d);
-    hexed("55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc", d, 32);
+    key_exchange();
     CHECK(diag_crc32(0, "123456789", 9) == 0xCBF43926);
     CHECK(diag_crc32(diag_crc32(0, "1234", 4), "56789", 5) == 0xCBF43926);
 
@@ -183,7 +223,8 @@ static void unit(void)
     diag_frame_begin(1); diag_timer_start(DIAG_T_SIM); diag_timer_stop(DIAG_T_SIM); diag_frame_end();
     diag_count(DIAG_C_STALL, 1); diag_input(0, k, 0); diag_remote_input(0, 1, 0, 0); diag_hash(0, 0, 0, 0);
     diag_event(DIAG_E_NOTE, 0, 0, "x"); diag_report("x"); diag_shutdown(); diag_session_end("x");
-    CHECK(diag_link_pair("127.0.0.1", "ABCDEFGHJKMN") == -1);
+    diag_link_start(); diag_link_answer(1, 1); diag_link_forget(); diag_link_online(1); diag_link_online(0); diag_link_stop();
+    CHECK(diag_link_status() == DIAG_LINK_OFF && diag_link_number() == -1 && diag_link_text()[0]);
     CHECK(diag_report_status() == DIAG_REPORT_NONE);
 
     /* a report reaches SAVED, and the files are where they should be */
@@ -542,36 +583,51 @@ int main(int argc, char **argv)
         }
         clock_frames(f, 100);
         diag_shutdown();
+    } else if (IS("x25519")) {
+        char line[200];
+        uint8_t k[32], u[32], o[32];
+        while (fgets(line, sizeof line, stdin)) {
+            unhex(k, line);
+            unhex(u, line + 65);
+            int r = x25519(o, k, u);
+            for (int i = 0; i < 32; i++) printf("%02x", o[i]);
+            printf(" %d\n", r);
+        }
     } else if (IS("link")) {
-        CHECK(argc >= 6);
-        const char *mode = argc > 6 ? argv[6] : "";
+        CHECK(argc >= 5);
+        const char *mode = argc > 5 ? argv[5] : "";
+        int32_t shown = -1;
         start(0, 1);
+        diag_link_online(!strcmp(mode, "online-too"));
         diag_link_start();
-        if (strcmp(argv[4], "-")) CHECK(diag_link_pair(!strcmp(argv[3], "-") ? 0 : argv[3], argv[4]) == 0);
-        ses = toy_session(!strcmp(mode, "online"));
+        ses = toy_session(!strncmp(mode, "online", 6));
         diag_session_start(&ses);
-        uint32_t f = 0, end = (uint32_t)atoi(argv[5]) * 1000 / 5, said = 99, build_said = 0;
+        uint32_t f = 0, end = (uint32_t)atoi(argv[3]) * 1000 / 5, said = 99;
         for (; f < end; f++) {
-            struct diag_build b;
             uint16_t k[4] = { pad(f, 1), 0, 0, 0 };
             diag_frame_begin(f);
             diag_input(f, k, 0);
-            if (f == 100) diag_event(DIAG_E_ROOM, 0, 7, "live check");
-            if (f == 200 && !strcmp(argv[4], "-") && strncmp(mode, "no-", 3)) diag_report("over the air");
+            if (f % 100 == 50) diag_event(DIAG_E_ROOM, 0, 7, "live check");
+            if (f == 200 && strcmp(mode, "no-report")) diag_report("over the air");
+            if (f == end / 2 && !strcmp(mode, "forget")) diag_link_forget();
             diag_frame_end();
-            if ((uint32_t)diag_link_status() != said) { said = (uint32_t)diag_link_status(); printf("link %u\n", said); fflush(stdout); }
-            diag_build_info(&b);
-            if ((uint32_t)b.status != build_said) {
-                build_said = (uint32_t)b.status;
-                printf("build %u %s\n", build_said, b.name);
-                fflush(stdout);
-                if (b.status == DIAG_BUILD_ASK) diag_build_answer(strcmp(mode, "decline") != 0);
+            if ((uint32_t)diag_link_status() != said) {
+                said = (uint32_t)diag_link_status();
+                printf("%u link %u %s\n", f * 5, said, diag_link_text());
             }
+            if (diag_link_number() != shown && (shown = diag_link_number()) >= 0) {
+                printf("number %06d\n", (int)shown);
+                diag_link_answer((shown + 1) % 1000000, 1);         /* a late answer to another number does not count */
+                if (strcmp(argv[4], "silent")) diag_link_answer(shown, !strcmp(argv[4], "yes"));
+            }
+            fflush(stdout);
             port_sleep_ms(5);
         }
         diag_session_end("done");
         port_sleep_ms(1500);
+        uint64_t t = port_time();
         diag_link_stop();
+        printf("stopped in %u ms\n", (unsigned)((port_time() - t) / 10000));
         diag_shutdown();
     } else {
         fprintf(stderr, "see the top of test_diag.c\n");

@@ -9,7 +9,7 @@ Requirements: `docs/DIAGNOSTICS.md`. File format: [FORMAT.md](FORMAT.md). Wirele
 2. That is all. A crash, a hang, a desync, many slow frames in a second or broken-up sound are
    reported without the button.
 3. The file is in `3ds/katam/diag/` on the SD card. If the console is paired, it arrives in `logs/` on
-   the Mac by itself, after an online game has ended. If not, copy the `.kdg` file with the newest number.
+   the computer by itself, after an online game has ended. If not, copy the `.kdg` file with the newest number.
 
 After a crash or a hang, start the game once more with the link on; the file is sent then.
 
@@ -21,15 +21,19 @@ next to them: do not pass that file on.
 
 Both must be on the same local network.
 
-1. On the Mac: `python3 tools/devlink.py pair`. It shows a 16-character code. macOS may ask whether
-   Python may accept incoming connections.
-2. On the console: Settings, turn the link on, enter the code. The dashes can be left out.
-3. From then on `python3 tools/devlink.py run` is enough.
+1. On the computer: `python3 tools/devlink.py pair`. The system may ask whether Python may accept incoming
+   connections: allow it.
+2. On the console: Settings, Debug link: on. It finds the computer by itself.
+3. Both show the same six digits. Press A on the console. If the numbers differ, press B.
 
-If the Mac gets another address, pair again. `devlink.py forget` removes the pairing on the Mac.
+From then on `python3 tools/devlink.py run` is enough, also after a restart, an update of the game or a new
+address. Nothing is asked again.
 
-Sending a build: `python3 tools/devlink.py send build/ctr/katam-full.cia` while `run` is active. The
-console asks before it installs anything.
+If the console says that the computer does not know it, choose "Forget this computer" and repeat the steps.
+`devlink.py list` shows the paired consoles, `devlink.py forget` removes them.
+
+If nothing is found: a guest network, or a router that keeps devices apart, does not pass the search on, and
+a firewall may block UDP and TCP port 27886.
 
 ## Finding the cause
 
@@ -49,8 +53,8 @@ console asks before it installs anything.
 
 | Result of replay | Meaning |
 |---|---|
-| reproduced, no difference | the game logic did this from these inputs; debug it on the Mac |
-| difference without `--rollbacks` | the console differs from the Mac, or a snapshot misses something |
+| reproduced, no difference | the game logic did this from these inputs; debug it on the computer |
+| difference without `--rollbacks` | the console differs from the computer, or a snapshot misses something |
 | difference only with `--rollbacks` | a snapshot or a replayed frame misses something |
 
 ## Adding calls
@@ -60,7 +64,7 @@ and does nothing before `diag_init`.
 
 ```c
 diag_init(&config);                 /* after the clock speed was set */
-diag_link_start();                  /* after socInit, development builds only */
+diag_link_start();                  /* after socInit, if the player switched it on */
 diag_session_start(&session);       /* a game begins: ROM hash, save, seed, slots */
 diag_hash(0, hash, regions, n);     /* the state before the first frame */
 
@@ -113,4 +117,4 @@ them without a report; sent ones go before unsent ones. Offline play slows this 
 |---|---|
 | This computer | format, truncation at every byte, full rings, threads, rotation, link, replay |
 | Emulator | writer thread, files, report with state and screens, start and stop of the link |
-| Only on a console | exception handler, real cost per frame, SD card speed, the link over Wi-Fi, installing |
+| Only on a console | exception handler, real cost per frame, SD card speed, the link over Wi-Fi |
