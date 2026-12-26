@@ -351,16 +351,18 @@ class Compare {
         // its map from an address without memory, and what arrives there depends on the hardware.
         const on = r.u16(0x04000000) >> 8, off = [], used = [];
         for (let b = 0; b < 4; b++) { const v = r.u16(0x04000008 + b * 2), s = (v >> 8 & 31) * 0x800, n = [1, 2, 2, 4][v >> 14] * 0x800; (on >> b & 1 ? used : off).push([s, s + n]); }
-        // Layers that are on, in the text modes: which 32 bytes of video memory their maps really use.
+        // Layers that are on, in the text modes: which 32 bytes of video memory the rows on the screen use.
         let tiles = null;
         const inTiles = (a) => {
             if (!tiles) {
                 tiles = new Set();
                 const mode = r.u16(0x04000000) & 7;
                 for (let b = 0; b < 4; b++) if (on >> b & 1) {
-                    const v = r.u16(0x04000008 + b * 2), base = (v >> 2 & 3) * 0x4000, wide = v >> 7 & 1, s = (v >> 8 & 31) * 0x800, n = [1, 2, 2, 4][v >> 14] * 0x800;
+                    const v = r.u16(0x04000008 + b * 2), base = (v >> 2 & 3) * 0x4000, wide = v >> 7 & 1, s = (v >> 8 & 31) * 0x800, n = [1, 2, 2, 4][v >> 14] * 0x800, up = r.u16(at('gBgScrollRegs') + b * 4 + 2) >> 3;
                     if (mode && b > 1) { tiles = { has: () => true }; return true; }
-                    for (let i = 0; i < n; i += 2) { const at_ = base + (r.u16(0x06000000 + s + i) & 0x3FF) * (wide ? 64 : 32); tiles.add(at_ >> 5); if (wide) tiles.add((at_ >> 5) + 1); }
+                    for (let i = 0; i < n; i += 2) {
+                        if (n === 0x800 && ((i >> 6) - up & 31) > 20) continue; // rows below the screen
+                        const at_ = base + (r.u16(0x06000000 + s + i) & 0x3FF) * (wide ? 64 : 32); tiles.add(at_ >> 5); if (wide) tiles.add((at_ >> 5) + 1); }
                 }
             }
             return tiles.has(a >> 5);

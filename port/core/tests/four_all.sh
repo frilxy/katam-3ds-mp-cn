@@ -9,7 +9,7 @@ if [ "${1:-}" = long ]; then
         echo "$s 40000 15 cpu"; echo "$s 40000 15 cpu pause"; echo "$s 30000 7 cpu pause"; echo "$s 30000 3"
     done
 else
-    for t in "$R"/tmp/game3ds/tour*.bin; do [ -f "$t" ] && echo "$t"; done
+    for t in "$R"/tmp/game3ds/tour*.bin; do [ -f "$t" ] && [ "$(head -c4 "$t")" = TOU2 ] && echo "$t"; done
     for s in $(seq 1 12); do
         for m in 3 7 15 5 14; do echo "$s 20000 $m cpu"; done
         echo "$s 20000 15 cpu pause"; echo "$s 20000 3 pause"; echo "$s 20000 13 pause"

@@ -8,6 +8,14 @@ const create = require(path.join(OUT, 'katam-core.js'));
 const REGION = { ewram: [0x02000000, 0x40000], iwram: [0x03000000, 0x8000], io: [0x04000000, 0x400],
     pltt: [0x05000000, 0x400], vram: [0x06000000, 0x18000], oam: [0x07000000, 0x400], sram: [0x09000000, 0x10000] };
 
+// EDGES=<folder>, with the build of "make cover": keeps which edges of the game's code ran. See ../tools/cover.py.
+const covered = [];
+if (process.env.EDGES) process.on('exit', () => {
+    const all = Buffer.alloc(0x80000);
+    for (const c of covered) for (let i = 0, p = c.m._CoverMap(); i < all.length; i++) all[i] |= c.m.HEAPU8[p + i];
+    if (covered.length) fs.writeFileSync(path.join(process.env.EDGES, process.pid + '.bin'), all);
+});
+
 let rom;
 class Core {
     static async open(sram, log, options) {
@@ -20,6 +28,7 @@ class Core {
         if (sram) c.m.HEAPU8.set(sram, p);
         c.m._NodeBoot(rom.length, p, sram ? sram.length : 0);
         c.keys = c.m._malloc(8);
+        if (process.env.EDGES && c.m._CoverMap) covered.push(c);
         return c;
     }
     start(mask, slot, seed) { this.m._KatamStartSession(mask, slot, seed); }

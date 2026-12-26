@@ -48,6 +48,48 @@ int NodeWarp(int slot, int room, int x, int y)
     return sub_080551FC(&gKirbys[slot], room, x, y);
 }
 
+// Tests only: several players in the original's own way, without what a session changes (gPortSession stays
+// FALSE). The same calls that tests/reference/together.js makes in the original; their buttons go to gUnk_020382D0.
+#include "save.h"
+#include "multi_08030C94.h"
+#include "code_080332BC.h"
+#include "malloc_ewram.h"
+#include "malloc_vram.h"
+#include "functions.h"
+void NodeLink(int people, int slot, u32 seed, int mode)
+{
+    static u16 room[4];
+    static bool32 b[4];
+    static s32 pos[4][2];
+    u8 i;
+
+    TasksDestroyInPriorityRange(0, 0xFFFF);
+    gUnk_03003A04 = gUnk_03003790;
+    gUnk_030068B0 = 0;
+    gUnk_03006078 = gUnk_030039A4;
+    VramResetHeapState();
+    EwramInitHeap();
+    memset(gBgPalette, 0, 0x200);
+    memset(gObjPalette, 0, 0x200);
+    gMainFlags |= MAIN_FLAG_BG_PALETTE_SYNC_ENABLE | MAIN_FLAG_OBJ_PALETTE_SYNC_ENABLE;
+    gBldRegs.bldCnt = gBldRegs.bldAlpha = gBldRegs.bldY = 0;
+    gSaveID = 0;
+    ClearSaveBuffer(SAVE_BUFFER_TYPE_WORLD_PROPS);
+    gAIKirbyState = AI_KIRBY_STATE_NORMAL;
+    for (i = 0; i < 4; i++) {
+        gUnk_0203AD1C[i] = 0xFF;
+        sub_08002C98(i, &room[i], &b[i], pos[i]);
+    }
+    gRngVal = seed;
+    sub_08031C70(1);
+    sub_08031CD4();
+    gUnk_0203AD24 = 0;
+    gUnk_0203AD10 = mode;
+    *(vu16 *)REG_ADDR_SIOCNT = slot << 4;
+    sub_080332BC(people, 0, room, pos[0], b);
+    *(vu16 *)REG_ADDR_SIOCNT = 0;
+}
+
 int KatamHashRegionCount(void) { return KATAM_HASH_REGIONS; }
 const char *NodeHashRegionName(int i) { return gKatamHashRegionNames[i]; }
 void NodeHash(u32 *out) // total (2 words), then the regions

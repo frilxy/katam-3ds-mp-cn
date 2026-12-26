@@ -14,6 +14,8 @@
 // gaps      things that need the right tool: fuse and cannon, big blocks, the telephone, thieves, a boss that holds Kirby
 // ground    the low passages that only Mini Kirby fits through
 // filemenu  the menu before the game at random, with copying and deleting files
+// together  what only several people can do, see the list in the plan; with PLAYERS
+// lost      lives run out in the rooms of the last fight, where they wait for each other; with PLAYERS
 // idle      stops pressing buttons in one of the menus
 // abilities every copy ability with all its moves, among enemies, at blocks and in water
 // enemies   every enemy with each of its subtypes, from all sides
@@ -27,10 +29,15 @@
 // files     starts from that save with random buttons in the menus
 // opening   a new game without any jump to another room: the tutorial and the first cutscenes
 // items     from that save, opens the menu entry <seed> steps down
+// PLAYERS=2 to 4: that many people from frame 200 on, as over the link cable, slot 0 being the local one; every scene
+//   works with that. SLOT=1 to 3: the original is another console. The same is played as an online session of ours too,
+//   which must have the same Kirbys, objects and random numbers, once per player: all views must have the same state
+//   hash and tasks, and each but the first goes back up to 12 frames every 8 frames after wrong buttons.
+//   VIEWS=0 leaves the session out, VIEWS=1 has one view only. MODE=6 is boss endurance, which no session of ours starts.
 // The steering is written into both, and so is what the original finds in memory it does not clear. COVER=file collects which parts of the program ran.
 'use strict';
 const fs = require('fs'), path = require('path');
-const { Core, ROOT, offline, doors, fn } = require('../core.js');
+const { Core, ROOT, offline, players, doors, fn } = require('../core.js');
 const { Ref, Compare, ourFrame, tasks, codeAt, at } = require('./reference.js');
 const [scene, seed = 1, frames = 20000] = [process.argv[2], ...process.argv.slice(3, 5).map(Number)];
 const scan = process.env.SCAN ? require('./scan.js') : null; // every memory access of our side is checked too
@@ -39,14 +46,20 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
 
 (async () => {
     const SAVE = path.join(ROOT, 'build/reference/save.bin'), old = ['load', 'files', 'items', 'endurance', 'collection', 'idle', 'filemenu'].includes(scene) ? fs.readFileSync(SAVE) : null;
-    const r = await Ref.open(old), c = await Core.open(old, null, scan ? scan.options() : undefined), cmp = new Compare(r, c), next = offline(seed), list = doors(c);
+    const r = await Ref.open(old), c = await Core.open(old, null, scan ? scan.options() : undefined), cmp = new Compare(r, c), list = doors(c);
+    const PLAYERS = +process.env.PLAYERS || 1, MODE = +process.env.MODE || 2, START = 200, single = offline(seed), many = players(seed);
+    const SLOT = +process.env.SLOT || 0, VIEWS = PLAYERS > 1 && MODE === 2 ? Math.min(PLAYERS, +(process.env.VIEWS || 4)) : 0, views = [];
+    while (views.length < VIEWS) views.push(await Core.open(old, null, scan ? scan.options() : undefined));
+    const machines = [r, c, ...views], wrong = players(seed + 1000), next = (f) => PLAYERS > 1 && f > START + 60 ? many() : single();
     const entry = new Map(list.map((d) => [d[0], d]));
     const poke = (x, a, v, bytes) => { const o = x === r ? r.offset(a) : a; for (let i = 0; i < bytes; i++) x.m.HEAPU8[o + i] = v >> 8 * i; };
-    const both = (o, v, bytes) => { poke(r, K + o, v, bytes); poke(c, K + o, v, bytes); };
+    const both = (o, v, bytes) => { for (const x of machines) poke(x, K + o, v, bytes); };
+    const of = (i, o) => r.u8(K + i * 0x1A8 + o), set = (i, o, v, bytes) => both(i * 0x1A8 + o, v, bytes); // fields of slot i
     const name = (x, main) => x === r ? codeAt.get(main - 1) : fn(main);
     const objects = (x) => tasks(x).filter((t) => ['ObjectMain', 'sub_0810B1F4'].includes(name(x, t.main))).map((t) => ({ p: t.p, type: x.u8(t.p + TYPE), room: x.u16(t.p + ROOM) }));
-    const onto = (type) => { for (const x of [r, c]) { const o = objects(x).find((e) => e.type === type); if (o) for (const a of [X, Y]) poke(x, K + a, x.u32(o.p + a), 4); } };
-    const warp = (d) => { const a = r.call('sub_080551FC', K, ...d) & 1, b = c.m._NodeWarp(0, ...d) & 1; if (a !== b) console.log('warp accepted by one only', d.join()); return a; };
+    const onto = (type, i = 0) => { for (const x of machines) { const o = objects(x).find((e) => e.type === type); if (o) for (const a of [X, Y]) poke(x, K + i * 0x1A8 + a, x.u32(o.p + a), 4); } };
+    const warpOther = (i, d) => { r.call('sub_080551FC', K + i * 0x1A8, ...d); c.m._NodeWarp(i, ...d); };
+    const warp = (d) => { const a = r.call('sub_080551FC', K, ...d) & 1, b = c.m._NodeWarp(0, ...d) & 1; for (let i = 0; i < PLAYERS; i++) { if (i) warpOther(i, d); for (const v of views) v.m._NodeWarp(i, ...d); } if (a !== b) console.log('warp accepted by one only', d.join()); return a; };
     const room = () => r.u16(K + ROOM), playing = () => r.u32(at('gGameplayHudTask'));
     // Rooms with a kind of object, from the lists in the ROM: [room, x, y] in tiles, at a door if there is one.
     const survey = (types, exact) => {
@@ -71,7 +84,7 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
     const gain = (a) => {
         if (r.u16(K + POSE) !== 0 || r.u32(K + 8) & 0x3800B80 || (r.u8(K + HP) << 24 >> 24) <= 0) return false;
         both(TRANSITIONING, a, 1); both(POSE + 2, 0x16, 1); both(POSE + 3, 0, 1);
-        poke(r, K + STATE, GAIN | 1, 4); poke(c, K + STATE, ourGain, 4);
+        for (const x of machines) poke(x, K + STATE, x === r ? GAIN | 1 : ourGain, 4);
         return true;
     };
     // [type, subtype, room, x, y] of every kind with each of its subtypes.
@@ -87,7 +100,7 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
         }
         return [...out.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     };
-    const near = (type, dx, dy) => { for (const x of [r, c]) { const o = objects(x).find((e) => e.type === type); if (o) { poke(x, K + X, x.u32(o.p + X) + dx * 256, 4); poke(x, K + Y, x.u32(o.p + Y) + dy * 256, 4); } } };
+    const near = (type, dx, dy) => { for (const x of machines) { const o = objects(x).find((e) => e.type === type); if (o) { poke(x, K + X, x.u32(o.p + X) + dx * 256, 4); poke(x, K + Y, x.u32(o.p + Y) + dy * 256, 4); } } };
     const notes = new Map(), note = (s) => notes.set(s, (notes.get(s) || 0) + 1);
     const tap = (f) => f % 50 < 4 ? 1 : f % 50 > 24 && f % 50 < 28 ? 8 : 0;
 
@@ -107,7 +120,7 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
             heal();
             if (here && !met) { met = true; note('met ' + hex(type)); }
             if (here && t > 700) {
-                for (const x of [r, c]) for (const o of objects(x)) if (o.type === type && (x.u16(o.p + OBJ_HP) << 16 >> 16) > 1) poke(x, o.p + OBJ_HP, 1, 2);
+                for (const x of machines) for (const o of objects(x)) if (o.type === type && (x.u16(o.p + OBJ_HP) << 16 >> 16) > 1) poke(x, o.p + OBJ_HP, 1, 2);
                 if (t % 40 === 0) onto(type);
                 k[0] = k[0] & 0xF1 | (t % 12 < 6 ? 2 : 0);
             }
@@ -115,7 +128,7 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
         };
     };
 const finished = () => { // the world as after 100 percent: every room seen, chest, shard and mirror
-        for (const x of [r, c]) {
+        for (const x of machines) {
             for (let i = 0; i < 36; i++) poke(x, at('gTreasures') + i, i < 10 || i > 15 ? 0xFF : i === 10 ? 0x0F : 0, 1); // 84 chests
             for (let i = 0; i < 0x120; i++) poke(x, at('gVisitedDoors') + i * 2, x.u16(at('gVisitedDoors') + i * 2) | 0x8000, 2);
             for (let i = 1; i < 16; i++) poke(x, at('gUnk_02028C10') + i * 4, 1, 4);
@@ -126,6 +139,26 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             const places = survey([0x85, 0x84], true).sort((a, b) => b[0] - a[0]);
             console.log('stars', places.length, places.map(([t, d]) => (t === 0x85 ? 'goal ' : 'warp ') + d[0]).join(', '));
             let n = seed * 3 - 4, t = 1e9, from = 0, done = 0;
+            if (PLAYERS > 1) { // all aboard at once, one after the other, one too late for the warp star, or slot 0 stays behind
+                n = seed * 12 - 13;
+                const ways = ['all at once', 'one by one', 'one late', 'one stays'], where = (i) => r.u16(K + i * 0x1A8 + ROOM), who = [0, 1, 2, 3].slice(0, PLAYERS), aboard = (i) => r.u16(K + i * 0x1A8 + POSE) >= 90;
+                const what = () => (type === 0x85 ? 'goal star, ' : 'warp star, ') + ways[way];
+                let type, d, way;
+                return (f, k) => {
+                    if (t > 2600) { if (from && t < 1e9) note(what() + ': rooms ' + (who.every((i) => where(i) !== from) ? 'all left' : who.map((i) => where(i) === from ? 'stayed' : 'left').join())); n++; t = from = 0; }
+                    t++;
+                    [type, d] = places[n % places.length]; way = Math.floor(n / 3) % 4;
+                    k.fill(0);
+                    who.forEach((i) => { if ((of(i, HP) << 24 >> 24) > 0) { set(i, HP, 6, 1); set(i, LIVES, 3, 1); } });
+                    if (t < 260) { if (t % 60 === 1 && who.some((i) => where(i) !== d[0])) warp(d); return; }
+                    if (t === 260) from = d[0];
+                    if (t > 420 && who.every((i) => where(i) !== d[0] || aboard(i))) who.forEach((i) => { k[i] = (t + i * 7) % 90 < 5 ? 1 : 0; });
+                    if (t % 4 === 0) who.forEach((i) => {
+                        const at_ = 280 + (way === 1 ? i * 70 : way === 2 && i === PLAYERS - 1 ? 700 : way === 3 && i === 0 ? 1500 : 0);
+                        if (t >= at_ && t < at_ + 400 && where(i) === d[0] && !aboard(i)) onto(type, i);
+                    });
+                };
+            }
             return (f, k) => {
                 if (t > 2500 || done && t > done + 1200) { n++; t = 0; from = 0; done = 0; }
                 t++;
@@ -155,7 +188,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                     end = f;
                     note('last form beaten at ' + f);
                     if (seed > 4) { finished(); note('100 percent'); }
-                    for (const x of [r, c]) for (const o of objects(x)) if (o.type === 0x51) poke(x, o.p + OBJ_HP, 0, 2);
+                    for (const x of machines) for (const o of objects(x)) if (o.type === 0x51) poke(x, o.p + OBJ_HP, 0, 2);
                 }
                 k[0] &= ~8;
                 if (end && f > end + 200) k[0] = seed & 1 && f % 600 < 4 ? 1 : 0; // even seeds never skip
@@ -210,7 +243,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         },
         full() { // every shard, chest and treasure is there, then the places that react to it
             const go = plans.things([0x8E, 0x65, 0x8C, 0x72, 0x81, 0x80, 0x86], 40), size = 36;
-            return (f, k) => { if (f % 1000 === 701) for (const x of [r, c]) for (let i = 0; i < size; i++) poke(x, at('gTreasures') + i, 0xFF, 1); go(f, k); };
+            return (f, k) => { if (f % 1000 === 701) for (const x of machines) for (let i = 0; i < size; i++) poke(x, at('gTreasures') + i, 0xFF, 1); go(f, k); };
         },
         things(types = Array.from({ length: 0x9F - 0x5E }, (_, i) => 0x5E + i), each = 6) {
             // Everything in the rooms that is neither an enemy nor a boss.
@@ -245,7 +278,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 const [type, d] = places[n % places.length], all = objects(r), boss = all.find((o) => o.type === type);
                 k[0] &= ~12;
                 if (!met && t < 900 && room() !== d[0]) { if (t % 8 === 1) warp(d); k[0] = tap(f); return; }
-                for (const o of all) if (o.type >= 0x38 && o.type < 0x5E || o.type > 0x9F) others.add(o.type);
+                for (const o of machines) if (o.type >= 0x38 && o.type < 0x5E || o.type > 0x9F) others.add(o.type);
                 if (!boss && met) { gone++; k[0] = tap(f); heal(); return; }
                 if (!boss) return;
                 met = 1; gone = 0;
@@ -269,7 +302,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             const order = [0x46, 0x4A, 0x4B, 0x47, 0x48, 0x49, 0x4F, 0x50, 0x51, 0x4E, 0x52, 0x3E, 0x3F, 0x3C, 0x45], STEP = seed > 40 ? 300 : seed > 20 ? 4500 : 1800;
             const places = seed > 20 && seed < 40 ? survey([0x4F, 0x4E, 0x50, 0x3A, 0x39, 0x3D, 0x3F, 0x3C, 0x3B, 0x38], true).filter(([, d]) => [910, 912, 914, 916, 918, 420, 403, 176, 413, 526, 712, 827, 232, 909].includes(d[0])) : order.map((type) => survey([type])[0]).filter(Boolean); // above 20: every variant, longer
             let n = seed > 40 ? -1 : seed > 20 ? (seed - 21) * 2 - 1 : seed - 2, t = 1e9, met = 0, gone = 0, full = 0, shard = 0;
-            const shards = (v) => { for (const x of [r, c]) poke(x, at('gTreasures') + 16, v, 4); };
+            const shards = (v) => { for (const x of machines) poke(x, at('gTreasures') + 16, v, 4); };
             const mine = (o, type) => o.type === type || type === 0x4B && (o.type >= 0xBC && o.type < 0xC0 || o.type === 0x4C) || type === 0x47 && o.type === 0x4D;
             return (f, k) => {
                 if (t > STEP * 5 + 2500 || gone > 2600) { n++; t = 0; met = 0; gone = 0; full = 0; shard = 0; }
@@ -291,7 +324,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 heal();
                 full = Math.max(full, ...boss.map((o) => r.u16(o.p + OBJ_HP) << 16 >> 16));
                 const stage = Math.floor(t / STEP), most = stage > 3 ? 1 : Math.ceil(full * (4 - stage) / 4);
-                for (const x of [r, c]) for (const o of objects(x)) if (mine(o, type) && (x.u16(o.p + OBJ_HP) << 16 >> 16) > most) poke(x, o.p + OBJ_HP, most, 2);
+                for (const x of machines) for (const o of objects(x)) if (mine(o, type) && (x.u16(o.p + OBJ_HP) << 16 >> 16) > most) poke(x, o.p + OBJ_HP, most, 2);
                 if (t % 100 === 50 && !r.u8(K + ABILITY)) gain([18, 17, 1, 6][n % 4]);
                 const goal = boss[Math.floor(t / 200) % boss.length].type, way = Math.floor(t / 60) & 1 ? 1 : -1;
                 if (t % 400 < (stage > 3 ? 400 : 140)) { if (t % 60 === 0) near(goal, way * (stage > 3 ? 8 : 24), 0); k[0] = (t % 60 < 4 ? way < 0 ? 0x10 : 0x20 : 0) | (t % 16 < 8 ? 2 : 0); }
@@ -301,7 +334,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             // The computer's Kirbys beside the player, each with one ability after the other, among enemies and bosses.
             const SIZE = at('gKirbys') && JSON.parse(fs.readFileSync(path.join(ROOT, 'build/reference/fields.json'))).structs['struct Kirby'].size;
             const spots = survey(seed > 10 ? [0x4F, 0x50, 0x51, 0x4E, 0x46] : [0x00, 0x12, 0x1A, 0x38, 0x3C, 0x74, 0x79, 0x02, 0x11, 0x86], true); // above 10: the last fights
-            const field = (i, o, v, n) => { poke(r, K + i * SIZE + o, v, n); poke(c, K + i * SIZE + o, v, n); };
+            const field = (i, o, v, n) => { for (const x of machines) poke(x, K + i * SIZE + o, v, n); };
             let n = seed * 3 - 1, t = 1e9;
             return (f, k) => {
                 if (t > 1200) { n++; t = 0; }
@@ -314,12 +347,12 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 if (t % 400 === 280) k[0] = 8;
                 for (let i = 1; i < 4; i++) {
                     const at_ = K + i * SIZE;
-                    if (r.u16(at_ + ROOM) !== room() && t % 300 === 210 + i) { if ((r.call('sub_080551FC', at_, ...d) & 1) !== (c.m._NodeWarp(i, ...d) & 1)) console.log('warp of a partner accepted by one only'); }
+                    if (r.u16(at_ + ROOM) !== room() && t % 300 === 210 + i) { views.forEach((v) => v.m._NodeWarp(i, ...d)); if ((r.call('sub_080551FC', at_, ...d) & 1) !== (c.m._NodeWarp(i, ...d) & 1)) console.log('warp of a partner accepted by one only'); }
                     if ((r.u8(at_ + HP) << 24 >> 24) > 0 && t % 100 === 0) field(i, HP, 6, 1);
                     const want = (n * 3 + i + Math.floor(t / 600)) % 27;
                     if (t % 20 === i && want && r.u8(at_ + ABILITY) !== want && r.u16(at_ + ROOM) === room() && r.u16(at_ + POSE) === 0 && !(r.u32(at_ + 8) & 0x3800B80) && (r.u8(at_ + HP) << 24 >> 24) > 0) {
                         field(i, TRANSITIONING, want, 1); field(i, POSE + 2, 0x16, 1); field(i, POSE + 3, 0, 1);
-                        poke(r, at_ + STATE, GAIN | 1, 4); poke(c, at_ + STATE, ourGain, 4);
+                        for (const x of machines) poke(x, at_ + STATE, x === r ? GAIN | 1 : ourGain, 4);
                         note('partner gets ' + want);
                     }
                 }
@@ -355,7 +388,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                     k[0] = v < 6 ? (side < 0 ? 0x10 : 0x20) : v < wait ? 2 : 0;
                 } else if (what === 'block') {
                     const to = t < 750 ? 1 : -1; // push it one way for long, then the other
-                    if (t === 1000 && (type === 0x7E || type === 0x88)) for (const x of [r, c]) { const o = objects(x).find((e) => e.type === type); if (o) { poke(x, o.p + X, x.u8(o.p + 0xE8) << 12, 4); note('big block at its goal'); } } // takes several Kirbys to push
+                    if (t === 1000 && (type === 0x7E || type === 0x88)) for (const x of machines) { const o = objects(x).find((e) => e.type === type); if (o) { poke(x, o.p + X, x.u8(o.p + 0xE8) << 12, 4); note('big block at its goal'); } } // takes several Kirbys to push
                     if (u === 1) near(type, to * 28, t % 640 < 480 ? 8 : -24);
                     k[0] = (to < 0 ? 0x10 : 0x20) | (t % 640 >= 480 && u % 30 < 6 ? 2 : 0);
                 } else if (what === 'steal') {
@@ -372,7 +405,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             const places = survey([type]);
             console.log('gone', name, places.map((e) => e[1][0]).join(' '));
             let n = Math.floor((seed - 1) / 3) - 1, t = 1e9, seen = 0;
-            const all = (fnc) => { for (const x of [r, c]) for (const o of objects(x)) if (o.type === type) fnc(x, o.p); };
+            const all = (fnc) => { for (const x of machines) for (const o of objects(x)) if (o.type === type) fnc(x, o.p); };
             return (f, k) => {
                 if (t > 3000 || seen > 400) { n++; t = 0; seen = 0; }
                 t++;
@@ -493,18 +526,18 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 if (room() !== last) { last = room(); since = 0; note('room ' + last); }
                 const list = r.u32(at('gUnk_02023488') + 36), done = (list >>> 16 & 15) === 12;
                 if (seed > 2 && since === 90) finished();
-                if (seed > 2 && !done && room() !== 950 && room() !== 951 && since === 100) for (const z of [r, c]) poke(z, at('gUnk_02023488') + 36, list & 0xFFFFF000 | 0xFFF & ~(1 << (list >>> 16 & 15)), 4); // as if the others were beaten: the last fight is next
+                if (seed > 2 && !done && room() !== 950 && room() !== 951 && since === 100) for (const z of machines) poke(z, at('gUnk_02023488') + 36, list & 0xFFFFF000 | 0xFFF & ~(1 << (list >>> 16 & 15)), 4); // as if the others were beaten: the last fight is next
                 since++;
                 k[0] = random[0] & ~12;
                 if (seed & 1 || inside < 3500 || inside > 7000) heal(); else if (inside % 1500 === 0) { both(LIVES, 0, 1); both(HP, 0, 1); note('loses all health'); }
                 const boss = objects(r).find((o) => o.type >= 0x37 && o.type < 0x53);
                 if (boss && since > 700) {
-                    for (const z of [r, c]) for (const o of objects(z)) if (o.type === boss.type && (z.u16(o.p + OBJ_HP) << 16 >> 16) > 1) poke(z, o.p + OBJ_HP, 1, 2);
+                    for (const z of machines) for (const o of objects(z)) if (o.type === boss.type && (z.u16(o.p + OBJ_HP) << 16 >> 16) > 1) poke(z, o.p + OBJ_HP, 1, 2);
                     if (since % 40 === 0) near(boss.type, 0, 0);
                     k[0] = k[0] & 0xF1 | (since % 12 < 6 ? 2 : 0);
                 } else if (!boss && since > 300) { // through the door: puff out, stand still before it, then up
                     const door = objects(r).find((o) => (done ? [0x65, 0x6F, 0x8C, 0x97] : [0x72, 0x6F, 0x8C, 0x97]).includes(o.type)), s = since % 120;
-                    if (door && (s === 0 || s === 40)) { for (const z of [r, c]) poke(z, K + SPEED, 0, 4); near(door.type, 0, door.type === 0x65 ? 0 : -10); }
+                    if (door && (s === 0 || s === 40)) { for (const z of machines) poke(z, K + SPEED, 0, 4); near(door.type, 0, door.type === 0x65 ? 0 : -10); }
                     k[0] = s > 10 && s < 14 ? 2 : s > 80 && s < 90 ? 0x40 : 0;
                     if (door && door.type === 0x65) { if (s % 30 === 0) near(0x65, 0, 0); k[0] = s % 30 > 2 && s % 30 < 8 ? 0x40 : 0; } // it hangs in the air
                 }
@@ -524,7 +557,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                     else k[0] = f % 40 < 4 ? 1 : 0;
                     return;
                 }
-                if (game === 3) for (const x of [r, c]) { const e = tasks(x).find((v) => v.size === t.size || v.size > 0xB00 && v.size < 0xC40); poke(x, e.p + 4 + x.u8(e.p + 0xA), 1, 1); } // as after 100 percent
+                if (game === 3) for (const x of machines) { const e = tasks(x).find((v) => v.size === t.size || v.size > 0xB00 && v.size < 0xC40); poke(x, e.p + 4 + x.u8(e.p + 0xA), 1, 1); } // as after 100 percent
                 if (/sub_0813DA34|sub_0813E0F8/.test(s)) return;
                 if (f % 30 < 4) k[0] = at_(t, 0x3A4) === entry_ || s !== 'sub_0813D784' ? 1 : 0x80;
                 if (s === 'sub_081416DC') { k[0] = f % 60 < 4 ? 1 : 0; return; } // one player
@@ -553,7 +586,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 calls = now;
                 if (last !== spot) off = [0, 0];
                 last = got ? spot : null;
-                for (const x of [r, c]) {
+                for (const x of machines) {
                     const o = objects(x).find((e) => e.type === type);
                     if (!o) continue;
                     for (const i of [0, 1]) poke(x, K + [X, Y][i], x.u32(o.p + [X, Y][i]) + spot[i] * 256 + 128 + off[i], 4);
@@ -565,7 +598,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             let n = seed * 4;
             return (f, k) => {
                 const t = f % 900;
-                if (t === 0) { for (const x of [r, c]) poke(x, 0x0203897C, 0x3FF, 4); warp(list[(n += 9) % list.length]); }
+                if (t === 0) { for (const x of machines) poke(x, 0x0203897C, 0x3FF, 4); warp(list[(n += 9) % list.length]); }
                 heal();
                 if (t < 200) k[0] &= ~12;
                 else if (t < 880) {
@@ -573,6 +606,87 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                     k[0] = s < 4 || s >= 640 && s < 644 ? 8 : s > 60 && s < 600 && s % 40 < 4 ? [16, 16, 16, 4, 32, 16, 4, 16, 64, 4, 128, 256, 512][(Math.floor(s / 40) + seed - 1) % 13] : 0;
                 }
                 if (t % 100 === 50) for (const e of tasks(r)) if (/AreaMap|WorldMap|PauseMenu|Help/.test(name(r, e.main) || '')) note('open ' + name(r, e.main));
+            };
+        },
+        together() {
+            const F = 0x100, A = 1, B = 2, UP = 0x40, STEP = 700, CHOICE = 'sub_080502E0', CALL = 'sub_08057E08', state = (i) => name(r, r.u32(K + i * 0x1A8 + STATE)) || '';
+            const pos = (i, a) => r.u32(K + i * 0x1A8 + a), put = (i, j, dx) => { set(i, X, pos(j, X) + dx * 256, 4); set(i, Y, pos(j, Y), 4); set(i, SPEED, 0, 4); };
+            const well = (i) => { if ((of(i, HP) << 24 >> 24) > 0) { set(i, HP, 6, 1); set(i, LIVES, 3, 1); } set(i, 0x101, 6, 1); set(i, 0xE0, 3, 1); };
+            const feed = (what) => (t, k, a, b) => { // a has eaten and touches b, who gets a part of it
+                if (t === 1) { set(b, HP, 2, 1); set(a, 0xE1, 0, 1); set(a, 0xE4, what, 1); set(a, 0xE2, what ? 1 : 3, 1); set(a, 0xE5, 200, 1); }
+                if (t < 60 && t % 10 === 1) put(b, a, 14);
+                if (t === 100) note('fed: health ' + of(b, HP) + ', lives ' + of(b, LIVES));
+            };
+            const call = (cancel) => (t, k, a, b, c, d) => { // a calls, the others come one after the other, or a hangs up
+                if (t === 1) warpOther(b, list[(n * 5) % list.length]), views.forEach((v) => v.m._NodeWarp(b, ...list[(n * 5) % list.length]));
+                if (t > 90 && t < 95) k[a] = F;
+                if (cancel ? t > 200 && t < 205 : t > 170 && t < 175) k[cancel ? a : b] = cancel ? B : F;
+                if (!cancel && t > 200 && t < 205) k[c] = F;
+                if (t === 160) note('the line belongs to ' + r.u8(at('gUnk_02021580')) + ', caller ' + a);
+                if (t === 500) note((of(a, ROOM) === of(b, ROOM) ? 'came' : 'elsewhere') + ' after a call');
+            };
+            const die = (answer) => (t, k, a, b, c) => { // a loses the last life: no, or a call that somebody answers, hangs up on, or cannot answer
+                if (t === 1) { set(a, LIVES, 0, 1); set(a, HP, 0, 1); }
+                if (answer === 'nobody has one') [b, c].forEach((i) => set(i, LIVES, 0, 1));
+                const s = state(a);
+                if (s === CHOICE) { t0 = t0 || t; if (t === t0) note('choice'); if (answer === 'no' && t > t0 + 20 && t < t0 + 24) k[a] = UP; if (t > t0 + 40 && t % 50 < 4) k[a] = answer === 'back' && was ? 0 : A; }
+                if (s === CALL) { if (!was) note('call for help'); was = was || t; if (answer === 'back' && t > was + 100 && t % 40 < 4) k[a] = B; else if (answer !== 'back' && t > was + 40 && t % 40 < 4) k[b] = F; if (answer === 'back' && t > was + 260) was = -1; }
+                if (was === -1 && s === CHOICE) k[a] = t % 40 < 4 ? UP : t % 40 > 20 && t % 40 < 24 ? A : 0;
+                if (t === STEP - 1) note('last life, ' + answer + ': lives ' + of(a, LIVES) + ', ' + s);
+            };
+            const doors_ = (late) => (t, k, a, b, c, d) => { // all at one door
+                const e = objects(r).find((o) => o.type === 0x6F || o.type === 0x72);
+                if (e) { if (t % 100 === 1) [0, 1, 2, 3].slice(0, PLAYERS).forEach((i) => { for (const x of machines) { const o = objects(x).find((v) => v.type === e.type); if (o) for (const q of [X, Y]) poke(x, K + i * 0x1A8 + q, x.u32(o.p + q), 4); } }); }
+                for (let i = 0; i < PLAYERS; i++) if (t % 100 > 20 + (late ? i * 6 : 0) && t % 100 < 40) k[i] = UP;
+            };
+            const pull = (then) => (t, k, a, b) => { // a inhales b
+                if (t < 300 && t % 100 === 1) { const left = n >> 4 & 1, far = [20, 28, 36][Math.floor(t / 100)]; set(a, 8, pos(a, 8) & ~1 | left, 4); put(b, a, left ? -far : far); }
+                if (t % 100 > 4 && t % 100 < 60) k[a] = B;
+                if (t % 100 > 70 && t % 100 < 80) k[a] = then;
+                if (t % 100 === 40) note('inhaled: ' + state(b));
+            };
+            const ride = (t, k, a, b, c) => { if (t < 200 && t % 40 === 1) { put(b, a, 0); set(b, Y, pos(a, Y) - 0x1800, 4); if (c !== a) put(c, a, 10); } k[a] = t % 80 < 40 ? 0x10 : 0x20; if (t > 300 && t % 60 < 6) k[b] = A; };
+            const home = (t, k, a, b, c) => { // L held long enough goes back to the hub; let go early it does not
+                if (t > 30 && t < 200) k[a] = 0x200;
+                if (t > 60 && t < 230) k[b] = 0x200;
+                if (c !== a && t > 60 && t < 100) k[c] = 0x200;
+                if (t === 600) note('home: rooms ' + [a, b, c].map((i) => of(i, ROOM) + 256 * of(i, ROOM + 1)).join());
+            };
+            const hit = (t, k, a, b) => { if (t % 200 === 10 && !of(a, 0x103)) giveTo(a, [1, 2, 5, 18, 7, 9][(n + a) % 6]); if (t % 60 === 0) put(b, a, 22); if (t % 60 > 6 && t % 60 < 40) k[a] = B; };
+            const giveTo = (i, v) => { if (r.u16(K + i * 0x1A8 + POSE) !== 0 || r.u32(K + i * 0x1A8 + 8) & 0x3800B80 || (of(i, HP) << 24 >> 24) <= 0) return; set(i, TRANSITIONING, v, 1); set(i, POSE + 2, 0x16, 1); set(i, POSE + 3, 0, 1); for (const x of machines) poke(x, K + i * 0x1A8 + STATE, x === r ? GAIN | 1 : ourGain, 4); };
+            const cases = [['food', feed(0)], ['one up', feed(0x63)], ['candy', feed(0x64)], ['call', call(false)], ['call, hung up', call(true)], ['life given', die('given')], ['life, no', die('no')], ['life, back', die('back')],
+                ['nobody has a life', die('nobody has one')], ['door', doors_(false)], ['door, late', doors_(true)], ['inhale, spit', pull(B)], ['inhale, swallow', pull(0x80)], ['on top', ride], ['home', home], ['hits', hit]];
+            const flat = list.filter((d) => !(d[0] >= 0x38D && d[0] <= 0x397) && r.u16(0x089331AC + d[0] * 0x28 + 0x08) !== undefined);
+            let n = seed * 7 - 1, t = 1e9, t0 = 0, was = 0, more = 0;
+            return (f, k) => {
+                if (t >= STEP) { n++; t = -240; t0 = was = more = 0; }
+                k.fill(0);
+                const [what, go] = cases[n % cases.length], a = Math.floor(n / cases.length + n) % PLAYERS, [b, c, d] = [1, 2, 3].map((i) => (a + i) % PLAYERS);
+                if (process.env.WATCH && (t === -1 || t === 300 || t === STEP - 1)) console.log(f, what, 'a', a, t, [0, 1, 2, 3].slice(0, PLAYERS).map((i) => [of(i, ROOM) + 256 * of(i, ROOM + 1), state(i), of(i, HP), of(i, LIVES)].join(' ')).join(' | '));
+                if (++t <= 0) { // all well, in one room, side by side
+                    const d = flat[(n * 13) % flat.length], who = [0, 1, 2, 3].slice(0, PLAYERS);
+                    who.forEach((i) => { well(i); k[i] = state(i) === CHOICE ? (t % 40 < -36 ? UP : t % 40 < -16 && t % 40 > -20 ? A : 0) : state(i) === CALL ? (t % 40 > -4 ? B : 0) : 0; });
+                    if (t < -90 && t % 40 === 0 && who.some((i) => r.u16(K + i * 0x1A8 + ROOM) !== d[0])) warp(d);
+                    if (t === -60 && more++ < 6 && who.some((i) => r.u16(K + i * 0x1A8 + ROOM) !== d[0] || (of(i, HP) << 24 >> 24) <= 0 || pos(i, 8) & 0x3800B00)) t = -240;
+                    if (t === 0) { note(what); [b, c, d].forEach((i, q) => { if (i !== a && q < PLAYERS - 1) put(i, a, (q + 1) * 14); }); }
+                    return;
+                }
+                go(t, k, a, b, c, d);
+            };
+        },
+        lost() {
+            // Rooms 909 to 919. The lives run out one after the other; who has none waits, watching the others.
+            const rooms_ = survey([0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52]).map((e) => e[1]).filter((d) => d[0] >= 0x38D && d[0] <= 0x397), STEP = 2600, state = (i) => name(r, r.u32(K + i * 0x1A8 + STATE)) || '';
+            let n = seed - 2, t = 1e9;
+            return (f, k) => {
+                if (t >= STEP) { n++; t = 0; }
+                t++;
+                const d = rooms_[n % rooms_.length], ways = n % 3;
+                if (t < 500) { for (let i = 0; i < PLAYERS; i++) if ((of(i, HP) << 24 >> 24) > 0) { set(i, HP, 6, 1); set(i, LIVES, 2, 1); } if (t % 60 === 1 && t < 300) warp(d); k.fill(0); return; }
+                for (let i = 0; i < PLAYERS; i++) { k[i] &= ~12; if ((of(i, HP) << 24 >> 24) > 0 && !(ways === 0 && i === PLAYERS - 1 && t < 1900)) { if (t > 500 + i * 300) { set(i, LIVES, 0, 1); set(i, HP, 0, 1); } else set(i, HP, 6, 1); } }
+                for (let i = 0; i < PLAYERS; i++) { const s = state(i); if (/sub_08050B44|sub_08057E08/.test(s)) { note(s); k[i] = ways && t % 90 < 4 ? 1 : ways === 2 && t % 90 > 45 && t % 90 < 50 ? 2 : 0; } if (/sub_080506A8/.test(s)) note(s); }
+                if (ways === 2 && t > 1200 && t % 90 > 60 && t % 90 < 64) k[PLAYERS - 1] = 0x100;
+                if (t === STEP - 1) note('room ' + d[0] + ', lives ' + Array.from({ length: PLAYERS }, (_, i) => of(i, LIVES)).join());
             };
         },
         demo: () => (f, k) => k.fill(0),
@@ -590,21 +704,75 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             };
         },
     };
+    // Several people: what the lobby of the original does at its end, then their buttons where the cable would put them.
+    const link = () => {
+        const T = 0x0203F000, zero = (name, n) => r.m.HEAPU8.fill(0, r.offset(at(name)), r.offset(at(name)) + n), w = (name, v, n) => poke(r, at(name), v, n);
+        r.call('TasksDestroyInPriorityRange', 0, 0xFFFF);
+        w('gUnk_03003A04', r.u8(at('gUnk_03003790')), 1); w('gUnk_030068B0', 0, 1); w('gUnk_03006078', r.u8(at('gUnk_030039A4')), 1);
+        r.call('VramResetHeapState'); r.call('EwramInitHeap');
+        // Ours clears what it allocates; what lies in the original's free memory is not followed in calls from here.
+        for (let p = at('gIwramHeap'); ;) { const n = r.u16(p), size = r.u16(p + 2) << 16 >> 16; if (size > 0) r.m.HEAPU8.fill(0, r.offset(p + 4), r.offset(p) + size); if (!n) break; p = 0x03000000 + n; }
+        r.m.HEAPU8.fill(0, r.offset(0x02000008), r.offset(0x02000000) + r.u32(0x02000004));
+        zero('gBgPalette', 0x200); zero('gObjPalette', 0x200); zero('gBldRegs', 6);
+        w('gMainFlags', r.u32(at('gMainFlags')) | 3, 4);
+        w('gSaveID', 0, 2); r.call('ClearSaveBuffer', 1); w('gAIKirbyState', 300, 4);
+        for (let i = 0; i < 4; i++) { w('gUnk_0203AD1C', 0xFFFFFFFF, 4); r.call('sub_08002C98', i, T + i * 2, T + 0x10 + i * 4, T + 0x20 + i * 8); }
+        w('gRngVal', seed, 4);
+        r.call('sub_08031C70', 1); r.call('sub_08031CD4');
+        w('gUnk_0203AD24', 0, 1); w('gUnk_0203AD10', MODE, 4);
+        poke(r, 0x04000128, SLOT << 4, 2); // where the game looks up its own slot
+        r.call('sub_080332BC', PLAYERS, 0, T, T + 0x20, T + 0x10);
+        poke(r, 0x04000128, 0, 2);
+        r.m.HEAPU8.fill(0, r.offset(T), r.offset(T) + 0x40);
+        c.m._NodeLink(PLAYERS, SLOT, seed, MODE);
+        views.forEach((v, i) => { v.start((1 << PLAYERS) - 1, (SLOT + i) % PLAYERS, seed); v.at = v.save(); });
+    };
+    const buttons = (k) => { // held and just pressed
+        const a = at('gUnk_020382D0') + 8;
+        for (const x of [r, c]) for (let i = 0; i < PLAYERS; i++) { const was = x.u16(a + i * 2); poke(x, a + i * 2, k[i], 2); poke(x, a + 8 + i * 2, k[i] & ~was, 2); poke(x, a + 16 + i * 2, was & ~k[i], 2); }
+    };
+    // What the session has to have in common with the original way: heap addresses differ, some tasks live elsewhere.
+    const heap = (v) => v >>> 24 === 2 || v >>> 24 === 3;
+    const sprite = (o) => [0x10, 0x7C, 0xA4].some((b) => o >= b && o < b + 0x28); // a session animates Kirbys nobody here sees, too
+    const HUD = 0x03000010, shared = (v) => { const hud = v.u32(HUD); return tasks(v).filter((e) => !e.local).map((e) => e.t + ':' + (e.t === hud ? 'hud' : e.main) + ':' + e.p).join(); };
+    const quiet = (go) => { if (scan) scan.watch(false); go(); if (scan) scan.watch(true); }; // a snapshot covers all memory, used or not
+    const apart = (f) => {
+        const s = views[0], h = views.map((v) => v.hash()), l = views.map(shared), out = [];
+        h.forEach((e, i) => { if (e.total !== h[0].total) out.push('hash of view ' + i + ': ' + h[0].regions.map((v, j) => v !== e.regions[j] ? s.m.UTF8ToString(s.m._NodeHashRegionName(j)) : '').filter(Boolean).join()); if (l[i] !== l[0]) out.push('tasks of view ' + i); });
+        if (out.length || alone) return out;
+        const num = (n) => { if (c.u32(at(n)) !== s.u32(at(n))) out.push(n + ' ' + hex(c.u32(at(n))) + '/' + hex(s.u32(at(n)))); };
+        num('gRngVal'); num('gUnk_0203AD20');
+        for (let o = 0; o < 4 * 0x1A8; o += 4) { const a = c.u32(K + o), b = s.u32(K + o); if (a !== b && !(heap(a) && heap(b)) && !sprite(o % 0x1A8)) out.push('Kirby ' + Math.floor(o / 0x1A8) + ' +' + hex(o % 0x1A8) + ' ' + hex(a) + '/' + hex(b)); }
+        const a = objects(c), b = objects(s);
+        if (a.length !== b.length) out.push('objects ' + a.length + '/' + b.length);
+        else a.forEach((e, i) => { for (const o of [X, Y, SPEED, TYPE & ~3, OBJ_HP, STATE, ROOM]) if (c.u32(e.p + o) !== s.u32(b[i].p + o)) out.push('object ' + hex(e.type) + ' +' + hex(o) + ' ' + hex(c.u32(e.p + o)) + '/' + hex(s.u32(b[i].p + o))); });
+        return out;
+    };
     plans.files = plans.menus;
     const step = plans[scene](), rooms = new Set(), raw = ['demo', 'menus', 'load', 'files', 'items', 'endurance', 'collection', 'idle', 'filemenu'].includes(scene);
-    let bad = 0, pictures = 0, f = 0;
+    let bad = 0, pictures = 0, f = 0, lost = 0, alone = false;
     for (; f < frames; f++) {
-        const k = next();
-        if (raw || f > 2700) step(f, k);
-        if ((k[0] & 15) === 15) k[0] &= ~8;
+        const k = next(f);
+        if (PLAYERS > 1 && f === START) link();
+        if (PLAYERS > 1 ? f > START + 100 : raw || f > 2700) step(f, k);
+        k.forEach((v, i) => { if ((v & 15) === 15 || PLAYERS > 1 && f < START + 120) k[i] &= ~12; });
+        if (PLAYERS > 1 && f >= START) buttons(k);
         try { r.frame(k); } catch (e) { console.log(String(e), 'at frame', f, 'room', room()); bad++; break; }
         if (scan) { scan.watch(true); scan.frame = f; }
         ourFrame(c, k);
+        const no = f % 8 || f <= START ? [] : Array.from({ length: 1 + (f >> 3) * 7 % 12 }, () => wrong());
+        views.forEach((v, i) => { if (i && no.length) { quiet(() => v.save(v.at)); for (const w of no) v.frame(w, 0, 3); quiet(() => v.load(v.at)); } v.frame(k, 0, 1); });
+        if (VIEWS && f > START && !lost) { const d = apart(f), odd = d.length && objects(c).some((e) => { const q = c.u32(e.p + 0x6C); return (e.type === 7 || e.type === 0x0E) && q > 0x02000000 && c.u8(q) > 1; });
+            // A Snooter that touches a hitbox takes a byte behind it for a type; a session has another heap there and leaves it alone. From here on only the views are compared.
+            // In a session anyone skips the credits, and they are the same for all. The original leaves that to each console.
+            if (!alone && tasks(c).some((e) => fn(e.main) === 'sub_0802BA6C')) { alone = true; note('credits: only the views compared'); }
+            else if (odd && !alone && !/^(hash|tasks)/.test(d[0])) { alone = true; note('Snooter and a hitbox: only the views compared from frame ' + f); } else if (d.length) { lost = f; console.log('the session parts at frame', f, 'room', room(), d.slice(0, 8).join('; ')); } }
         rooms.add(room());
         const p = cmp.picture();
         let d = cmp.state();
         const tiles = d.filter((e) => e.label === 'gCurLevelInfo' && /unk5FC/.test(e.field));
         if (tiles.length) { note('counters of animated tiles differ at frame ' + f); for (const e of tiles) for (let i = 0; i < 2; i++) c.m.HEAPU8[e.at + i] = r.u8(e.at + i); d = d.filter((e) => !tiles.includes(e)); }
+        d = d.filter((e) => e.field !== '.unk2AD'); // pace of the cable while somebody saves; ours lets every console save
         cmp.follow();
         if (p.length && pictures++ < 4) console.log('picture, frame', f, 'room', room(), p.join('; ').slice(0, 300));
         if (d.length) {
@@ -620,6 +788,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
     if (r.unsetReads(1).length) console.log('the original reads memory it never set:', r.unsetReads(1).join(', '));
     console.log([...notes].map((e) => e.join(' x')).join(', '));
     if (scan && scan.report()) bad++;
+    if (lost) bad++;
     for (const s of r.outside()) console.log('original outside memory:', s);
     console.log(bad || pictures ? 'FAIL' : 'ok', scene, 'seed', seed, f, 'game frames,', rooms.size, 'rooms,', pictures, 'frames with another picture');
     process.exit(bad || pictures ? 1 : 0);

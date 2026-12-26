@@ -28,7 +28,7 @@ SHARED := $(filter-out %/port-src/src/main.o %/platform/main.o %/platform/web/ho
     $(shell find $(OBJ) -name '*.o'))
 # bios_math.c is included by platform/bios.c.
 OWN := $(patsubst %.c,$(O)/%.o,$(filter-out bios_math.c,$(wildcard *.c)))
-EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer NodeVBlankBudget NodeOriginalSearch NodeSearchesStopped KatamStartSession KatamFrame KatamStateSize KatamStateSave \
+EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeLink NodeFramebuffer NodeVBlankBudget NodeOriginalSearch NodeSearchesStopped KatamStartSession KatamFrame KatamStateSize KatamStateSave \
     KatamStateLoad malloc free
 comma := ,
 space := $(subst ,, )
@@ -47,6 +47,24 @@ BINARYEN ?= $(dir $(realpath $(shell command -v $(CC))))../libexec/binaryen/bin
 $(O)/katam-scan.wasm: $(O)/katam-core.js
 	@$(BINARYEN)/wasm-opt --llvm-memory-copy-fill-lowering --instrument-memory --enable-bulk-memory --enable-nontrapping-float-to-int \
 	    --enable-sign-ext --enable-mutable-globals -g $(O)/katam-core.wasm -o $@
+# The same program with a counter on every branch of the game's code, for tools/cover.py: EDGES=<folder> with any test.
+GAME := $(filter-out %/main.c,$(wildcard $(WEB)/port-src/src/*.c))
+COVERED := $(patsubst $(WEB)/port-src/src/%.c,$(O)/cover/%.o,$(GAME))
+$(O)/cover/%.o: $(WEB)/port-src/src/%.c
+	@mkdir -p $(@D)
+	@$(CC) $(CFLAGS) -O1 -fno-inline -gline-tables-only -fsanitize-coverage=trace-pc-guard,edge -c $< -o $@
+$(O)/cover/cover.o: tools/cover.c
+	@mkdir -p $(@D)
+	@$(CC) -O2 -c $< -o $@
+$(O)/cover/katam-core.js: $(COVERED) $(O)/cover/cover.o $(OWN) $(SHARED)
+	@$(CC) -O1 -gline-tables-only -sGLOBAL_BASE=167772160 -sINITIAL_MEMORY=201326592 \
+	    -sSTACK_SIZE=1048576 -sENVIRONMENT=node -sMODULARIZE=1 -sEXPORT_NAME=createCore --no-entry \
+	    -sEXPORTED_FUNCTIONS=$(subst $(space),$(comma),$(addprefix _,$(EXPORTS))) \
+	    -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU16,HEAPU32,UTF8ToString -sNODEJS_CATCH_EXIT=0 $(OWN) \
+	    $(filter-out $(addprefix %/port-src/src/,$(notdir $(GAME:.c=.o))),$(SHARED)) \
+	    $(COVERED) $(O)/cover/cover.o -o $@
+	@python3 $(PORT)/tools/resolve_fnptr.py $(O)/cover/katam-core.wasm $$(seq 1 4000) > $(O)/cover/table.txt
+cover: $(O)/cover/katam-core.js
 -include $(OWN:.o=.d)
 test: layout $(O)/katam-core.js $(O)/katam-scan.wasm
 	@$(MAKE) -s -C tests O=$(O)
@@ -58,4 +76,4 @@ $(O)/layout/%.o: $(WEB)/port-src/src/%.c
 layout: $(LAYOUT)
 	@python3 $(R)/port/ctr/check_layout.py $(KATAM_DECOMP)/katam.elf $^
 	@rm -rf $(O)/layout
-.PHONY: all test layout
+.PHONY: all test layout cover

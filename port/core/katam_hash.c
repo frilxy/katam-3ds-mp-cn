@@ -179,8 +179,8 @@ uint64_t KatamStateHash(uint32_t *regions)
     h = Mix(h, !!gInGameInterludeTask << 8 | gUnk_0203AD34); // ... and whether all do
     h = Words(h, gUnk_02023358, 0, 0x30);  // spawned and opened, by room
     h = Words(h, gUnk_02023508, 0, 0x28);  // the rooms in use and what they count
-    // 0x100 and 4 only mute the local music.
-    h = Mix(h, (gUnk_0203AD10 & ~0x100) << 16 | (gUnk_0203AD20 & ~4));
+    // 0x100 and 4 only mute the local music, 8 turns the local picture over in the fight against Dark Mind.
+    h = Mix(h, (gUnk_0203AD10 & ~0x100) << 16 | (gUnk_0203AD20 & ~12));
     h = Mix(h, gNumHumanPlayers << 16 | gNumKirbys);
     r[H_WORLD] = Mix(h, gUnk_020229D4);
 
