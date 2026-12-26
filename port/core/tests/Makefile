@@ -8,7 +8,7 @@ O ?= $(R)/build/core
 JOBS ?= 2
 export KATAM_CORE := $(abspath $(O))
 export TMPDIR := $(R)/tmp/core
-TESTS := rom reach slots cpu rollback solo draw save memory past leave over four
+TESTS := rom reach slots cpu rollback solo draw save memory null past leave over four
 
 all:
 	@printf '%s\n' $(TESTS) | xargs -P$(JOBS) -I{} sh -c 'MAKEFLAGS= $(MAKE) -s --no-print-directory O=$(KATAM_CORE) {} || { echo "FAILED: {}"; exit 1; }' && echo "all $(words $(TESTS)) tests passed"
@@ -21,6 +21,7 @@ solo:     ; @node rollback.js 1 8000 0 12
 draw:     ; @node draw.js 1 4000
 save:     ; @node save.js 1
 memory:   ; @node memory.js 1 8000 15
+null:     ; @node null.js
 past:     ; @node past.js 2 8000 15
 leave:    ; @node leave.js
 over:     ; @node over.js
