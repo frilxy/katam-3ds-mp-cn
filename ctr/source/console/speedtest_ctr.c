@@ -198,6 +198,8 @@ static const char *wrong_area(void) {
     return wrong;
 }
 
+static const char *page_line(void) { return gbamap_has_zero_page && gbamap_has_zero_page() ? "Page at address 0: yes" : "Page at address 0: no"; }
+
 static void test_map(void) {
     if (!gbamap_regions) {
         speedtest_say(true, "Memory map: not in this build.");
@@ -219,7 +221,7 @@ static void test_map(void) {
     speedtest_say(false, " every word changed and put back: %.1f ms", us(svcGetSystemTick() - t) / 1000);
     if (!wrong) wrong = gbamap_check_mirrors();
     speedtest_say(false, " mirrors: %s", *gbamap_warning() ? gbamap_warning() : "all there");
-    speedtest_say(false, " page at address 0: %s", gbamap_has_zero_page() ? "yes" : "no, reads through NULL will stop the program");
+    speedtest_say(false, "%s", page_line());
     speedtest_say(true, "Memory map: %s%s", wrong ? "WRONG in " : "good", wrong ? wrong : "");
 }
 
@@ -361,6 +363,7 @@ static void results(const char *why) {
     // The verdicts come first, then the table. All of it is in the file.
     for (int i = 0; !why && i < speedtest_line_count() && !strchr(speedtest_line(i), '\t') && n < 140; i++)
         n += (size_t)snprintf(body + n, sizeof body - n, "%.70s\n", speedtest_line(i));
+    if (!why && gbamap_regions) n += (size_t)snprintf(body + n, sizeof body - n, "%s\n", page_line());
     if (!why) snprintf(body + n, sizeof body - n, "\nEverything is in /3ds/katam/speedtest.txt");
     ui_page(&view, "Speed test", why ? why : body, "Back", NULL);
 }

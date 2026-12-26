@@ -12,6 +12,7 @@
 //   110 warp 144 4 4      real game: everybody to that room and place
 //   120 wait lobby         the script stops there until that screen is on. A press must be over by then
 //   0 ending 919 6 3      real game: everybody to the last fight in that room, which is won in frame 1801
+//   0 fight 918 7 3       real game: everybody to the fight in that room; nobody is hurt
 //   500 glide 8          pictures of 8 frames in a row, from the next one in which somebody glides at least 6 pixels
 //   110 event home         calls the handler for HOME; also back, lid, open. The program itself runs on
 //   120 wait players 2     ... until that many are in the lobby
@@ -64,7 +65,7 @@ static u32 play_frames, shot_frames, picture_hash, changes;
 static touchPosition touch;
 static int drag; // pixels down per frame, while a drag lasts
 static char typed[64], shot[40];
-static struct { int room, x, y; } ending;
+static struct { int room, x, y; bool stay; } ending;
 static int glides_wanted, glide_shot;
 
 // Kept in memory during play: writing to the card would disturb what is measured.
@@ -269,6 +270,7 @@ void input_scan(void) {
             }
         }
         else if (sscanf(w, "ending %d %d %d", &ending.room, &ending.x, &ending.y) == 3) {}
+        else if (sscanf(w, "fight %d %d %d", &ending.room, &ending.x, &ending.y) == 3) ending.stay = true;
         else if (sscanf(w, "glide %d", &glides_wanted) == 1) glide_shot = 0;
         else if (!strcmp(w, "stats")) stats();
         else if (!strcmp(w, "event home")) platform_test_event(APTHOOK_ONSUSPEND);
@@ -344,8 +346,8 @@ void autotest_frame(void) {
     u32 f = PortFrameNumber();
     if (f > 60 && f < 1700 && f % 200 == 1 && *(u16 *)(KIRBY(0) + 0x60) != ending.room)
         for (int i = 0; i < 4; i++) sub_080551FC((void *)KIRBY(i), (u16)ending.room, (u8)ending.x, (u8)ending.y);
-    for (int i = 0; i < 4 && f < 1800; i++) *(u8 *)(KIRBY(i) + 0x100) = 6;
-    if (f != 1801) return;
+    for (int i = 0; i < 4 && (f < 1800 || ending.stay); i++) *(u8 *)(KIRBY(i) + 0x100) = 6;
+    if (f != 1801 || ending.stay) return;
     for (u32 t = *(u32 *)0x03002560, n = 0; t != 0x03000000 && n < 200; t = 0x03000000 + *(u16 *)(t + 4), n++) {
         u32 off = *(u16 *)(t + 6), p = *(u16 *)(t + 18) & 0x10 ? 0x02000000 + off * 4 : 0x03000000 + off;
         if (*(u32 *)(t + 8) == (u32)ObjectMain && *(u8 *)(p + 0x82) == 0x51) *(u16 *)(p + 0x80) = 0, log_line("the last fight is won");
