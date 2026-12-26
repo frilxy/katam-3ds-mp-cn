@@ -254,6 +254,48 @@ size_t app_audio(const int16_t **stereo)
 
 uint32_t app_audio_rate(void) { return CTR_RATE; }
 
+// ---- Is this normal play? --------------------------------------------------------------------
+
+// Static in hud.c; the Makefile makes them visible.
+void UpdateGameplayHud(void);
+void UpdateBorrowLifeHud(void);
+void UpdateGameOverHudIndicators(void);
+
+// Doors and menus fade the palettes to one colour. In play the brightest and the darkest value of
+// a colour channel are always 30 or 31 apart: the sprites have both.
+static bool Faded(void)
+{
+    const u16 *pal = (const u16 *)GBA_PLTT_BASE, *io = (const u16 *)GBA_IO_BASE;
+    u32 lo[3] = {31, 31, 31}, hi[3] = {0, 0, 0}, i, k;
+
+    if ((io[0x50 / 2] >> 6 & 3) >= 2 && (io[0x54 / 2] & 31)) // whole screen to white or black
+        return true;
+    for (i = 0; i < 512; i++) {
+        if (i % 16 == 0)
+            continue;
+        for (k = 0; k < 3; k++) {
+            u32 v = pal[i] >> 5 * k & 31;
+            if (v < lo[k]) lo[k] = v;
+            if (v > hi[k]) hi[k] = v;
+            if (hi[k] - lo[k] >= 28)
+                return false;
+        }
+    }
+    return true;
+}
+
+// The HUD's task runs from the first room to the last. Its pointer is left behind when it ends, so
+// what the task does is checked too. Pause, help, maps and cutscenes run in an interlude.
+static bool NormalPlay(void)
+{
+    u32 run = gGameplayHudTask ? (u32)gGameplayHudTask->main : 0;
+
+    if (!run || (run != (u32)UpdateGameplayHud && run != (u32)UpdateBorrowLifeHud
+              && run != (u32)UpdateGameOverHudIndicators))
+        return false;
+    return !gInGameInterludeTask && !Faded();
+}
+
 bool app_player_pos(int slot, AppPlayerPos *out)
 {
     const struct Kirby *k, *me = &gKirbys[gLocalPlayerId & 3];
@@ -266,7 +308,7 @@ bool app_player_pos(int slot, AppPlayerPos *out)
     k = &gKirbys[slot];
     out->x = ((k->base.x - view->viewportPosition.x) >> 8) + k->base.objBase54;
     out->y = ((k->base.y - view->viewportPosition.y) >> 8) + k->base.objBase55 - 12;
-    out->visible = k->base.roomId == me->base.roomId && k->base.roomId != 0xFFFF;
+    out->visible = k->base.roomId == me->base.roomId && k->base.roomId != 0xFFFF && NormalPlay();
     return true;
 }
 
@@ -277,7 +319,8 @@ const uint8_t *app_sram(void) { return (const u8 *)GBA_SRAM_BASE; }
 
 struct StateHead {
     u32 magic, sram_version;
-    u32 native[60]; // DMA channels, frame counter, affine counters
+    u32 native[56]; // DMA channels, frame counter, affine counters
+    u32 psg[4]; // gCtrPsgStart
 };
 #define MAGIC 0x4B53544Bu
 #define UP32(n) (((n) + 31u) & ~31u)
@@ -311,6 +354,7 @@ void app_state_save(void *dst)
     PortFrameStateSave(n), n += PortFrameStateSize();
     memset(n - 2, 0, 2); // padding, which would hold whatever was on the stack
     PortPpuStateSave(n);
+    memcpy(h->psg, gCtrPsgStart, sizeof h->psg);
     memcpy(p, __start_katam_state, STATE_BYTES);
     p += UP32(STATE_BYTES);
     for (i = 0; i < NREGIONS; i++) {
@@ -330,6 +374,7 @@ void app_state_load(const void *src)
     PortDmaStateLoad(n), n += PortDmaStateSize();
     PortFrameStateLoad(n), n += PortFrameStateSize();
     PortPpuStateLoad(n);
+    memcpy(gCtrPsgStart, h->psg, sizeof h->psg);
     memcpy(__start_katam_state, p, STATE_BYTES);
     p += UP32(STATE_BYTES);
     for (i = 0; i < NREGIONS; i++) {

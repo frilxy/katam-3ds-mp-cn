@@ -106,5 +106,5 @@ void sound_set_speed(int ppm) { audio_ring_speed(&ring, ppm); }
 SoundStats sound_stats(void) { // counters may be one update old; for display and logs only
     if (!ready || !rate) return (SoundStats){0};
     uint32_t level = audio_ring_level(&ring);
-    return (SoundStats){true, level, (float)level * 1000.0f / (float)rate, applied_ppm, ring.underruns, ring.skips};
+    return (SoundStats){true, level, (float)level * 1000.0f / (float)rate, applied_ppm, ring.underruns, ring.skips, ring.overflows};
 }

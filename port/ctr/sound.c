@@ -1,14 +1,108 @@
 // Sound for the 3DS: one fixed block per frame, handed over in the frame that made it.
+// The driver's four tone and noise channels are registers in the I/O region; psg.c plays them.
 // The sequencer and the channel mixer are the shared platform/m4a_mixer.c, included because its
 // parts are static, with PortMixerRender renamed by the Makefile. Replaces platform/audio.c and audio_out.c, which chase a device clock.
+static void PsgBefore(void);
 #include "gen/m4a_mixer.c"
 #include "host.h"
+#include "psg.h"
+#include "port/backend.h"
 #include "diag/diag.h"
 
 bool8 gCtrNoSoundDevice;
 
+// ---- Tone and noise channels -------------------------------------------------------------------
+
+#define IO8(a) (*(vu8 *)(GBA_IO_BASE + (a)))
+#define UNWRITTEN 0x38 // bits of NRx4 that nothing writes
+static const u8 kStart[4] = { 0x65, 0x6D, 0x75, 0x7D }; // NR14, NR24, NR34, NR44
+
+// Frame of each channel's last start, plus one. It belongs to the simulation, so app.c keeps it in
+// snapshots: after a rollback it tells whether the note that sounds is still the right one.
+u32 gCtrPsgStart[4];
+
+static Psg sPsg;
+static PsgRegs sPsgRegs;
+static struct { u32 start; u16 look; } sHeard[4]; // the notes that sPsg plays
+static u8 sStartWas[4];
+
+// The I/O region is plain memory, so a start leaves no trace when bit 7 was already set. Around the
+// driver's run the four bytes hold a mark instead; afterwards they are what they would have been.
+static void PsgBefore(void)
+{
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        sStartWas[i] = IO8(kStart[i]);
+        IO8(kStart[i]) = UNWRITTEN;
+    }
+}
+
+static void PsgAfter(void)
+{
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        if (IO8(kStart[i]) == UNWRITTEN)
+            IO8(kStart[i]) = sStartWas[i];
+        else if (IO8(kStart[i]) & 0x80)
+            gCtrPsgStart[i] = PortFrameNumber() + 1;
+    }
+}
+
+static void PsgRead(PsgRegs *r)
+{
+    static const u8 at[4][5] = { { 0x60, 0x62, 0x63, 0x64, 0x65 }, { 0x60, 0x68, 0x69, 0x6C, 0x6D },
+                                 { 0x70, 0x72, 0x73, 0x74, 0x75 }, { 0x70, 0x78, 0x79, 0x7C, 0x7D } };
+    u8 *to[4] = { r->nr1, r->nr2, r->nr3, r->nr4 };
+    int i, k;
+
+    for (i = 0; i < 4; i++)
+        for (k = 0; k < 5; k++)
+            to[i][k] = IO8(at[i][k]);
+    r->nr50 = IO8(0x80);
+    r->nr51 = IO8(0x81);
+    r->share = IO8(0x82) & 3;
+    r->on = IO8(0x84) >> 7;
+    // The driver fills bank 0 and plays only that. The region has no second one.
+    for (i = 0; i < 16; i++)
+        r->wave[0][i] = IO8(0x90 + i);
+}
+
+// Starts what the game started since the last block that was heard, replayed frames included.
+static void PsgMix(s32 *left, s32 *right)
+{
+    u32 now = PortFrameNumber() + 1;
+    int i;
+
+    PsgRead(&sPsgRegs);
+    for (i = 0; i < 4; i++) {
+        const u8 *n = i == 0 ? sPsgRegs.nr1 : i == 1 ? sPsgRegs.nr2 : i == 2 ? sPsgRegs.nr3 : sPsgRegs.nr4;
+        u16 look = n[1] | n[2] << 8;
+
+        if (i == 2)
+            look &= 0xFF; // the wave channel's volume counts at once
+        else if (look >> 8 == 8)
+            sPsg.ch[i].on = 0; // the driver's way to switch off, also from outside its own run
+        if (gCtrPsgStart[i] == sHeard[i].start && look == sHeard[i].look)
+            continue;
+        if (gCtrPsgStart[i])
+            PsgStart(&sPsg, &sPsgRegs, i, (now - gCtrPsgStart[i]) * CTR_BLOCK);
+        else
+            sPsg.ch[i].on = 0;
+        sHeard[i].start = gCtrPsgStart[i];
+        sHeard[i].look = look;
+    }
+    PsgRender(&sPsg, &sPsgRegs, left, right, CTR_BLOCK);
+}
+
+// ---- Sampled channels --------------------------------------------------------------------------
+
 void CtrSoundReset(void)
 {
+    PsgReset(&sPsg, CTR_RATE);
+    memset(sHeard, 0, sizeof sHeard);
+    memset(gCtrPsgStart, 0, sizeof gCtrPsgStart);
     if (gCtrNoSoundDevice)
         sRate = 0;
     else
@@ -74,8 +168,11 @@ static void MixBlock(struct SoundInfo *info)
     for (i = 0; i < CTR_BLOCK; i++) {
         r[i] = sAccR[i];
         l[i] = sAccL[i];
-        sStage[2 * i] = Clip(l[i]);
-        sStage[2 * i + 1] = Clip(r[i]);
+    }
+    PsgMix(sAccL, sAccR); // after the ring: reverb is for sampled channels only
+    for (i = 0; i < CTR_BLOCK; i++) {
+        sStage[2 * i] = Clip(sAccL[i]);
+        sStage[2 * i + 1] = Clip(sAccR[i]);
     }
     sRingPos = next;
     sStageFrames = CTR_BLOCK;
@@ -85,6 +182,7 @@ void PortMixerRender(struct SoundInfo *info)
 {
     int i;
 
+    PsgAfter();
     if (sRate == 0)
         return;
     if (gCtrMix) {

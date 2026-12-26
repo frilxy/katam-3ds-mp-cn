@@ -110,10 +110,15 @@ static void log_cost(bool wide, u64 ticks) {
     cost[wide].frames = 0, cost[wide].next = 600, cost[wide].sum = cost[wide].worst = 0;
 }
 
+static int kind(const AppPicture *p) { // for the log
+    if (!p->width) return -1;
+    return p->reason == APP_WIDE_OK && p->width < APP_WIDE_W ? 5 : (int)p->reason;
+}
+
 void video_upload_picture(const AppPicture *p) {
     bool wide = p->width > APP_FB_W;
-    if (p->reason != picture.reason || !picture.width)
-        diag_event(DIAG_E_NOTE, picture.width ? (s32)picture.reason : -1, p->reason, "picture: from, to. 0 wide, 1 off, 2 small room, 3 other screen, 4 trouble");
+    if (kind(p) != kind(&picture))
+        diag_event(DIAG_E_NOTE, kind(&picture), kind(p), "picture: from, to. 0 wide, 1 off, 2 small room, 3 other screen, 4 trouble, 5 wide 1.5x");
     u64 start = svcGetSystemTick();
     shown ^= 1;
     twice_done = false;

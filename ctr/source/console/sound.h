@@ -16,6 +16,7 @@ typedef struct {
     uint32_t level; // samples waiting
     float level_ms;
     int ppm;
-    uint32_t gaps, skips;
+    uint32_t gaps;             // nothing to play
+    uint32_t skips, overflows; // sound thrown away: by the reader to catch up, by the writer for lack of room
 } SoundStats;
 SoundStats sound_stats(void);

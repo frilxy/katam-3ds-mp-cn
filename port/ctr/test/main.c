@@ -2,6 +2,8 @@
 //   sdmc:/3ds/katam/katam.gba  ROM          sdmc:/3ds/katam/keys.txt  "frame mask" per line, hex mask
 //   sdmc:/3ds/katam/test.cfg   what to do, one step per line, in order:
 //     compare N K      N frames of single play with the buttons in K.txt, hashes after each to trace-K.txt
+//     sound N K        N frames of single play with K.txt and sound; the check sum of all samples has to
+//                      be the one test/songs_play.js prints; the sum after each frame in sound-K.txt
 //     keepsave         the next single games start with the save memory as it is now
 //     nosave           back to an empty save
 //     dump F           with compare: write EWRAM and IWRAM after frame F
@@ -29,7 +31,7 @@
 #include "gbamap.h"
 
 #define DIR_ "sdmc:/3ds/katam/"
-extern bool gCtrNoSoundDevice;
+extern bool gCtrNoSoundDevice, gCtrMix;
 extern u32 gCtrStackFill;
 extern char gCtrLog[4096];
 u32 CtrStateAddress(u32 at);
@@ -127,7 +129,7 @@ static void show(void)
     u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &w, &h);
     AppPicture p;
     app_picture(&p);
-    drawn_frames++, wide_frames += p.width == APP_WIDE_W;
+    drawn_frames++, wide_frames += p.reason == APP_WIDE_OK;
     memset(fb, 0, 400 * 240 * 3);
     for (int x = 0; x < p.width; x++)
         for (int y = 0; y < p.height; y++) {
@@ -152,6 +154,16 @@ static void read_keys(const char *file)
     fclose(f);
 }
 
+// Says when nametags come and go: in normal play only.
+static void watch_tags(bool first)
+{
+    static bool shown;
+    AppPlayerPos p;
+    bool now = app_player_pos(0, &p) && p.visible;
+    if (first || now != shown) say("tags: %s at frame %lu", now ? "shown" : "hidden", frame);
+    shown = now;
+}
+
 static void compare(u32 n, const char *file)
 {
     char name[64];
@@ -165,6 +177,7 @@ static void compare(u32 n, const char *file)
         k[0] = key_at(frame);
         app_run_frame(k, 0, 0);
         trace_frame();
+        watch_tags(frame == 0);
         fprintf(trace, "p%lu %08lX\n", frame, fnv(app_framebuffer(), 240 * 160 * 2));
         for (int i = 0; i < nshots; i++)
             if ((u32)shots[i] == frame) {
@@ -173,11 +186,36 @@ static void compare(u32 n, const char *file)
             }
         if (frame % 16 == 0) show();
         if (frame % 500 == 0) say("compare: at frame %lu", frame);
+        if ((frame + 1) % 100 == 0 || frame + 1 == n)
+            say("hash: %s %lu %016llx", file, frame + 1, app_state_hash());
     }
     fclose(trace);
     say("compare: %lu frames run with %s", n, file);
     read_keys("keys");
     gCtrNoSoundDevice = false;
+}
+
+static void sound(u32 n, const char *file)
+{
+    u16 k[4] = {0};
+    char name[64];
+    u32 h = 2166136261u;
+    read_keys(file);
+    gCtrMix = false; // left on by an earlier game, it makes the start mix one block more than the first game's
+    if (!start(false, 0, 0)) return;
+    snprintf(name, sizeof name, DIR_ "sound-%s.txt", file);
+    FILE *each = fopen(name, "w");
+    for (frame = 0; frame < n; frame++) {
+        const int16_t *pcm;
+        k[0] = key_at(frame);
+        app_run_frame(k, 0, APP_NO_VIDEO);
+        size_t count = 2 * app_audio(&pcm);
+        for (size_t i = 0; i < count; i++) h = (h ^ (u16)pcm[i]) * 16777619u;
+        fprintf(each, "%lu %08lX\n", frame, h);
+    }
+    fclose(each);
+    say("sound: %s %lu %08lX, state %016llx", file, n, h, app_state_hash());
+    read_keys("keys");
 }
 
 // Runs the frame drawn and with sound; then goes back, makes wrong guesses, goes back again and runs it
@@ -438,6 +476,7 @@ int main(void)
         if (!strncmp(line, "nosave", 6)) free(save), save = NULL;
         if (!strncmp(line, "division", 8)) division();
         if (sscanf(line, "compare %lu %15s", &a, file) == 2) compare(a, file);
+        if (sscanf(line, "sound %lu %15s", &a, file) == 2) sound(a, file);
         if (sscanf(line, "rollback %lu %lu", &a, &b) == 2) rollback(a, b);
         if (sscanf(line, "online %lu", &a) == 1) online(a);
         if (sscanf(line, "tour %lu %lu %lu", &a, &b, &c) == 3) tour(a, b, c);
@@ -447,6 +486,9 @@ int main(void)
         if (sscanf(line, "bench %lu %lu %lu", &a, &b, &c) == 3) bench(a, b, c);
     }
     fclose(f);
+    say("free: heap %lu of %lu KB, linear %lu of %lu KB, application region %lu of %lu KB",
+        (envGetHeapSize() - mallinfo().uordblks) >> 10, envGetHeapSize() >> 10, linearSpaceFree() >> 10, envGetLinearHeapSize() >> 10,
+        osGetMemRegionFree(MEMREGION_APPLICATION) >> 10, osGetMemRegionSize(MEMREGION_APPLICATION) >> 10);
 end:
     say("log: %.4000s", gCtrLog);
     if (gUbsanLog) say("checks: %lu places, %lu times\n%s", gUbsanPlaces, gUbsanTotal, gUbsanLog);

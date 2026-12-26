@@ -3,6 +3,8 @@
 #   make -C port/ctr test       build/game3ds/test/test.3dsx, see test/main.c
 #   make -C port/ctr test SAN=1   the same with alignment and NULL checks, in build/game3ds/san
 #   make -C port/ctr diagtest   test/diag.3dsx: the same with port/diag linked in
+#   make -C port/ctr psgtest    the tone and noise channels alone, on this computer
+#   make -C port/ctr soundhost  build/game3ds/host: the node core with sound, for test/songs.js
 #   make -C port/ctr layout     compare every struct with the original GBA build
 # Shared sources are compiled in place; nothing is copied.
 
@@ -36,7 +38,9 @@ LAYOUT := -mstructure-size-boundary=32 -fno-short-enums
 # SCTLR.U set, but the GBA gives other values for them, so generated code must
 # never rely on it. See README.md, "Alignment".
 ALIGN := -mno-unaligned-access
-SEM := -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fwrapv -funsigned-char -fno-math-errno
+# The game's loops run past the declared size of an array into the next member; gcc may cut such loops.
+SEM := -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fwrapv -funsigned-char -fno-math-errno -fno-aggressive-loop-optimizations
+SEM_HOST := -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fwrapv -funsigned-char
 DEFINES := -DPORTABLE -DNONMATCHING -DUBFIX -DMODERN=1 -DPORT_GLOBAL_BASE=0x00100000u -D__3DS__
 INC := -I$(HERE) -I$(WEB)/port-src/include -I$(WEB)/generated -I$(WEB)/port-src -I$(PORT) -I$(PORT)/platform -I$(R)/ctr/source -I$(R)/port
 FORCE := -include port/prelude.h -include port/ram_symbols.h -include port/rom_data.h
@@ -85,7 +89,7 @@ OBJS := $(GAMEOBJS) $(ORIGOBJS) $(HOSTOBJS)
 ifndef LOCKED
 # One at a time: each target is a make of its own, and two of them would write the same objects.
 .NOTPARALLEL:
-all test diagtest layout $(O)/libkatam.a: ; @$(R)/port/locked.sh $(MAKE) -C $(HERE) LOCKED=1 SAN=$(SAN) $@
+all test diagtest layout psgtest soundhost $(O)/libkatam.a: ; @$(R)/port/locked.sh $(MAKE) -C $(HERE) LOCKED=1 SAN=$(SAN) $@
 else
 all: $(O)/libkatam.a
 
@@ -102,9 +106,11 @@ $(O)/obj/%.s.o: $(R)/%.s
 	@mkdir -p $(@D)
 	@$(CC) -pipe $(ARCH) -x assembler-with-cpp -c $< -o $@
 
+# Static functions of hud.c that app.c compares a task with.
+SHOW := $(addprefix --globalize-symbol=,UpdateGameplayHud UpdateBorrowLifeHud UpdateGameOverHudIndicators)
 # The game's own C variables that are not at a fixed GBA address are still part
 # of the simulation. Gathering them in one section lets a snapshot take them all.
-$(GAMEOBJS): POST = && $(T)objcopy --set-section-flags .bss=alloc,load,contents,data \
+$(GAMEOBJS): POST = && $(T)objcopy $(SHOW) --set-section-flags .bss=alloc,load,contents,data \
     --rename-section .bss=katam_state --rename-section .data=katam_state \
     --rename-section common_data=katam_state $@
 $(GAMEOBJS): EXTRA += -fno-common
@@ -157,12 +163,42 @@ diagtest: $(O)/test/main_diag.o $(filter-out %/main.o,$(TESTOBJ)) $(O)/libkatam.
 	    $^ $(R)/build/diag/libdiag.a -L$(CTRULIB)/lib -lctru -lm -o $(O)/test/diag.elf
 	@/opt/devkitpro/tools/bin/3dsxtool $(O)/test/diag.elf $(O)/test/diag.3dsx && echo "$(O)/test/diag.3dsx"
 
-# The shared mixer with its render function renamed, so that sound.c can supply another.
-$(O)/gen/m4a_mixer.c: $(PORT)/platform/m4a_mixer.c
+# The shared mixer with its render function renamed, so that sound.c can supply another, and with a
+# call to sound.c before the driver runs.
+$(O)/gen/m4a_mixer.c: $(PORT)/platform/m4a_mixer.c $(HERE)/Makefile
 	@mkdir -p $(@D)
-	@sed 's/^void PortMixerRender(/static void SharedMixerRender(/' $< > $@
+	@sed -e 's/^void PortMixerRender(/static void SharedMixerRender(/' -e 's/^    soundInfo->ident++;/& PsgBefore();/' $< > $@
+	@grep -q 'PsgBefore();' $@
 $(call obj,$(HERE)/sound.c): $(O)/gen/m4a_mixer.c
 $(call obj,$(HERE)/sound.c): EXTRA := -I$(O)
+
+# Sound on the computer that builds: the tone and noise channels alone, and all of it in the node core.
+HOST := $(R)/build/game3ds/host
+psgtest: $(HOST)/psgtest
+	@$<
+$(HOST)/psgtest: $(HERE)/test/psg_test.c $(HERE)/psg.c $(HERE)/psg.h
+	@mkdir -p $(@D)
+	@cc -O2 -Wall -Wextra -fsanitize=undefined,address $(filter %.c,$^) -lm -o $@
+
+COREOBJ := $(filter-out %/port-src/src/main.o $(addprefix %/platform/,main.o m4a_mixer.o audio.o audio_out.o web/host_web.o \
+    web/audio_out_web.o web/sram_web.o),\
+    $(shell find $(WEB)/obj -name '*.o')) $(wildcard $(R)/build/core/*.o)
+SNDEXP := _SndTake _SndMix _SndStarts _SndCalls _SndCount _SndDo _KatamHashRegionCount _NodeHash _NodeBoot _NodeWarp _NodeFramebuffer \
+    _KatamStartSession _KatamFrame _KatamStateSize _KatamStateSave _KatamStateLoad _malloc _free
+WRAP := m4aSongNumStart m4aSongNumStartOrChange m4aSongNumStop m4aSongNumContinue MPlayStart MPlayStop m4aMPlayAllStop \
+    m4aMPlayFadeIn m4aMPlayFadeOut m4aMPlayVolumeControl m4aSoundVSyncOff m4aSoundVSyncOn m4aSoundInit m4aSoundMode m4aSoundMain
+comma := ,
+empty :=
+space := $(empty) $(empty)
+soundhost: $(HOST)/katam-core.js
+$(HOST)/katam-core.js: $(HERE)/test/sound_host.c $(HERE)/sound.c $(HERE)/psg.c $(HERE)/psg.h $(HERE)/host.h $(O)/gen/m4a_mixer.c $(COREOBJ)
+	@mkdir -p $(@D)
+	@EM_CACHE=$(R)/build/emcache emcc -O2 --profiling-funcs $(SEM_HOST) -Wno-everything -DPORTABLE -DNONMATCHING -DMODERN=1 -DPORT_GLOBAL_BASE=167772160u \
+	    $(INC) -I$(O) $(FORCE) -DPortFrameNumber=SndFrameNumber -sGLOBAL_BASE=167772160 -sINITIAL_MEMORY=201326592 -sSTACK_SIZE=1048576 -sENVIRONMENT=node \
+	    -sMODULARIZE=1 -sEXPORT_NAME=createCore --no-entry -sNODEJS_CATCH_EXIT=0 -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU16,HEAPU32,UTF8ToString \
+	    -sEXPORTED_FUNCTIONS=$(subst $(space),$(comma),$(SNDEXP)) $(addprefix -Wl$(comma)--wrap=,$(WRAP)) -Wl,-Map=$(HOST)/katam-core.map \
+	    $(filter %/sound_host.c %/sound.c %/psg.c %.o,$^) -o $@
+	@python3 $(PORT)/tools/resolve_fnptr.py $(HOST)/katam-core.wasm $$(seq 1 4000) > $(HOST)/table.txt
 
 # Every struct against the debug info of the original GBA build.
 layout: $(call obj,$(GAME))
@@ -173,7 +209,7 @@ endif
 clean:
 	rm -rf $(O)/obj $(O)/gen $(O)/test $(O)/libkatam.a
 
-.PHONY: all test diagtest clean layout
+.PHONY: all test diagtest clean layout psgtest soundhost
 ifdef LOCKED
 -include $(OBJS:.o=.d)
 endif

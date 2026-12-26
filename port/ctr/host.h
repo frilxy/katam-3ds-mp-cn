@@ -26,3 +26,4 @@ extern bool8 gCtrZeroPageByHand;
 void CtrRenderFrame(void); // app.c: PortRenderFrame() with a timer
 u32 CtrTakeSound(const s16 **out); // sound.c
 void CtrSoundReset(void);
+extern u32 gCtrPsgStart[4]; // sound.c; simulation state of this layer

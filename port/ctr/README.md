@@ -9,6 +9,7 @@ copied: the sources in `build/web` are compiled in place, under the lock of `por
 | `app.c` | start, one frame, picture, sound, save memory, snapshots |
 | `gameloop.c` | the shared main loop, with the interrupt routine taken from the ROM |
 | `sound.c` | one block of sound per frame, or the same state changes without samples |
+| `psg.c` | the GBA's two pulse channels, wave channel and noise channel, from registers to samples |
 | `guard.c` | block copies that leave the memory map are skipped and logged |
 | `host.s` | calling on another stack, fast copies, the page at address 0 |
 | `asm_glue.s`, `veneers.awk`, `gen_symbols.py` | make the original assembly linkable |
@@ -22,6 +23,20 @@ section `katam_state`, so that a snapshot can hold all of them.
 
 A snapshot holds: work RAM, I/O registers, palettes, video and sprite memory, `katam_state`, the state of
 the DMA, frame and affine hardware, and the save memory. The save memory is copied only if it changed.
+
+## Sound
+
+The game's own driver runs once per frame. It plays recorded sounds on up to ten channels of its own and
+others on the four tone and noise channels of the GBA, which here are registers in plain memory.
+`sound.c` mixes the first kind into a block of 548 samples (32731 Hz) and lets `psg.c` add the second.
+
+- A note starts when the driver writes bit 7 of NRx4. While the driver runs, `sound.c` keeps a mark in
+  those four bytes to see the writes. Afterwards they hold what they would have held anyway.
+- The frame of each channel's last start is part of a snapshot. The position in a wave is not: it cannot
+  influence the game. Replayed frames make no sound; the next one that does compares the starts and
+  begins a note that is missing, with its volume as if it had started in time.
+- Levels, lengths, envelopes and pitches follow GBATEK. A sample is the average of the wave over its
+  time, taken at twice the rate and then filtered, so high notes bring no false tones above -38 dB.
 
 ## Stack
 
@@ -59,3 +74,16 @@ the called function. The `SAN=1` build uses the C translation of the web build i
 (`test/tour.js`, `test/reference.js`) and compares the state after every frame. The steps are listed in
 `test/main.c`. It leaves address 0 unmapped, so an emulator reports every use of NULL. Speeds measured in an
 emulator say nothing about a console.
+
+Sound is tested on the computer that builds, without an emulator:
+
+| Command | Compares |
+|---|---|
+| `make -C port/ctr psgtest` | pitch, level, envelope, length, sweep, stereo, clicks and false tones with calculated values |
+| `make -C port/ctr soundhost` | builds the node core with this folder's sound, for the scripts below |
+| `node port/ctr/test/songs.js` | every entry of the song table with the original driver, frame by frame |
+| `node port/ctr/test/songs_play.js` | channels, tracks and registers with the original driver during recorded play |
+| `node port/ctr/test/songs_calls.js` | which sounds the game starts with the original game |
+| `node port/ctr/test/songs_rollback.js` | the samples with and without rollback |
+
+The original runs on the reference machine in `port/core/tests/reference`.

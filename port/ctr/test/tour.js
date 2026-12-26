@@ -5,8 +5,9 @@
 //   doors      the same through the whole list of doors in order, 150 frames each
 //   abilities  every Kirby takes one ability after the other from a statue and uses it
 //   bosses     all to one boss after the other, which is left with little health after a while
+//   last       the last fights, with every boss hit hard from its first frame on
 //   stars      onto every warp star and goal star
-// The last three steer with writes to memory (position, health, what a statue gives), which the
+// The last five steer with writes to memory (position, health, what a statue gives), which the
 // console repeats too.
 // File: "TOU2", frames, seed, player mask; then per frame 4 buttons, CPU mask, 4 warps (room, x, y;
 // room 0xFFFF = none), the 12 parts of the desync check after the frame, 12 writes (address, word).
@@ -45,7 +46,7 @@ function survey(c, list) {
 
 (async () => {
     const c = await Core.open(), list = doors(c), next = players(seed), out = Buffer.alloc(16 + frames * SIZE);
-    const where = ['abilities', 'bosses', 'stars', 'maps'].includes(plan) ? survey(c, list) : null;
+    const where = ['abilities', 'bosses', 'last', 'stars', 'maps'].includes(plan) ? survey(c, list) : null;
     c.start(15, 0, seed);
     out.write('TOU2');
     [frames, seed, 15].forEach((v, i) => out.writeUInt32LE(v, 4 + 4 * i));
@@ -120,6 +121,25 @@ function survey(c, list) {
                     met.set(o.type, Math.min(h, met.has(o.type) ? met.get(o.type) : 999));
                     if (since > 500 && h > 1) poke(o.p + OBJ_HP, 1, 2);
                     if (since > 500 && f % 30 === 0) onto(f / 30 % 4, o);
+                });
+            };
+        },
+        // Rooms 909 to 919, the last fights: hard hits from the start on, before a boss is ready.
+        last() {
+            const rooms = new Map();
+            for (const t of typeName.keys()) for (const d of where(t, true)) if (d[0] >= 909 && d[0] <= 919 && !rooms.has(d[0])) rooms.set(d[0], d);
+            const places = [...rooms.values()].sort((a, b) => a[0] - b[0]), met = new Map();
+            let since = 0, n = seed % places.length, want = null;
+            notes.push(() => 'rooms ' + places.map((d) => d[0]).join() + '; bosses met (lowest health): ' + [...met].map(([t, h]) => name(t) + ' ' + h).join(', '));
+            return (f, k) => {
+                if (!want || since++ > 1100) { if (want) n++; want = [0, 1, 2, 3].map(() => places[n % places.length]); since = 0; }
+                want.forEach((d, i) => { if (d && (c.u16(kirby(i) + ROOM) === d[0] || warp(i, d))) want[i] = null; });
+                for (let i = 0; i < 4; i++) { heal(i); k[i] &= ~12; }
+                objects(c).filter((o) => o.type >= 0x38 && o.type <= 0x52).slice(0, 4).forEach((o) => {
+                    const h = c.u16(o.p + OBJ_HP) << 16 >> 16;
+                    met.set(o.type, Math.min(h, met.has(o.type) ? met.get(o.type) : 999));
+                    if (h > 1 && f % 10 === 0) poke(o.p + OBJ_HP, 1, 2);
+                    if (f % 15 === 0) onto(f / 15 % 4, o);
                 });
             };
         },

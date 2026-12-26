@@ -213,6 +213,8 @@ static struct {
     int header_age;
     MapView map;
     Fade fade, lobby_fade; // the game appears; online, the lobby goes first
+    uint32_t sound_skips, sound_overflows; // as last logged
+    u64 sound_said;
     u64 size_until; // the name of the picture size is shown
     bool lobby_gone, shaded; // shaded: the last picture was not at full brightness
     // for the numbers above the log
@@ -539,7 +541,7 @@ static void play_fade_out(void) {
 static void play_stop(const char *why) {
 #ifdef AUTOTEST
     SoundStats a = sound_stats();
-    autotest_play_over(frame_now(), a.gaps, a.skips, g.cpu_misses, g.gpu_misses);
+    autotest_play_over(frame_now(), a.gaps, a.skips, a.overflows, g.cpu_misses, g.gpu_misses);
 #endif
     sound_stop();
     diag_pause(1);
@@ -897,6 +899,11 @@ static bool play_refresh(void) {
     diag_count(DIAG_C_AUDIO_FILL, (s32)a.level);
     diag_count(DIAG_C_AUDIO_UNDERRUN, (s32)(a.gaps - g.sound_gaps));
     g.sound_gaps = a.gaps;
+    if ((a.skips != g.sound_skips || a.overflows != g.sound_overflows) && platform_ms() >= g.sound_said + 1000) { // not a line per frame
+        diag_event(DIAG_E_NOTE, (s32)a.skips, (s32)a.overflows, "sound thrown away, so far: jumps ahead, no room");
+        g.sound_skips = a.skips, g.sound_overflows = a.overflows;
+        g.sound_said = platform_ms();
+    }
     float secs = ms_since(g.fps_since) / 1000.0f;
     if (secs >= 2) {
         g.fps = (float)g.fps_frames / secs;

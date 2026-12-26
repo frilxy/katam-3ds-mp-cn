@@ -1,0 +1,25 @@
+35 route route2.txt
+50 A
+51 wait game
+400 stats
+600 X
+700 X
+800 X
+1100 stats
+1200 warp 101 3 7
+1400 stats
+1500 warp 144 4 4
+1800 stats
+1850 event home
+1853 event back
+1950 event lid
+1953 event open
+2100 stats
+2110 warp 101 3 7
+2400 stats
+2410 hold ZL+ZR+START+SELECT
+2414 hold -
+2430 touch 175 225
+2470 touch 80 140
+2480 wait main
+2490 START

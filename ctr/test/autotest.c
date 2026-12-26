@@ -139,7 +139,7 @@ static u32 keys(const char *s) {
 static void stats(void) {
     char s[160];
     SoundStats a = sound_stats();
-    snprintf(s, sizeof s, "stats: game frame %lu, sound gaps %lu, skips %lu, %.0f ms held", play_frames, a.gaps, a.skips, a.level_ms);
+    snprintf(s, sizeof s, "stats: game frame %lu, sound gaps %lu, skips %lu, overflows %lu, %.0f ms held", play_frames, a.gaps, a.skips, a.overflows, a.level_ms);
     log_line(s);
     if (nif_state() != NIF_PLAYING) return;
     NifStats n;
@@ -347,10 +347,10 @@ void autotest_sound(const int16_t *stereo, size_t n) {
         if (abs(stereo[i]) > loudest) loudest = abs(stereo[i]);
 }
 
-void autotest_play_over(uint32_t frames, uint32_t gaps, uint32_t skips, uint32_t cpu_misses, uint32_t gpu_misses) {
+void autotest_play_over(uint32_t frames, uint32_t gaps, uint32_t skips, uint32_t overflows, uint32_t cpu_misses, uint32_t gpu_misses) {
     char s[160];
-    snprintf(s, sizeof s, "played: %lu frames, loudest sample %d, sound gaps %lu, skips %lu, missed refreshes cpu %lu gpu %lu", frames, loudest,
-             gaps, skips, cpu_misses, gpu_misses);
+    snprintf(s, sizeof s, "played: %lu frames, loudest sample %d, sound gaps %lu, skips %lu, overflows %lu, missed refreshes cpu %lu gpu %lu", frames, loudest,
+             gaps, skips, overflows, cpu_misses, gpu_misses);
     log_line(s);
     loudest = 0;
     flush();
