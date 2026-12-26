@@ -43,13 +43,15 @@ function scan(c) {
 }
 
 class Wide extends core.Core {
-    static async open(on = 1) {
+    static async open(on = 1, save = null) {
         const c = new Wide(), s = process.env.SCAN ? scan(c) : null;
         c.m = await create({ ...(s && s.options), log: (t) => { if (process.env.LOG) console.log(t); } });
         const rom = fs.readFileSync(process.env.KATAM_ROM || path.join(ROOT, 'third_party/katam/baserom.gba'));
         c.m.HEAPU8.set(rom, 0x08000000);
         c.m._WideTestInit(on);
-        c.m._NodeBoot(rom.length, 0, 0);
+        const at = save ? c.m._malloc(save.length) : 0;
+        if (save) c.m.HEAPU8.set(save, at);
+        c.m._NodeBoot(rom.length, at, save ? save.length : 0);
         c.keys = c.m._malloc(8);
         c.at = c.m._malloc(4);
         if (s) s.begin();

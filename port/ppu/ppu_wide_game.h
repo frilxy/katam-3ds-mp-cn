@@ -37,6 +37,14 @@ struct PpuWideFrame;
 typedef void PpuWideDraw(const struct PpuWideFrame *f, uint16_t *out, size_t stride, int lines);
 void PpuWideSetDraw(PpuWideDraw *draw);
 
+// Online, a correction by a rollback can put another player's Kirby somewhere else at once. While this is
+// on, he glides to his new place within a few frames, with all that belongs to him, in every size of
+// the picture. Nothing needs to be called after a rollback: the frame number shows that the frame drawn
+// last has been simulated again. Off at the start, and without any effect while nothing is replayed.
+void PpuGlideSet(bool on);
+// The place where a Kirby is drawn, minus his place in the game: for his name, in every frame.
+void PpuGlideOffset(int kirby, int *dx, int *dy);
+
 // For tests.
 typedef struct {
     uint32_t wide, classic, why[8]; // frames; why: reasons of WIDE_TROUBLE and WIDE_SCREEN

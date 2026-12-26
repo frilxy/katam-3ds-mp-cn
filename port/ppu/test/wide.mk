@@ -8,7 +8,8 @@ export EM_CACHE := $(R)/build/emcache
 export NODE_DISABLE_COMPILE_CACHE := 1
 WEBOBJ := $(shell find $(WEB)/obj -name '*.o' ! -path '*/platform/ppu.o' ! -path '*/port-src/src/main.o' \
     ! -path '*/platform/main.o' ! -name 'host_web.o' ! -name 'audio_out_web.o' ! -name 'sram_web.o' ! -path '*/src/sprite.o' ! -path '*/src/hud.o')
-COREC  := $(notdir $(wildcard $(CORE)/*.c))
+# bios_math.c is included by platform/bios.c.
+COREC  := $(filter-out bios_math.c,$(notdir $(wildcard $(CORE)/*.c)))
 WIDEO  := $(addprefix $(W)/core/,$(COREC:.c=.o)) $(addprefix $(W)/,sprite.o hud.o ppu_port.o ppu_wide_game.o ppu_fast.o ppu_capture.o ppu_wide.o wide_node.o)
 GFLAGS := -O2 -g0 -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fwrapv -funsigned-char -Wno-everything \
     -Werror=implicit-function-declaration -DPORTABLE -DNONMATCHING -DMODERN=1 -DPORT_GLOBAL_BASE=167772160u \
@@ -20,7 +21,7 @@ RENAME := -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8
 TESTFRONT := -DDisplaySprite=WideDisplaySprite -Dsub_081564D8=Wide_sub_081564D8
 WIDE_EXPORTS := KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer KatamStartSession \
     KatamFrame KatamStateSize KatamStateSave KatamStateLoad malloc free WideTestInit WideTestSet WideTestWorld \
-    WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestDrawn
+    WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestDrawn WideTestGlide WideTestGlideOffset
 empty :=
 space := $(empty) $(empty)
 comma := ,

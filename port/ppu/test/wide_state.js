@@ -6,6 +6,7 @@
 //                                                in the classic one
 //   node wide_state.js jump [seed] [frames]      states loaded in random order, as after a rollback over a
 //                                                change of rooms: the same wide picture as the first time
+//   node wide_state.js still [seed] [frames]     gliding switched on, but nothing replayed: the same pictures
 //   node wide_state.js empty [seed] [frames]     frames without any sprite, also drawn afterwards
 'use strict';
 const { Wide, players, doors, tourist } = require('./wide.js');
@@ -79,6 +80,21 @@ async function rollback() {
         wide += x.reason === 'ok';
     }
     console.log(`ok rollback: seed ${seed}, ${count} frames, ${wide} wide, ${frames} replayed, ${late} drawn afterwards; state and picture equal`);
+}
+
+async function still() {
+    for (const view of [1, 0]) {
+        const a = await Wide.open(view), b = await Wide.open(view), next = players(seed), tour = tourist(seed, doors(a));
+        for (const x of [a, b]) x.start(15, seed % 4, seed);
+        b.m._WideTestGlide(1, 8);
+        for (let f = 0; f < count; f++) {
+            const k = next(), skip = f % 11 === 5 ? NO_VIDEO : 0;
+            tour([a, b]);
+            for (const x of [a, b]) x.frame(k, 0, skip);
+            if (!same(image(a), image(b))) fail('seed', seed, 'frame', f, 'gliding changes the picture');
+        }
+    }
+    console.log(`ok still: seed ${seed}, ${count} frames wide and ${count} classic: same pictures with gliding on and off`);
 }
 
 async function latency() {
@@ -182,4 +198,4 @@ async function empty() {
     }
     console.log(`ok empty: seed ${seed}, ${done} wide frames without a sprite, ${undrawn} drawn afterwards`);
 }
-({ state, rollback, latency, jump, empty })[mode]();
+({ state, rollback, latency, still, jump, empty })[mode]();

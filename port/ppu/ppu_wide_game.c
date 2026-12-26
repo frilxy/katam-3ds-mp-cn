@@ -55,6 +55,36 @@ static CACHE_LINE PpuWideScene sScene;
 bool gWideTestWorldOnly;
 static CACHE_LINE u64 sFrameMemory[PPU_WIDE_FRAME_MAX / 8], sWorkMemory[PPU_WIDE_WORK_MAX / 8];
 
+// ---- Gliding ----------------------------------------------------------------------------------
+
+// A rollback can put the Kirby of another player somewhere else at once. Then he is drawn at the
+// old place, and from there glides to the real one. Only the picture knows of it.
+#define GLIDE_FRAMES 8
+#define GLIDE_MOST 48 // pixels; a longer way is a door, a respawn and the like
+
+static struct {
+    bool on, known;
+    bool active;     // somebody is drawn away from his place
+    u32 frame;       // the one drawn last, as counted by the game
+    struct Glide {
+        int x, y;    // in that frame, in the room
+        u16 room;
+        bool8 there; // can be seen, and nothing moves him about
+        int dx, dy;  // from his place to where he was drawn when he was corrected
+        int age;     // frames since then
+    } k[4];
+} sGlide;
+#ifdef PPU_WIDE_TEST
+int gWideTestGlideFrames = GLIDE_FRAMES;
+#undef GLIDE_FRAMES
+#define GLIDE_FRAMES gWideTestGlideFrames
+#endif
+
+static uintptr_t StructOf(const struct Task *t)
+{
+    return t->flags & TASK_USE_EWRAM ? GBA_EWRAM_BASE + t->structOffset * 4u : GBA_IWRAM_BASE + t->structOffset;
+}
+
 // ---- The game's sprites ----------------------------------------------------------------------
 
 struct Note {
@@ -62,6 +92,7 @@ struct Note {
     struct Sprite sprite;  // as it was when the game displayed it
     s16 off_x, off_y;      // subtracted from the position
     bool8 clipped;         // by sub_081564D8, which drops single parts
+    u32 object;            // the memory of the task that displayed it, while Kirbys may glide
 };
 #define NOTES 200
 static struct {
@@ -123,18 +154,19 @@ static void NoteSprite(const struct Sprite *s, bool8 clipped)
     n->off_x = s->unk8 & 0x20000 ? gUnk_030023F4.unk0 : 0;
     n->off_y = s->unk8 & 0x20000 ? gUnk_030023F4.unk2 : 0;
     n->clipped = clipped;
+    n->object = gCurTask ? (u32)StructOf(gCurTask) : 0;
 }
 
 void DisplaySprite(struct Sprite *s)
 {
-    if (sWide.on)
+    if (sWide.on || sGlide.on)
         NoteSprite(s, FALSE);
     GameDisplaySprite(s);
 }
 
 void sub_081564D8(struct Sprite *s)
 {
-    if (sWide.on)
+    if (sWide.on || sGlide.on)
         NoteSprite(s, TRUE);
     Game_sub_081564D8(s);
 }
@@ -444,6 +476,171 @@ static bool32 Arrow(s32 kx, s32 ky, int nth, struct Sprite *s, int w, int h)
     s->x += MARGIN;
     s->y += MARGIN;
     return TRUE;
+}
+
+// ---- Gliding, continued -----------------------------------------------------------------------
+
+static bool32 GameMemory(uintptr_t a, u32 bytes)
+{
+    return !(a & 3) && ((a >= GBA_EWRAM_BASE && a <= GBA_EWRAM_BASE + GBA_EWRAM_SIZE - bytes)
+                     || (a >= GBA_IWRAM_BASE && a <= GBA_IWRAM_BASE + GBA_IWRAM_SIZE - bytes));
+}
+
+static bool32 Near(const struct ObjectBase *a, const struct ObjectBase *b)
+{
+    return abs(a->x - b->x) < 0x2800 && abs(a->y - b->y) < 0x2800;
+}
+
+// Something has hold of him: the game puts him where that thing is.
+static bool32 Held(const struct Kirby *k)
+{
+    const struct ObjectBase *by = (const void *)k->base.unk6C;
+
+    return GameMemory((uintptr_t)by, sizeof *by) && by->x == k->base.x && Near(by, &k->base);
+}
+
+// He rides a warp star or a goal star.
+static bool32 Rides(const struct Kirby *k)
+{
+    const struct Task *t = gTaskPtrs[0];
+    int n;
+
+    for (n = 0; n < 200 && GameMemory((uintptr_t)t, sizeof *t); n++) {
+        const struct Object *o = (const void *)StructOf(t);
+
+        if (GameMemory((uintptr_t)o, sizeof *o) && o->base.header.kind == 1 && (o->type == 0x84 || o->type == 0x85)
+         && (const void *)o->base.unk6C == k && Near(&o->base, &k->base))
+            return TRUE;
+        if (!t->next)
+            break;
+        t = (const void *)(uintptr_t)(GBA_IWRAM_BASE + t->next);
+    }
+    return FALSE;
+}
+
+static void GlideLook(struct Glide *g, int i)
+{
+    const struct Kirby *k = &gKirbys[i];
+
+    g->there = i < gNumKirbys && i != gLocalPlayerId && !(k->base.flags & 0x400) && k->hp > 0 && !Held(k);
+    g->x = k->base.x >> 8;
+    g->y = k->base.y >> 8;
+    g->room = k->base.roomId;
+}
+
+static int Glided(int d, int age)
+{
+    int n = GLIDE_FRAMES, left = n - age;
+
+    return left <= 0 ? 0 : (abs(d) * left * 2 + n) / (2 * n) * (d < 0 ? -1 : 1);
+}
+
+void PpuGlideOffset(int kirby, int *dx, int *dy)
+{
+    const struct Glide *g = &sGlide.k[kirby & 3];
+
+    *dx = sGlide.active ? Glided(g->dx, g->age) : 0;
+    *dy = sGlide.active ? Glided(g->dy, g->age) : 0;
+}
+
+// The frame drawn last has been simulated again.
+static void GlideCorrect(void)
+{
+    bool active = false;
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        struct Glide *g = &sGlide.k[i], was = *g;
+        int dx, dy;
+
+        PpuGlideOffset(i, &dx, &dy);
+        GlideLook(g, i);
+        if (!was.there || !g->there || was.room != g->room) {
+            g->dx = g->dy = 0;
+        } else if (was.x != g->x || was.y != g->y) {
+            g->dx = was.x + dx - g->x;
+            g->dy = was.y + dy - g->y;
+            g->age = 0;
+            if (g->dx * g->dx + g->dy * g->dy > GLIDE_MOST * GLIDE_MOST || Rides(&gKirbys[i]))
+                g->dx = g->dy = 0;
+        }
+        active |= g->age < GLIDE_FRAMES && (g->dx || g->dy);
+    }
+    sGlide.active = active;
+}
+
+// Before a frame is drawn.
+static void GlideDraw(void)
+{
+    u32 now = PortFrameNumber(), passed = now - sGlide.frame;
+    bool active = false;
+    int i;
+
+    if (!sGlide.on)
+        return;
+    if (sGlide.known && !passed) {
+        GlideCorrect();
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        struct Glide *g = &sGlide.k[i], was = *g;
+
+        GlideLook(g, i);
+        if (!sGlide.known || passed > (u32)GLIDE_FRAMES || !g->there || was.room != g->room
+         || abs(g->x - was.x) > GLIDE_MOST || abs(g->y - was.y) > GLIDE_MOST)
+            g->dx = g->dy = 0;
+        else
+            g->age += passed;
+        active |= g->age < GLIDE_FRAMES && (g->dx || g->dy);
+    }
+    sGlide.active = active;
+    sGlide.frame = now;
+    sGlide.known = true;
+}
+
+void PpuGlideSet(bool on)
+{
+    if (on != sGlide.on)
+        sGlide.known = sGlide.active = false;
+    sGlide.on = on;
+}
+
+// Whose sprite is it: a part of a Kirby, or of an object that he has made and that is near him, such
+// as what he holds, his weapon or the star that he spits out? -1: nobody's.
+static int Owner(const struct Note *n)
+{
+    uintptr_t at = (uintptr_t)n->at, o = n->object;
+    int i, depth;
+
+    for (i = 0; i < 4; i++)
+        if (at >= (uintptr_t)&gKirbys[i] && at < (uintptr_t)&gKirbys[i + 1])
+            return i;
+    if (at < o || at - o > 0x400)
+        return -1;
+    for (depth = 0; depth < 4 && GameMemory(o, sizeof(struct ObjectBase)); depth++) {
+        bool32 effect = ((const struct ObjectHeader *)o)->kind == 3;
+        uintptr_t parent = effect ? (uintptr_t)((const struct EffectObject *)o)->parent : (uintptr_t)((const struct ObjectBase *)o)->parent;
+
+        for (i = 0; i < 4; i++)
+            if (parent == (uintptr_t)&gKirbys[i]) {
+                const s32 *place = effect ? &((const struct EffectObject *)o)->x : &((const struct ObjectBase *)o)->x;
+
+                return abs(place[0] - gKirbys[i].base.x) < 0x4000 && abs(place[1] - gKirbys[i].base.y) < 0x4000 ? i : -1;
+            }
+        o = parent;
+    }
+    return -1;
+}
+
+static void GlideNote(const struct Note *n, int *dx, int *dy)
+{
+    int i = sGlide.active ? Owner(n) : -1, x, y;
+
+    if (i < 0)
+        return;
+    PpuGlideOffset(i, &x, &y);
+    *dx += x;
+    *dy += y;
 }
 
 // ---- The scene -------------------------------------------------------------------------------
@@ -807,6 +1004,24 @@ static void CompareTiles(const struct Note *n, const struct Placed *p)
 }
 #endif
 
+// The order in which the game puts sprites into OAM: 32 lists for new ones, then 32 for kept ones.
+static void SortNotes(s16 *head, s16 *next)
+{
+    s16 tail[64];
+    int i, order;
+
+    memset(head, -1, 64 * sizeof *head);
+    for (i = 0; i < sNotes.count; i++) {
+        order = ((sNotes.note[i].sprite.unk14 & 0x7C0) >> 6) + (i < sNotes.kept ? 32 : 0);
+        next[i] = -1;
+        if (head[order] < 0)
+            head[order] = i;
+        else
+            next[tail[order]] = i;
+        tail[order] = i;
+    }
+}
+
 #ifdef PPU_WIDE_TEST
 // Where each sprite was put, for the test of how things move.
 static struct { const void *at; s32 x, y; } sDrawn[NOTES];
@@ -835,7 +1050,7 @@ static void Steady(const struct View *v, int *dx, int *dy)
 static int BuildSprites(const struct View *v)
 {
     static s16 next[NOTES];
-    s16 head[64], tail[64]; // 32 for new sprites, then 32 for kept ones
+    s16 head[64];
     struct OamCheck check = { v->c->oam, 0, FALSE, FALSE };
     int i, order, displayed = sNotes.count, trouble;
 
@@ -845,16 +1060,7 @@ static int BuildSprites(const struct View *v)
         if (i != gLocalPlayerId && gKirbys[i].base.roomId == v->level->currentRoom)
             NoteHiddenKirby(&gKirbys[i]);
 
-    memset(head, -1, sizeof head);
-    for (i = 0; i < sNotes.count; i++) {
-        order = ((sNotes.note[i].sprite.unk14 & 0x7C0) >> 6) + (i < sNotes.kept ? 32 : 0);
-        next[i] = -1;
-        if (head[order] < 0)
-            head[order] = i;
-        else
-            next[tail[order]] = i;
-        tail[order] = i;
-    }
+    SortNotes(head, next);
     sScene.sprites = 0;
     sScene.arena_used = 0;
 #ifdef PPU_WIDE_TEST
@@ -889,8 +1095,11 @@ static int BuildSprites(const struct View *v)
                 if (n->sprite.animId == 0x2DC) {
                     const struct Kirby *k = &gKirbys[slot];
                     struct Note moved = *n;
-                    int nth = slot + (slot < gLocalPlayerId);
-                    bool32 shown = Arrow((k->base.x >> 8) - v->x, (k->base.y >> 8) - v->y, nth, &moved.sprite, v->w, v->h);
+                    int nth = slot + (slot < gLocalPlayerId), gx, gy;
+                    bool32 shown;
+
+                    PpuGlideOffset(slot, &gx, &gy);
+                    shown = Arrow((k->base.x >> 8) - v->x + gx, (k->base.y >> 8) - v->y + gy, nth, &moved.sprite, v->w, v->h);
 
                     if (shown && moved.sprite.variant != n->sprite.variant)
                         tiles = LoadedTiles(0x2DC, moved.sprite.variant, moved.sprite.animCursor, &count);
@@ -923,6 +1132,8 @@ static int BuildSprites(const struct View *v)
             }
             if (!gWideTestWorldOnly && OfKirby(n->at, &slot) && slot == gLocalPlayerId)
                 Steady(v, &dx, &dy);
+            if (!check.display)
+                GlideNote(n, &dx, &dy);
             trouble = AddSprite(n, &p, dx, dy, tiles, count, i < displayed ? &check : NULL);
 #ifdef PPU_WIDE_TEST
             if (!check.display) {
@@ -941,6 +1152,56 @@ static int BuildSprites(const struct View *v)
     CheckGap(&check, 128);
     return check.wrong ? TROUBLE_OAM : 0;
 }
+
+// The classic picture is drawn from OAM. Moves the entries of gliding sprites in its copy.
+static void GlideClassic(PpuCapture *c)
+{
+    static s16 next[NOTES], from[NOTES], to[NOTES];
+    s16 head[64];
+    struct OamCheck check = { c->oam, 0, FALSE, FALSE };
+    int i, k, order;
+
+    if (sNotes.overflow)
+        return;
+    SortNotes(head, next);
+    for (order = 0; order < 64; order++) {
+        if (order == 32 && sNotes.keeping)
+            CheckGap(&check, gUnk_03003A00);
+        for (i = head[order]; i >= 0; i = next[i]) {
+            struct Placed p;
+
+            sScene.sprites = 0;
+            from[i] = check.at;
+            if (!Place(&sNotes.note[i], &p) || AddSprite(&sNotes.note[i], &p, 0, 0, NULL, 0, &check))
+                return;
+            to[i] = check.at;
+        }
+    }
+    CheckGap(&check, 128);
+    if (check.wrong)
+        return; // not the sprites that are on the screen
+    for (i = 0; i < sNotes.count; i++) {
+        const struct Note *n = &sNotes.note[i];
+        int dx = 0, dy = 0;
+
+        GlideNote(n, &dx, &dy);
+        for (k = from[i]; (dx || dy) && k < to[i]; k++) {
+            u16 *o = &c->oam[k * 4];
+            int x = (o[1] & 0x1FF) - (o[1] & 0x100) * 2, y = (o[0] & 0xFF) - ((o[0] & 0xFF) >= SCREEN_H ? 0x100 : 0);
+
+            x += dx;
+            y += dy;
+            if (x <= -128 || x >= SCREEN_W || y <= -96 || y >= SCREEN_H)
+                o[0] = 0x200; // outside; the numbers would come back in on the other side
+            else
+                o[0] = (o[0] & 0xFF00) | (y & 0xFF), o[1] = (o[1] & 0xFE00) | (x & 0x1FF);
+        }
+    }
+}
+
+#ifdef PPU_WIDE_TEST
+void PpuWideTestGlideClassic(PpuCapture *c) { if (sGlide.active) GlideClassic(c); }
+#endif
 
 // Static in hud.c; the build makes them visible.
 void UpdateGameplayHud(void);
@@ -1105,6 +1366,7 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
     PpuWideFrame *f = (void *)sFrameMemory;
 
     NotesEnd();
+    GlideDraw();
     if (!sWide.on) {
         p->reason = WIDE_OFF;
     } else {
@@ -1126,6 +1388,8 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
     }
     if (p->reason != WIDE_OK) {
         sWide.stats.classic++;
+        if (sGlide.active)
+            GlideClassic(c);
         return 0;
     }
     sWide.stats.wide++;
@@ -1140,6 +1404,8 @@ static void FrameEnd(void)
     NotesEnd();
     sNotes.finished = TRUE;
     sNotes.frame = PortFrameNumber();
+    if (sGlide.on && sGlide.known && sGlide.frame == sNotes.frame && !PortRenderEnabled())
+        GlideCorrect();
 }
 
 void PpuWideInit(void)

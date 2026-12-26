@@ -26,6 +26,7 @@ const void *WideTestClassic(void) {
     return sClassic;
 }
 
+void PpuWideTestGlideClassic(PpuCapture *c);
 // Draws the last frame both ways without background and display, and counts the pixels of the
 // original view that differ. Needs WideTestWorld(1) before the frame.
 int WideTestCompare(int *where) {
@@ -36,11 +37,12 @@ int WideTestCompare(int *where) {
     PpuWidePicture(&p);
     if (p.reason != WIDE_OK) return -1;
     sCopy = *c;
+    sSceneCopy = *PpuWideLastScene();
+    PpuWideTestGlideClassic(&sCopy); // uses the scene
     for (int y = 0; y < 160; y++) sCopy.line[y].io[0] &= ~0x300;
     for (int i = 0; i < 128; i++)
         if (hide[i >> 5] >> (i & 31) & 1) sCopy.oam[i * 4] = 0x200;
     ppu_capture_draw(&sCopy, &sFrame, &sWork, 0, (uint16_t *)sClassic, 240);
-    sSceneCopy = *PpuWideLastScene();
     sSceneCopy.io[0] &= ~0x300;
     ppu_wide_begin((PpuWideFrame *)sWideFrame, &sSceneCopy);
     ppu_wide_work_begin((PpuWideWork *)sWideWork, (PpuWideFrame *)sWideFrame);
@@ -152,6 +154,9 @@ int WideTestFarMap(void) { return (int)(uintptr_t)PpuWideLastScene()->far.map; }
 
 const void *PpuWideTestDrawn(int *count, int *view);
 const void *WideTestDrawn(int *info) { return PpuWideTestDrawn(info, info + 1); }
+extern int gWideTestGlideFrames;
+void WideTestGlide(int on, int frames) { gWideTestGlideFrames = frames; PpuGlideSet(on); }
+void WideTestGlideOffset(int kirby, int *at) { PpuGlideOffset(kirby, at, at + 1); }
 const void *WideTestScene(void) { return PpuWideLastScene(); }
 int WideTestSceneSize(void) { return sizeof(PpuWideScene); }
 const void *PpuWideTestNoteList(int *size, int *count, int *kept, uint32_t *frame);
