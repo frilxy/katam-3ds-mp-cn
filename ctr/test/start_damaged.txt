@@ -1,0 +1,10 @@
+0 trace 1500
+10 shot main begun
+11 wait page
+20 shot page damaged
+30 A
+40 wait main
+60 shot main again
+61 wait page
+80 shot page damaged_again
+90 START

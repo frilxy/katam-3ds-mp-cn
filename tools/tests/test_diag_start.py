@@ -91,7 +91,7 @@ class Start(unittest.TestCase):
         self.assertIn("ready -1", p.stdout)
 
     def test_old_files_go_little_by_little(self):
-        """One per 2 s in a game, none online; in the menus until 30 are left, reported ones last."""
+        """One per 2 s in a game, none online; in the menus until 30 are left, the oldest first."""
         d, new, _ = self.start(100, frames=600, reported=5)
         self.assertGreater(len(util.files(d)), 85)
         util.build()
@@ -99,9 +99,10 @@ class Start(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         left = [f.name for f in util.files(d)]
         self.assertLessEqual(len(left), 31)
-        reported = [f.with_suffix(".rep").exists() for f in util.files(d)]
-        self.assertEqual(sum(reported), 6)      # five old ones and the new one
-        self.assertLessEqual(reported.count(False), 13)
+        numbers = [int(n[:5]) for n in left]
+        self.assertEqual(numbers[-28:], sorted(numbers)[-28:])
+        self.assertGreater(min(numbers), 150)
+        self.assertGreaterEqual(sum("-game-" in n for n in left), 3)
 
     def test_online_game_deletes_nothing(self):
         d = util.folder()

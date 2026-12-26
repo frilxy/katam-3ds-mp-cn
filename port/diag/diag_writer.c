@@ -63,7 +63,11 @@ static uint64_t slow_at[SLOW_FRAMES], underrun_at[UNDERRUNS], quiet_until, auto_
 static uint32_t slow_n, underrun_n;
 
 static uint64_t ticks_us(uint64_t t) { return t / port_tick_hz * 1000000 + t % port_tick_hz * 1000000 / port_tick_hz; }
-static uint64_t clock_us(void) { return ticks_us(port_time() - start_time); }
+static uint64_t clock_us(void)
+{
+    uint64_t t = port_time();
+    return t > start_time ? ticks_us(t - start_time) : 0;      /* start_time is from another core's clock */
+}
 
 void writer_make_name(char *out, size_t cap, const char *leaf) { snprintf(out, cap, "%s/%s", G.dir, leaf); }
 
@@ -730,13 +734,11 @@ static void report_step(void)
 
 /* ---- ring records -> file records */
 
-static uint64_t wide[THREADS];      /* full time of each ring's newest record */
-static uint64_t record_us(int slot, uint32_t t)
+/* The full time of a stamp: at most about an hour old, or a little ahead, as another core's clock can be. */
+static uint64_t record_us(uint32_t t)
 {
-    uint64_t now = port_time() >> port_time_shift;
-    if (!wide[slot]) wide[slot] = now - (uint32_t)((uint32_t)now - t);
-    wide[slot] += (uint64_t)(int64_t)(int32_t)(t - (uint32_t)wide[slot]);
-    uint64_t full = wide[slot] << port_time_shift;
+    uint64_t ahead = (port_time() + port_tick_hz) >> port_time_shift;
+    uint64_t full = (ahead - (uint32_t)((uint32_t)ahead - t)) << port_time_shift;
     return full > start_time ? ticks_us(full - start_time) : 0;
 }
 
@@ -844,7 +846,7 @@ static void session_change(int from, uint32_t time, uint32_t which);
 static int put_record(int slot, const uint32_t *w)
 {
     uint32_t type = w[0] & 255, arg = w[0] >> 16;
-    uint64_t us = record_us(slot, w[1]);
+    uint64_t us = record_us(w[1]);
     struct enc *e = &enc[slot];
     if (type == R_SESSION) return 0;
     if (type == R_FRAME) {
@@ -1049,7 +1051,7 @@ int writer_read_current(uint32_t number, uint32_t offset, void *dst, uint32_t le
     rd.number = number; rd.offset = offset; rd.dst = dst; rd.len = len; rd.result = -1;
     ASTORE(&rd.state, 1);
     for (int i = 0; ALOAD(&rd.state) != 3; i++) {
-        if (i > 400 && acas(&rd.state, 1, 0)) return -1;
+        if ((i > 400 || ALOAD(&G.stop_link)) && acas(&rd.state, 1, 0)) return -1;
         port_sleep_ms(5);
     }
     ASTORE(&rd.state, 0);
@@ -1168,7 +1170,6 @@ int diag_init(const struct diag_config *c)
         r->buf = i ? words + RING_FRAME + (i - 1) * RING_OTHER : words;
         r->size = i ? RING_OTHER : RING_FRAME;
         r->tail = r->head;          /* nothing left over from before */
-        wide[i] = 0;
     }
     if (port_init()) return -1;
     start_time = port_time();
@@ -1212,6 +1213,6 @@ void diag_shutdown(void)
     diag_link_stop();
     ASTORE(&G.on, 0);
     ASTORE(&G.stop_writer, 1);
-    port_join_thread(0);
+    port_join_thread(0, FOREVER);
     port_exit();
 }

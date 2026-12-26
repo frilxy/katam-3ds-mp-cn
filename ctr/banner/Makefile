@@ -4,8 +4,8 @@
 # make -f ctr/banner/Makefile test          show that the checks find faults, such as those that freeze a console
 # make -f ctr/banner/Makefile same KNOWN=x.cgfx    rebuild a model known to work from its parts and compare
 #
-# Needs Python 3 (nothing installed with it), ffmpeg and bannertool. The logo and the song are
-# not in the repository. Without them the build says so and uses generated art.
+# Needs Python 3 (nothing installed with it), ffmpeg and bannertool. The logo, the song and
+# the icon are not in the repository. Without them the build says so and uses generated art.
 HERE := $(dir $(lastword $(MAKEFILE_LIST)))
 ROOT := $(abspath $(HERE)../..)
 
@@ -14,6 +14,7 @@ FFMPEG     ?= ffmpeg
 BANNERTOOL ?= $(ROOT)/third_party/bannertool/bannertool
 LOGO       ?= $(ROOT)/KAtM_logo.webp
 SONG       ?= $(ROOT)/kirby_theme.mp3
+ICON       ?= $(ROOT)/KAtM_icon.png
 BANNER     ?= 3d
 BANNER_OUT ?= $(ROOT)/build/ctr/banner
 SHEET      ?= $(ROOT)/build/shots/banner.png
@@ -26,17 +27,17 @@ endif
 export PYTHONDONTWRITEBYTECODE := 1
 
 SCRIPTS := $(addprefix $(HERE),build.py extrude.py cgfx.py picture.py images.py jingle.py check.py view.py bannerfile.py)
-SOURCES := $(wildcard $(LOGO) $(SONG))
+SOURCES := $(wildcard $(LOGO) $(SONG) $(ICON))
 
 .PHONY: all sheet test same FORCE
 .DELETE_ON_ERROR:
 all: $(BANNER_OUT)/banner.bnr
 
 $(BANNER_OUT)/banner.bnr: $(SCRIPTS) $(ART) $(BANNERTOOL) $(SOURCES) $(BANNER_OUT)/made-of
-	@$(PYTHON) $(HERE)build.py $(BANNER_OUT) --logo $(LOGO) --song $(SONG) --art $(ART) \
+	@$(PYTHON) $(HERE)build.py $(BANNER_OUT) --logo $(LOGO) --song $(SONG) --icon $(ICON) --art $(ART) \
 		--bannertool $(BANNERTOOL) --ffmpeg $(FFMPEG) $(if $(filter flat,$(BANNER)),--flat)
 
-# Touched only when the kind of banner changes, or the logo or the song appears or goes.
+# Touched only when the kind of banner changes, or one of the three files appears or goes.
 $(BANNER_OUT)/made-of: FORCE
 	@mkdir -p $(BANNER_OUT)
 	@echo '$(BANNER) $(notdir $(SOURCES))' | cmp -s - $@ || echo '$(BANNER) $(notdir $(SOURCES))' > $@

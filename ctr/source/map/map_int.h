@@ -124,6 +124,8 @@ void tex_world_changed(void); // doors or lines changed: draw them again
 void tex_area_changed(void); // paths appear once the map is found
 bool tex_animate(void); // pulses and turns. True if something changed
 bool tex_heads(const KirbyView k[MAP_PLAYERS]); // draws one head that changed. True if it did
+Box tex_head_box(int slot); // the visible part of cell_head(), from its corner
+Box tex_title_box(bool world);
 int tex_text(Box cell, const char *s, const uint8_t *rgb); // width. rgb NULL: black on white, like the map's own
 void tex_dirty(MapDrawList *out);
 void atlas_put(int x, int y, uint16_t bgr555);

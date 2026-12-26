@@ -1,0 +1,24 @@
+0 clean
+20 DOWN
+30 A
+40 A
+41 wait lobby
+42 wait players 2
+50 route online_b.txt
+60 wait game
+1100 shot game plays_on_alone
+1105 wait message
+1125 shot message server_gone
+1140 A
+1200 B
+1220 wait main
+1250 UP
+1260 A
+1270 wait game
+1700 shot game single_afterwards
+1710 hold ZL+ZR+START+SELECT
+1714 hold -
+1725 touch 175 225
+1755 touch 82 210
+1765 wait main
+1785 START

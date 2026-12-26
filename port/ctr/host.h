@@ -1,5 +1,7 @@
 // Internal seam of the 3DS host layer: app.c, guard.c, sound.c, host.s.
 #pragma once
+#include <stdbool.h>
+#include <stddef.h>
 #include "global.h"
 
 #define CTR_RATE 32731 // 548 samples in one GBA frame (59.7275 Hz)
@@ -26,4 +28,10 @@ extern bool8 gCtrZeroPageByHand;
 void CtrRenderFrame(void); // app.c: PortRenderFrame() with a timer
 u32 CtrTakeSound(const s16 **out); // sound.c
 void CtrSoundReset(void);
+extern u32 gCtrSoundTurns; // blocks made for the shell's menus since the reset, see menu_sound.c
+// app_init() calls it. The call also makes the linker take menu_sound.c out of the library: the shell's
+// references to it are weak and do not.
+void CtrMenuSoundClose(void);
+bool CtrRunning(void); // app.c: a game runs
+bool CtrPlaceRom(const u8 *rom, size_t size);
 extern u32 gCtrPsgStart[4]; // sound.c; simulation state of this layer

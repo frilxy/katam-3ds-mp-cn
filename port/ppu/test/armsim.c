@@ -22,7 +22,7 @@
 #define L2_CYCLES 20
 #define WRONG_BRANCH 6
 
-static uint8_t code[0x200000], ram[SIM_END - SIM_LINES];
+static uint8_t code[0x300000], ram[SIM_END - SIM_LINES];
 static uint32_t r[16], ge;
 static int N, Z, C, V;
 static uint64_t count, cycles, ready[17], misses, wrong;

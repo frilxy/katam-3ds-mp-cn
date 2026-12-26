@@ -3,6 +3,7 @@
 // The sequencer and the channel mixer are the shared platform/m4a_mixer.c, included because its
 // parts are static, with PortMixerRender renamed by the Makefile. Replaces platform/audio.c and audio_out.c, which chase a device clock.
 static void PsgBefore(void);
+static __UINT32_TYPE__ StepFor(__UINT32_TYPE__ freq);
 #include "gen/m4a_mixer.c"
 #include "host.h"
 #include "psg.h"
@@ -10,6 +11,14 @@ static void PsgBefore(void);
 #include "diag/diag.h"
 
 bool8 gCtrNoSoundDevice;
+
+// The samples are mixed at the rate of the GBA's own mixer, whose sound depends on it, and brought to
+// CTR_RATE afterwards. So a voice also moves through its sample, and ends, exactly as in the original.
+#define GBA_RATE 15768
+#define GBA_BLOCK 264
+#define GBA_DIV_FREQ 532 // 2^23 / GBA_RATE
+
+static u32 StepFor(u32 freq) { return freq * GBA_DIV_FREQ; }
 
 // ---- Tone and noise channels -------------------------------------------------------------------
 
@@ -20,6 +29,10 @@ static const u8 kStart[4] = { 0x65, 0x6D, 0x75, 0x7D }; // NR14, NR24, NR34, NR4
 // Frame of each channel's last start, plus one. It belongs to the simulation, so app.c keeps it in
 // snapshots: after a rollback it tells whether the note that sounds is still the right one.
 u32 gCtrPsgStart[4];
+
+u32 gCtrSoundTurns;
+// Menus play without frames of the game: their blocks count as frames of their own.
+#define NOW (PortFrameNumber() + gCtrSoundTurns + 1)
 
 static Psg sPsg;
 static PsgRegs sPsgRegs;
@@ -46,7 +59,7 @@ static void PsgAfter(void)
         if (IO8(kStart[i]) == UNWRITTEN)
             IO8(kStart[i]) = sStartWas[i];
         else if (IO8(kStart[i]) & 0x80)
-            gCtrPsgStart[i] = PortFrameNumber() + 1;
+            gCtrPsgStart[i] = NOW;
     }
 }
 
@@ -72,7 +85,7 @@ static void PsgRead(PsgRegs *r)
 // Starts what the game started since the last block that was heard, replayed frames included.
 static void PsgMix(s32 *left, s32 *right)
 {
-    u32 now = PortFrameNumber() + 1;
+    u32 now = NOW;
     int i;
 
     PsgRead(&sPsgRegs);
@@ -100,13 +113,14 @@ static void PsgMix(s32 *left, s32 *right)
 
 void CtrSoundReset(void)
 {
+    gCtrSoundTurns = 0;
     PsgReset(&sPsg, CTR_RATE);
     memset(sHeard, 0, sizeof sHeard);
     memset(gCtrPsgStart, 0, sizeof gCtrPsgStart);
     if (gCtrNoSoundDevice)
         sRate = 0;
     else
-        PortMixerInit(CTR_RATE, CTR_BLOCK);
+        PortMixerInit(GBA_RATE, GBA_BLOCK);
 }
 
 // Same end state as MixChannel(), without producing samples.
@@ -122,7 +136,7 @@ static void SkipChannel(struct SoundInfo *info, struct SoundChannel *c)
     if (c->status == 0)
         return;
     step = c->type & TONEDATA_TYPE_FIX ? sFixedStep : StepFor(c->freq);
-    total = c->fw + (u64)step * CTR_BLOCK;
+    total = c->fw + (u64)step * GBA_BLOCK;
     left = (s64)(s32)c->ct - (s64)(total >> 23);
     if (left <= 0) {
         s32 loop = c->status & 0x10 ? (s32)(c->wav->size - c->wav->loopStart) : 0;
@@ -145,34 +159,58 @@ static s32 Clip(s32 v)
     return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
 }
 
+// The GBA's converter holds each sample until the next. An output sample is the average of that staircase
+// over its own time: 264 / 548 = 66 / 137 of a sample.
+static void Hold(const s32 *in, s32 *out)
+{
+    int i, at = 0; // in 137ths of a sample
+
+    for (i = 0; i < CTR_BLOCK; i++) {
+        int over = at + 66 - 137;
+
+        if (over < 0) {
+            out[i] = *in;
+            at += 66;
+        } else {
+            s32 v = *in++;
+
+            out[i] = over ? (v * (66 - over) + *in * over) / 66 : v;
+            at = over;
+        }
+    }
+}
+
 // The shared render function for a block length that never changes, so the reverb ring never wraps
 // inside a block and needs no division.
 static void MixBlock(struct SoundInfo *info)
 {
+    static s32 left[CTR_BLOCK], right[CTR_BLOCK];
     s32 *r = sRingR + sRingPos, *l = sRingL + sRingPos;
-    int next = sRingPos + CTR_BLOCK == sRingLen ? 0 : sRingPos + CTR_BLOCK;
+    int next = sRingPos + GBA_BLOCK == sRingLen ? 0 : sRingPos + GBA_BLOCK;
     int i;
 
     if (info->reverb) {
         const s32 *r2 = sRingR + next, *l2 = sRingL + next;
         s32 gain = info->reverb;
 
-        for (i = 0; i < CTR_BLOCK; i++)
+        for (i = 0; i < GBA_BLOCK; i++)
             sAccR[i] = sAccL[i] = ((r[i] + l[i] + r2[i] + l2[i]) * gain) >> 9;
     } else {
-        memset(sAccR, 0, CTR_BLOCK * sizeof(s32));
-        memset(sAccL, 0, CTR_BLOCK * sizeof(s32));
+        memset(sAccR, 0, GBA_BLOCK * sizeof(s32));
+        memset(sAccL, 0, GBA_BLOCK * sizeof(s32));
     }
     for (i = 0; i < info->maxChans; i++)
-        MixChannel(info, &info->chans[i], CTR_BLOCK);
-    for (i = 0; i < CTR_BLOCK; i++) {
+        MixChannel(info, &info->chans[i], GBA_BLOCK);
+    for (i = 0; i < GBA_BLOCK; i++) {
         r[i] = sAccR[i];
         l[i] = sAccL[i];
     }
-    PsgMix(sAccL, sAccR); // after the ring: reverb is for sampled channels only
+    Hold(sAccL, left);
+    Hold(sAccR, right);
+    PsgMix(left, right); // after the ring: reverb is for sampled channels only
     for (i = 0; i < CTR_BLOCK; i++) {
-        sStage[2 * i] = Clip(sAccL[i]);
-        sStage[2 * i + 1] = Clip(sAccR[i]);
+        sStage[2 * i] = Clip(left[i]);
+        sStage[2 * i + 1] = Clip(right[i]);
     }
     sRingPos = next;
     sStageFrames = CTR_BLOCK;
@@ -186,9 +224,12 @@ void PortMixerRender(struct SoundInfo *info)
     if (sRate == 0)
         return;
     if (gCtrMix) {
-        diag_timer_start(DIAG_T_MIX);
+        // Menus may play on a thread of their own, which must not touch the timers.
+        if (!gCtrSoundTurns)
+            diag_timer_start(DIAG_T_MIX);
         MixBlock(info);
-        diag_timer_stop(DIAG_T_MIX);
+        if (!gCtrSoundTurns)
+            diag_timer_stop(DIAG_T_MIX);
     } else {
         for (i = 0; i < info->maxChans; i++)
             SkipChannel(info, &info->chans[i]);
@@ -212,12 +253,11 @@ void PortSampleRateSet(struct SoundInfo *info)
         info->divFreq = 0;
         return;
     }
-    info->pcmSamplesPerVBlank = CTR_BLOCK;
-    info->pcmFreq = CTR_RATE;
-    info->divFreq = (0x1000000 / CTR_RATE + 1) >> 1;
+    info->pcmSamplesPerVBlank = GBA_BLOCK;
+    info->pcmFreq = GBA_RATE;
+    info->divFreq = GBA_DIV_FREQ;
     info->pcmDmaPeriod = 1;
-    if (info->freq >= 1 && info->freq <= 12)
-        PortMixerSetFixedRate((597275 * gPcmSamplesPerVBlankTable[info->freq - 1] + 5000) / 10000);
+    sFixedStep = 1u << 23;
 }
 
 void m4aSoundVSync(void) {}

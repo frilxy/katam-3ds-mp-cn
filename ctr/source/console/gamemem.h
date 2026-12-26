@@ -5,6 +5,7 @@
 
 // Maps the memory and checks it. NULL, or a readable reason why the game cannot run here.
 const char *gamemem_init(void);
+const char *gamemem_error(void); // the same for the log: every detail, no advice
 // Where the ROM file is to be read to. NULL if it does not fit.
 uint8_t *gamemem_rom(size_t size);
 void gamemem_rom_free(uint8_t *rom); // only when it turned out to be no use

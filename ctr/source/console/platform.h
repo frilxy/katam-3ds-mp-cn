@@ -32,6 +32,7 @@ bool writer_init(void);
 void writer_exit(void); // finishes what is queued
 bool writer_submit(const char *path, const void *data, size_t len); // copied; false while busy or while a failure was not asked about
 bool writer_submit_save(const char *path, const void *data, size_t len, SaveSession *s, uint32_t frame); // saveinfo_write(); s belongs to the writer until it is idle
-void writer_flush(void);
+bool writer_run(void (*work)(void *), void *arg); // several files, or reading: on the same thread. False while busy
+void writer_flush(void); // waits: only where no picture is shown any more
 bool writer_idle(void);
 const char *writer_failed(void); // the path of a write that failed, once; else NULL

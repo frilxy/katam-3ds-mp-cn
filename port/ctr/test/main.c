@@ -13,6 +13,11 @@
 //     online N         N frames as slot 0 and again as slot 1, same input; hashes must match
 //     tour S D N [M]   repeat tourN.bin (test/tour.js), or its first M frames, as slot S, comparing with
 //                      what the node build got; D > 0 checks each frame like rollback
+//     pictures S N [M] the same with every frame drawn wide: each picture has to be the one that
+//                      test/pictures.js got from the node build, in picN-S.bin
+//     menusound N      plays the menu's sounds before games of N frames: single play and online, several times,
+//                      with and without closing them. Every byte of the first state, and every later state,
+//                      sound and picture have to be those of a game without them
 //     bench F D N      from frame F: N times restore, D replayed frames with snapshots, one drawn frame,
 //                      results in bench.txt
 //     wide 0|1         the wide view (default 0); must not change anything but the picture
@@ -173,6 +178,7 @@ static void compare(u32 n, const char *file)
     if (!start(false, 0, 0)) return;
     snprintf(name, sizeof name, DIR_ "trace-%s.txt", file);
     trace = fopen(name, "w");
+    wide_frames = drawn_frames = 0;
     for (frame = 0; frame < n; frame++) {
         k[0] = key_at(frame);
         app_run_frame(k, 0, 0);
@@ -190,7 +196,7 @@ static void compare(u32 n, const char *file)
             say("hash: %s %lu %016llx", file, frame + 1, app_state_hash());
     }
     fclose(trace);
-    say("compare: %lu frames run with %s", n, file);
+    say("compare: %lu frames run with %s, %lu of %lu shown frames wide", n, file, wide_frames, drawn_frames);
     read_keys("keys");
     gCtrNoSoundDevice = false;
 }
@@ -303,8 +309,20 @@ struct TourFrame {
     struct { u32 address, word; } write[28]; // 12 of them in a "TOU2" file, all in a "TOU3" file
 };
 
-static void tour(int slot, u32 depth, u32 number, u32 most)
+static u32 picture_sum(void)
 {
+    AppPicture p;
+    app_picture(&p);
+    u32 h = 2166136261u ^ (u32)(p.width << 16 | p.height);
+    for (int y = 0; y < p.height; y++)
+        for (int x = 0; x < p.width; x++) h = (h ^ (p.pixels[y * p.stride + x] & 0x7FFF)) * 16777619;
+    return h;
+}
+
+static void tour(int slot, u32 depth, u32 number, u32 most, bool pictures)
+{
+    FILE *want = NULL;
+    u32 wrong = 0, sum;
     char name[64];
     static struct TourFrame now;
     u32 head[4], parts[12], seen[12] = {0}, f, i, bad = 0;
@@ -321,6 +339,13 @@ static void tour(int slot, u32 depth, u32 number, u32 most)
     if (!start.online) start.player_mask = 1;
     app_exit();
     if (!app_init(&start, err, sizeof err)) { say("app_init: %s", err); return; }
+    if (pictures) {
+        snprintf(name, sizeof name, DIR_ "pic%lu-%d.bin", number, slot);
+        want = fopen(name, "rb");
+        if (!want) { say("pictures: cannot read %s", name); fclose(in); return; }
+        setvbuf(want, NULL, _IOFBF, 0x4000);
+        app_wide_set(true);
+    }
     writes = memcmp(head, "TOU3", 4) ? 12 : 28;
     if (writes == 12 && memcmp(head, "TOU2", 4)) { say("%s is not a tour", name); fclose(in); return; }
     if (most && most < head[1]) head[1] = most;
@@ -332,7 +357,18 @@ static void tour(int slot, u32 depth, u32 number, u32 most)
         for (i = 0; i < writes && now.write[i].address; i++)
             *(volatile u32 *)now.write[i].address = now.write[i].word;
         frame = f;
-        if (depth) broken += checked_frame(now.keys, now.cpu, depth, slot) != 0;
+        if (pictures) {
+            app_run_frame(now.keys, now.cpu, 0);
+            if (fread(&sum, 4, 1, want) != 1) { say("pictures: only %lu expected", f); break; }
+            u32 got = picture_sum();
+            if (got != sum && !wrong++) {
+                AppPicture p;
+                app_picture(&p);
+                say("pictures: tour %lu slot %d first differs at frame %lu: %08lX, expected %08lX, %dx%d", number, slot, f, got, sum, p.width, p.height);
+                snprintf(name, sizeof name, DIR_ "pic%lu-%d-frame.bin", number, slot);
+                write_file(name, p.pixels, (size_t)p.stride * p.height * 2, NULL, 0);
+            }
+        } else if (depth) broken += checked_frame(now.keys, now.cpu, depth, slot) != 0;
         else {
             u64 t = svcGetSystemTick();
             app_run_frame(now.keys, now.cpu, f % 64 ? APP_NO_VIDEO | APP_NO_AUDIO : 0);
@@ -352,6 +388,12 @@ static void tour(int slot, u32 depth, u32 number, u32 most)
         if (f % 6000 == 0) say("tour: at frame %lu", f);
     }
     fclose(in);
+    if (want) {
+        fclose(want);
+        say("pictures: tour %lu slot %d, %lu frames, %lu pictures differ from node", number, slot, f, wrong);
+        app_wide_set(false);
+        depth = 1; // no speeds
+    }
     gCtrStackFill = 0;
     say("tour %lu: slot %d, detour %lu, %lu frames, %lu parts differ, effects differ in %lu frames, rollback differs in %lu, "
         "%lu of %lu shown frames wide", number, slot, depth, f, bad, seen[9], broken, wide_frames, drawn_frames);
@@ -362,6 +404,207 @@ static void tour(int slot, u32 depth, u32 number, u32 most)
         say("ticks: tour %lu slot %d, thousands for an undrawn frame, by frame number modulo 8:%s", number, slot, line);
     }
     wide_frames = drawn_frames = 0;
+}
+
+// ---- Cost of a frame ------------------------------------------------------------------------------
+
+static int by_size(const void *a, const void *b) { return *(const u32 *)a < *(const u32 *)b ? -1 : 1; }
+
+// A recorded session from frame `from` on. way: 0 no picture, 1 classic, 2 wide. An emulator counts instructions.
+static void cost(u32 number, int slot, u32 way, u32 from, u32 to)
+{
+    static struct TourFrame now;
+    static u32 took[8192];
+    char name[64], err[160] = "";
+    u32 head[4], f, i, n = 0;
+    u64 all = 0;
+
+    snprintf(name, sizeof name, DIR_ "tour%lu.bin", number);
+    FILE *in = fopen(name, "rb");
+    if (!in || fread(head, 4, 4, in) != 4) { say("cost: cannot read %s", name); return; }
+    setvbuf(in, NULL, _IOFBF, 0x10000);
+    AppInit start = {.rom = rom, .rom_size = 0x1000000, .seed = head[2], .player_mask = head[3] ? head[3] : 1,
+                     .local_slot = slot, .online = head[3] != 0};
+    app_exit();
+    if (!app_init(&start, err, sizeof err)) { say("app_init: %s", err); return; }
+    app_wide_set(way == 2);
+    for (f = 0; f < head[1] && f < to; f++) {
+        u32 writes = memcmp(head, "TOU3", 4) ? 12 : 28;
+        if (fread(&now, offsetof(struct TourFrame, write) + writes * 8, 1, in) != 1) break;
+        for (i = 0; i < 4; i++)
+            if (now.warp[i].room != 0xFFFF)
+                sub_080551FC((void *)(0x02020EE0 + i * 0x1A8), now.warp[i].room, now.warp[i].x, now.warp[i].y);
+        for (i = 0; i < writes && now.write[i].address; i++) *(volatile u32 *)now.write[i].address = now.write[i].word;
+        u64 t = svcGetSystemTick();
+        app_run_frame(now.keys, now.cpu, way ? APP_NO_AUDIO : APP_NO_VIDEO | APP_NO_AUDIO);
+        t = svcGetSystemTick() - t;
+        if (f >= from && n < 8192) took[n++] = t, all += t;
+    }
+    fclose(in);
+    app_wide_set(false);
+    if (!n) return;
+    qsort(took, n, 4, by_size);
+    say("cost: tour %lu slot %d from %lu, %s: %lu frames, thousand ticks: mean %.1f, 99%% %.1f, worst %.1f", number, slot, from,
+        way == 0 ? "no picture" : way == 1 ? "classic" : "wide", n, all / 1000.0 / n, took[(n - 1) * 99 / 100] / 1000.0, took[n - 1] / 1000.0);
+}
+
+// ---- Screens without a room ------------------------------------------------------------------------
+
+void StartInGameInterlude(u16);
+void sub_08020428(void (*)(void));
+void sub_08025A80(void);
+void sub_08025AD0(void);
+void sub_08032E98(void);
+void sub_0814EBE4(void);
+static void start_screen(u32 n) // as ScreensStart() in port/ppu/test/screens_node.c
+{
+    if (n < 100) StartInGameInterlude(n);
+    else sub_08020428(n == 100 ? sub_08025A80 : n == 101 ? sub_08025AD0 : n == 102 ? sub_08032E98 : sub_0814EBE4);
+}
+
+// Repeats scr-NAME.bin of test/screens.js.
+static void screens(const char *part)
+{
+    struct { u16 keys; u8 cpu, draw; u32 ops, parts[12], sum; } now;
+    char name[64], err[160] = "";
+    u32 head[6], parts[12], op[3], f, i, wrong = 0, drawn = 0, states = 0;
+    u16 k[4] = {0};
+    void *sram = NULL;
+
+    snprintf(name, sizeof name, DIR_ "scr-%s.bin", part);
+    FILE *in = fopen(name, "rb");
+    if (!in || fread(head, 4, 6, in) != 6 || memcmp(head, "SCR1", 4)) { say("screens: cannot read %s", name); return; }
+    setvbuf(in, NULL, _IOFBF, 0x10000);
+    AppInit start = {.rom = rom, .rom_size = 0x1000000, .seed = head[2], .player_mask = head[3] ? head[3] : 1,
+                     .local_slot = head[4], .online = head[3] != 0};
+    if (head[5]) {
+        FILE *s = fopen(DIR_ "scr.sav", "rb");
+        sram = malloc(app_sram_size());
+        if (!s || !sram || fread(sram, 1, app_sram_size(), s) != app_sram_size()) { say("screens: cannot read scr.sav"); return; }
+        fclose(s);
+        start.sram = sram, start.sram_size = app_sram_size();
+    }
+    app_exit();
+    app_wide_set(true);
+    if (!app_init(&start, err, sizeof err)) { say("app_init: %s", err); return; }
+    for (f = 0; f < head[1]; f++) {
+        if (fread(&now, sizeof now, 1, in) != 1) break;
+        for (i = 0; i < now.ops && fread(op, 4, 3, in) == 3; i++) {
+            if (op[0] == 0) *(volatile u32 *)op[1] = op[2];
+            else if (op[0] == 1) sub_080551FC((void *)(0x02020EE0 + (op[1] >> 16) * 0x1A8), op[1], op[2] >> 8, op[2]);
+            else start_screen(op[1]);
+        }
+        frame = f;
+        k[0] = now.keys;
+        app_run_frame(k, now.cpu, now.draw ? 0 : APP_NO_VIDEO | APP_NO_AUDIO);
+        KatamStateHash(parts);
+        for (i = 0; i < 12; i++)
+            if (parts[i] != now.parts[i] && i != 9 && !states++) say("screens: %s first differs in %s at frame %lu", part, gKatamHashRegionNames[i], f);
+        if (!now.draw) continue;
+        drawn++;
+        if (f % 64 == 0) show();
+        u32 got = picture_sum();
+        if (got != now.sum && !wrong++) {
+            AppPicture p;
+            app_picture(&p);
+            say("screens: %s first picture differs at frame %lu: %08lX, expected %08lX, %dx%d", part, f, got, now.sum, p.width, p.height);
+            snprintf(name, sizeof name, DIR_ "scr-%s-frame.bin", part);
+            write_file(name, p.pixels, (size_t)p.stride * p.height * 2, NULL, 0);
+        }
+    }
+    fclose(in);
+    app_wide_set(false);
+    app_exit();
+    free(sram);
+    say("screens: %s, %lu of %lu frames, %lu states differ, %lu of %lu pictures differ from node", part, f, head[1], states, wrong, drawn);
+}
+
+// ---- Sound of the shell's menus --------------------------------------------------------------------
+
+void ctr_call_on(void (*fn)(void), u32 *stack_top);
+static u32 menu_sums[MENU_SOUNDS], menu_blocks[MENU_SOUNDS], menu_ticks, menu_most;
+static void menu_all(void) // the music last, and in the middle of it the game starts
+{
+    for (int s = MENU_SOUNDS - 1; s >= 0; s--) {
+        const int16_t *pcm;
+        u32 blocks = 0, sum = 2166136261u;
+        app_menu_sound_play(s);
+        while (blocks < 777) {
+            u32 t = (u32)svcGetSystemTick();
+            size_t n = app_menu_sound_block(&pcm);
+            t = (u32)svcGetSystemTick() - t;
+            if (!n) break;
+            if (s == MENU_MUSIC) menu_ticks += t / 777, menu_most = t > menu_most ? t : menu_most;
+            for (size_t i = 0; i < 2 * n; i++) sum = (sum ^ (u16)pcm[i]) * 16777619;
+            blocks++;
+        }
+        menu_sums[s] = sum, menu_blocks[s] = blocks;
+    }
+}
+
+static u32 menu_play(bool online, u32 n, u8 *first, u64 (*all)[3], bool compare)
+{
+    u32 size = app_state_size(), bad = 0;
+    u16 k[4] = {0};
+    static u32 *now;
+    if (!start(online, 0, 0x1234567)) return 1;
+    if (!now) now = memalign(32, size);
+    app_state_save(now);
+    if (!compare) memcpy(first, now, size);
+    for (u32 i = 2; compare && i < size / 4; i++) // after magic and the save counter
+        if (now[i] != ((u32 *)first)[i] && bad++ < 8)
+            say("menusound: first state differs at %08lX: %08lX, expected %08lX", CtrStateAddress(i * 4), now[i], ((u32 *)first)[i]);
+    for (frame = 0; frame < n; frame++) {
+        const int16_t *pcm;
+        k[0] = online ? frame % 90 < 60 ? 0x10 | (frame % 40 < 4) : 0x20 : key_at(frame);
+        k[1] = online && frame % 130 < 70 ? 0x20 : 0;
+        app_run_frame(k, 0, 0);
+        app_state_save(now);
+        size_t c = app_audio(&pcm);
+        u64 v[3] = {fnv(now + 2, size - 8), fnv(pcm, c * 4), picture_sum()};
+        if (!compare) memcpy(all[frame], v, sizeof v);
+        else if (memcmp(all[frame], v, sizeof v) && bad++ < 8)
+            say("menusound: frame %lu differs: state %d sound %d picture %d", frame, all[frame][0] != v[0], all[frame][1] != v[1], all[frame][2] != v[2]);
+    }
+    return bad;
+}
+
+static void menusound(u32 n)
+{
+    static u32 stack[0x4000] __attribute__((aligned(32)));
+    u8 *first = malloc(app_state_size());
+    u64 (*all)[3] = malloc(n * sizeof *all);
+    const int16_t *pcm;
+    u32 used = 0;
+    if (!first || !all) { say("menusound: no memory"); return; }
+    app_exit();
+    for (int online = 0; online < 2; online++) {
+        u32 bad = menu_play(online, n, first, all, false);
+        bool refused = !app_menu_sound_begin(rom, 0x1000000);
+        app_exit();
+        u32 again = menu_play(online, n, first, all, true);
+        app_exit();
+        for (int round = 0; round < 3; round++) {
+            bool open = app_menu_sound_begin(round == 1 ? (u8 *)0x08000000 : rom, 0x1000000);
+            memset(stack, 0xA5, sizeof stack);
+            menu_ticks = menu_most = 0;
+            ctr_call_on(menu_all, stack + 0x4000);
+            u32 i = 0;
+            while (i < 0x4000 && stack[i] == 0xA5A5A5A5) i++;
+            if ((0x4000 - i) * 4 > used) used = (0x4000 - i) * 4;
+            if (round != 2) app_menu_sound_end(); // the last time nobody closes it
+            u32 diff = menu_play(online, n, first, all, true);
+            bool silent = !app_menu_sound_block(&pcm);
+            app_exit();
+            bad += diff + !open + !silent;
+            say("menusound: %s, round %d: open %d, %lu differences in the game after it, silent in the game %d", online ? "online" : "single play", round, open, diff, silent);
+        }
+        say("menusound: %s %s, %lu frames, %lu without menu sounds differ, %lu with, refused while a game runs %d", online ? "online" : "single play",
+            bad || again || !refused ? "FAILED" : "OK", n, again, bad, refused);
+    }
+    for (int s = 0; s < MENU_SOUNDS; s++) say("menusound: sound %d: %lu blocks, sum %08lX", s, menu_blocks[s], menu_sums[s]);
+    say("menusound: stack %lu bytes; music: %lu ticks a block, at most %lu", used, menu_ticks, menu_most);
+    free(first), free(all);
 }
 
 #ifdef REAL_DIAG
@@ -491,9 +734,14 @@ int main(void)
         if (sscanf(line, "compare %lu %15s", &a, file) == 2) compare(a, file);
         if (sscanf(line, "sound %lu %15s", &a, file) == 2) sound(a, file);
         if (sscanf(line, "rollback %lu %lu", &a, &b) == 2) rollback(a, b);
+        u32 way, to;
+        if (sscanf(line, "cost %lu %lu %lu %lu %lu", &a, &b, &way, &c, &to) == 5) cost(a, b, way, c, to);
+        if (sscanf(line, "screens %15s", file) == 1) screens(file);
+        if (sscanf(line, "menusound %lu", &a) == 1) menusound(a);
         if (sscanf(line, "online %lu", &a) == 1) online(a);
         d = 0;
-        if (sscanf(line, "tour %lu %lu %lu %lu", &a, &b, &c, &d) >= 3) tour(a, b, c, d);
+        if (sscanf(line, "tour %lu %lu %lu %lu", &a, &b, &c, &d) >= 3) tour(a, b, c, d, false);
+        if (sscanf(line, "pictures %lu %lu %lu", &a, &b, &d) >= 2) tour(a, 0, b, d, true);
 #ifdef REAL_DIAG
         if (sscanf(line, "hang %lu", &a) == 1) hang(a);
 #endif

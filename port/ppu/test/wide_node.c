@@ -14,7 +14,12 @@ static WidePicture sPicture;
 
 void WideTestInit(int on) { PpuWideInit(); PpuWideSet(on); }
 void WideTestSet(int on) { PpuWideSet(on); }
-void WideTestWorld(int on) { gWideTestWorldOnly = on; }
+void WideTestAhead(int on) { gWideTestNoAhead = !on; }
+void WideTestNotesFull(int on) { gWideTestNotesFull = on; }
+extern int gWideTestAhead;
+void PpuWideAheadFrame(void);
+void WideTestForget(void) { int mode = gWideTestAhead; gWideTestAhead = 0; PpuWideAheadFrame(); gWideTestAhead = mode; } // the frames before
+void WideTestWorld(int on) { gWideTestWorldOnly = on == 1; gWideTestDisplayOnly = on == 2; } // 0: everything
 const WidePicture *WideTestPicture(void) { PpuWidePicture(&sPicture); return &sPicture; }
 const WideStats *WideTestStats(void) { return PpuWideStats(); }
 
@@ -55,6 +60,36 @@ int WideTestCompare(int *where) {
             }
     return wrong;
 }
+// The lower part of the display against the original's: rows 14 to 19 of its tiles, and its sprites in the
+// lower half (needs WideTestWorld(2)). The same pixels at the same distance from the lower edge, one tile from the sides, and
+// nothing else there. Sprites count only without arrows, which have places of their own.
+int WideTestBottom(int sprites, int *where) {
+    const uint32_t *hide = PpuWideStats()->display_oam;
+    const uint16_t *a = (const uint16_t *)sClassic, *b = (const uint16_t *)sWorld;
+    int wrong = 0, layer = sprites ? 0x1000 : 0x200, used = 0;
+    WidePicture p;
+    PpuWidePicture(&p);
+    if (p.reason != WIDE_OK || p.height != 240) return -1;
+    sCopy = *PpuPortCapture();
+    sSceneCopy = *PpuWideLastScene();
+    sSceneCopy.io[0] = (uint16_t)((sSceneCopy.io[0] & ~0x1F00) | layer);
+    sSceneCopy.io[40] = 0;
+    for (int y = 0; y < 160; y++) sCopy.line[y].io[0] = sSceneCopy.io[0], sCopy.line[y].io[40] = 0;
+    for (int i = 0; i < 128; i++)
+        if (!(hide[i >> 5] >> (i & 31) & 1)) sCopy.oam[i * 4] = 0x200;
+    ppu_capture_draw(&sCopy, &sFrame, &sWork, 0, (uint16_t *)sClassic, 240);
+    ppu_wide_begin((PpuWideFrame *)sWideFrame, &sSceneCopy);
+    ppu_wide_work_begin((PpuWideWork *)sWideWork, (PpuWideFrame *)sWideFrame);
+    ppu_wide_lines((PpuWideWork *)sWideWork, (PpuWideFrame *)sWideFrame, 0, 240, (uint16_t *)sWorld, 400);
+    for (int y = sprites ? 100 : 112; y < 160; y++)
+        for (int x = 0; x < 400; x++) {
+            int from = sprites ? x : x >= 8 && x < 160 ? x - 8 : x >= 304 && x < 392 ? x - 152 : -1;
+            uint16_t want = from >= 0 && from < 240 ? a[y * 240 + from] : (sSceneCopy.pal[0] & 0x7FFF);
+            used += want != (sSceneCopy.pal[0] & 0x7FFF);
+            if (want != b[(y + 80) * 400 + x] && !wrong++) *where = y << 16 | x;
+        }
+    return wrong ? -2 - wrong : used;
+}
 const void *WideTestWorldPicture(void) { return sWorld; }
 
 // Draws the frame that was simulated last, whether or not it was drawn then.
@@ -66,11 +101,19 @@ void WideTestRedraw(void) { PortSetRenderEnabled(1); PortRenderFrame(); }
 #define U32(a) (*(const uint32_t *)(uintptr_t)(a))
 // The room layer alone, against the simplest possible drawing of it: pixel by pixel from the
 // game's map and tiles. Returns the number of differing pixels.
+// Whether pieces of other rooms lie around the room.
+int PpuWideAround(const void *level, const void *map, int w, int h);
+int WideTestPieces(void) {
+    uint32_t level = 0x02023530 + (U32(0x0203AD3C) & 3) * 0x668, bg = level + 0x100;
+    return PpuWideAround((const void *)(uintptr_t)level, (const void *)(uintptr_t)U32(bg + 0x10), U16(bg + 0x14), U16(bg + 0x16));
+}
 int WideTestRoom(void) {
     uint32_t bg = 0x02023530 + (U32(0x0203AD3C) & 3) * 0x668 + 0x100;
     int w = U16(bg + 0x14), h = U16(bg + 0x16), wrong = 0;
     uint32_t map = U32(bg + 0x10), cnt = U16(0x0400000E), chars = 0x06000000 + (cnt >> 2 & 3) * 0x4000;
     WidePicture p;
+    int pieces = WideTestPieces();
+    bool sky = U16(bg - 0x100 + 0x5F8) == 919; // it goes round
     PpuWidePicture(&p);
     if (p.reason != WIDE_OK) return -1;
     sSceneCopy = *PpuWideLastScene();
@@ -83,8 +126,16 @@ int WideTestRoom(void) {
     for (int y = 0; y < 240; y++)
         for (int x = 0; x < 400; x++) {
             int rx = (int16_t)U16(bg + 0x30) - p.left + x, ry = (int16_t)U16(bg + 0x32) - p.top + y, i = 0;
-            if (rx >= 0 && ry >= 0 && rx < w * 8 && ry < h * 8) {
-                uint32_t e = U16(map + (uint32_t)((ry >> 3) * w + (rx >> 3)) * 2);
+            int sx = ((int16_t)U16(bg + 0x30) - p.left) >> 3, sy = ((int16_t)U16(bg + 0x32) - p.top) >> 3;
+            // Below the last line that the game means to show: these lines again, upwards.
+            int last = h * 8 - 32, view = (int16_t)U16(bg + 0x32) + 160;
+            if (rx >= 0 && rx < w * 8 && ry >= last && ry < h * 8 && view <= last && !sky) ry = 2 * last - 1 - ry;
+            bool inside = rx >= 0 && ry >= 0 && rx < w * 8 && ry < h * 8;
+            {
+                // Around the room the cells of the scene themselves; test/wide_rooms.js looks at those.
+                // With pieces around it, the room's two outermost rows and columns can be drawn differently.
+                bool edge = pieces && (ry < 16 || rx < 16 || rx >= w * 8 - 16);
+                uint32_t e = inside && !edge ? U16(map + (uint32_t)((ry >> 3) * w + (rx >> 3)) * 2) : sSceneCopy.room.cell[(ry >> 3) - sy][(rx >> 3) - sx];
                 int tx = e & 0x400 ? 7 - (rx & 7) : rx & 7, ty = e & 0x800 ? 7 - (ry & 7) : ry & 7;
                 if (cnt & 0x80) {
                     i = *(const uint8_t *)(uintptr_t)(chars + (e & 0x3FF) * 64 + (uint32_t)(ty * 8 + tx));
@@ -157,6 +208,9 @@ const void *WideTestDrawn(int *info) { return PpuWideTestDrawn(info, info + 1); 
 extern int gWideTestGlideFrames;
 void WideTestGlide(int on, int frames) { gWideTestGlideFrames = frames; PpuGlideSet(on); }
 void WideTestGlideOffset(int kirby, int *at) { PpuGlideOffset(kirby, at, at + 1); }
+const void *WideTestRoomCells(void) { return PpuWideLastScene()->room.cell; }
+int PpuWideTestIsRoom(void);
+int WideTestIsRoom(void) { return PpuWideTestIsRoom(); }
 const void *WideTestScene(void) { return PpuWideLastScene(); }
 int WideTestSceneSize(void) { return sizeof(PpuWideScene); }
 const void *PpuWideTestNoteList(int *size, int *count, int *kept, uint32_t *frame);

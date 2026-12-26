@@ -1,0 +1,21 @@
+0 clean
+30 route route2.txt
+40 A
+50 wait game
+400 hold ZL+ZR+START+SELECT
+404 hold -
+408 touch 175 225
+450 shot paused leave_early
+470 touch 238 210
+560 touch 175 225
+562 shot paused leave_prepared
+600 touch 238 210
+640 hold ZL+ZR+START+SELECT
+644 hold -
+700 shot game back_on_the_map
+710 hold ZL+ZR+START+SELECT
+714 hold -
+800 touch 175 225
+850 touch 82 210
+860 wait main
+900 START

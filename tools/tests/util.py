@@ -32,14 +32,14 @@ def folder():
 def build():
     if os.environ.get("DIAG_TESTS_BUILT"):
         return
-    subprocess.run(["make", "-s", "-C", str(ROOT / "port" / "diag"), "host"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["make", "-s", "-C", str(ROOT / "port" / "diag"), "programs"], check=True, stdout=subprocess.DEVNULL)
 
 
-def console(*args, status=0):
+def console(*args, status=0, program=PROGRAM):
     """Runs the C program and returns the folder it wrote."""
     build()
     d = folder()
-    p = subprocess.run([str(PROGRAM), args[0], str(d), *map(str, args[1:])], capture_output=True, text=True)
+    p = subprocess.run([str(program), args[0], str(d), *map(str, args[1:])], capture_output=True, text=True)
     assert p.returncode == status, (p.returncode, p.stderr)
     return d
 

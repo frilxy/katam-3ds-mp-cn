@@ -1,26 +1,32 @@
 #include "sha1.h"
 #include <string.h>
 
-static uint32_t rol(uint32_t v, int n) { return v << n | v >> (32 - n); }
+static inline uint32_t rol(uint32_t v, int n) { return v << n | v >> (32 - n); }
+
+// All 80 rounds are written out: the names move instead of the values.
+#define NEXT(i) (w[(i) & 15] = rol(w[(i + 13) & 15] ^ w[(i + 8) & 15] ^ w[(i + 2) & 15] ^ w[(i) & 15], 1))
+#define ROUND(a, b, c, d, e, f, k, x) e += rol(a, 5) + (f) + k + (x), b = rol(b, 30)
+#define FIRST(a, b, c, d, e, i) ROUND(a, b, c, d, e, d ^ (b & (c ^ d)), 0x5A827999, w[i] = big(p, i))
+#define CH(a, b, c, d, e, i) ROUND(a, b, c, d, e, d ^ (b & (c ^ d)), 0x5A827999, NEXT(i))
+#define PAR1(a, b, c, d, e, i) ROUND(a, b, c, d, e, b ^ c ^ d, 0x6ED9EBA1, NEXT(i))
+#define MAJ(a, b, c, d, e, i) ROUND(a, b, c, d, e, (b & c) + (d & (b ^ c)), 0x8F1BBCDC, NEXT(i))
+#define PAR2(a, b, c, d, e, i) ROUND(a, b, c, d, e, b ^ c ^ d, 0xCA62C1D6, NEXT(i))
+#define FIVE(R, i) R(a, b, c, d, e, i); R(e, a, b, c, d, i + 1); R(d, e, a, b, c, i + 2); R(c, d, e, a, b, i + 3); R(b, c, d, e, a, i + 4)
+#define TWENTY(R, i) FIVE(R, i); FIVE(R, i + 5); FIVE(R, i + 10); FIVE(R, i + 15)
+
+static inline uint32_t big(const uint8_t *p, int i) {
+    uint32_t x;
+    memcpy(&x, p + i * 4, 4);
+    return __builtin_bswap32(x);
+}
 
 static void do_block(uint32_t h[5], const uint8_t *p) {
     uint32_t w[16], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
-    for (int i = 0; i < 80; i++) {
-        uint32_t f, k, x;
-        if (i < 16) {
-            memcpy(&x, p + i * 4, 4);
-            x = __builtin_bswap32(x);
-        } else {
-            x = rol(w[(i + 13) & 15] ^ w[(i + 8) & 15] ^ w[(i + 2) & 15] ^ w[i & 15], 1);
-        }
-        w[i & 15] = x;
-        if (i < 20) f = d ^ (b & (c ^ d)), k = 0x5A827999;
-        else if (i < 40) f = b ^ c ^ d, k = 0x6ED9EBA1;
-        else if (i < 60) f = (b & c) | (d & (b | c)), k = 0x8F1BBCDC;
-        else f = b ^ c ^ d, k = 0xCA62C1D6;
-        uint32_t t = rol(a, 5) + f + e + k + x;
-        e = d, d = c, c = rol(b, 30), b = a, a = t;
-    }
+    FIVE(FIRST, 0); FIVE(FIRST, 5); FIVE(FIRST, 10);
+    FIRST(a, b, c, d, e, 15); CH(e, a, b, c, d, 16); CH(d, e, a, b, c, 17); CH(c, d, e, a, b, 18); CH(b, c, d, e, a, 19);
+    TWENTY(PAR1, 20);
+    TWENTY(MAJ, 40);
+    TWENTY(PAR2, 60);
     h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e;
 }
 

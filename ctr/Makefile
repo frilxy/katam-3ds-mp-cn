@@ -81,12 +81,13 @@ NETLIB  := $(addprefix $(NETDIR)/,proto.c rollback.c client.c session.c udp.c)
 NETUSED := $(if $(filter source/net_real.c,$(NET_SRC)),$(NETLIB))
 
 STANDINS := source/app_stub.c source/stub/app_wide_stub.c source/net_fake.c source/diag_none.c source/link_none.c
-SHARED  := $(filter-out $(STANDINS) source/net_real.c source/net_none.c,$(wildcard source/*.c)) $(wildcard source/map/*.c source/ui/*.c)
+COREDIR := ../port/core
+SHARED  := $(COREDIR)/katam_save.c $(filter-out $(STANDINS) source/net_real.c source/net_none.c,$(wildcard source/*.c)) $(wildcard source/map/*.c source/ui/*.c)
 PURE    := $(SHARED) $(GAME_SRC) $(NET_SRC) $(DIAG_SRC) $(LINK_SRC)
 CONSOLE := $(filter-out source/console/gamemem$(if $(GAME),_none).c,$(wildcard source/console/*.c))
-HEADERS := $(wildcard source/*.h source/map/*.h source/ui/*.h source/console/*.h $(NETDIR)/*.h ../port/diag/*.h)
+HEADERS := $(COREDIR)/katam_save.h $(wildcard source/*.h source/map/*.h source/ui/*.h source/console/*.h $(NETDIR)/*.h ../port/diag/*.h)
 OBJ     := $(patsubst $(NETDIR)/%.c,$(OUT)/obj/net/%.o,$(NETUSED)) \
-           $(patsubst source/%.c,$(OUT)/obj/%.o,$(patsubst $(DIAGDIR)/%.c,$(OUT)/obj/diag/%.o,$(PURE) $(CONSOLE)))
+           $(patsubst source/%.c,$(OUT)/obj/%.o,$(patsubst $(DIAGDIR)/%.c,$(OUT)/obj/diag/%.o,$(patsubst $(COREDIR)/%.c,$(OUT)/obj/core/%.o,$(PURE) $(CONSOLE))))
 
 WARN    := -Wall -Wextra -Wshadow
 ARCH    := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
@@ -146,6 +147,10 @@ $(OUT)/obj/diag/%.o: $(DIAGDIR)/%.c Makefile | $(OUT)/build_id.h
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(CFLAGS) -Isource -MMD -MP -c $< -o $@
 
+$(OUT)/obj/core/%.o: $(COREDIR)/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC3DS) $(CFLAGS) -MMD -MP -c $< -o $@
+
 $(OUT)/obj/map/%.o: ../probe/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -195,7 +200,7 @@ $(OUT)/$(NAME).cia: $(OUT)/$(NAME).elf $(OUT)/$(NAME).smdh $(ART)/banner.bnr met
 	$(MAKEROM) -f cia -o $@ -ver $(VERSION) -target t -exefslogo -elf $< -rsf meta/app.rsf \
 		-icon $(OUT)/$(NAME).smdh -banner $(ART)/banner.bnr -DAPP_ROMFS=romfs -DAPP_UNIQUE_ID=$(UNIQUE_ID) -DAPP_CODE=$(CODE)
 	@$(PYTHON) tools/check_cia.py ../tools/ciainfo.py $@ $(ART)/banner.bnr $(KIND) "$(TITLE)" "$$(printf '%b' '$(ABOUT)')" "$(AUTHOR)" $(VERSION)
-	$(if $(filter release,$(KIND)),@$(PYTHON) tools/check_program.py $@ $(OUT)/$(NAME).elf)
+	$(if $(filter release,$(KIND)),@$(PYTHON) tools/check_program.py $@ $(OUT)/$(NAME).elf ../KAtM_icon.png)
 
 HOSTFLAGS := -std=gnu11 -g -O1 $(WARN) -DFILES_FAULT -I../port/diag
 hosttest:
@@ -204,6 +209,10 @@ hosttest:
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=thread source/audio_ring.c test/ring_threads.c -o $(OUT)/host/ring_threads
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all source/speedtest.c test/speedtest_test.c -o $(OUT)/host/speedtest_test
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all $(SHARED) $(STANDINS) test/ui_test.c -o $(OUT)/host/ui_test
+	awk '/^static .*(rom_has|rom_poll|net_close_step|net_close_now|net_drop|came_back|net_poll|dots|look_wait|rom_wait|connect_now|join)\([^;]*\{/ {on = 1} on {print} /^}|^static .*\}$$/ {on = 0}' \
+		source/console/main.c > $(OUT)/host/start_parts.h
+	$(HOSTCC) $(HOSTFLAGS) -I$(OUT)/host -fsanitize=address,undefined -fno-sanitize-recover=all $(SHARED) $(filter-out source/net_fake.c,$(STANDINS)) test/start_test.c -o $(OUT)/host/start_test
+	$(OUT)/host/start_test
 	$(OUT)/host/test_main $(TMP)
 	@mkdir -p $(TMP)/ui
 	$(OUT)/host/ui_test - $(TMP)/ui

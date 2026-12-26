@@ -6,6 +6,11 @@ static int asked;
 
 void link_start(void) { state = LINK_UNPAIRED, asked = 0; }
 void link_stop(void) { state = LINK_OFF; }
+bool link_stop_within(uint32_t ms) {
+    (void)ms;
+    link_stop();
+    return true;
+}
 LinkState link_state(void) { return state; }
 const char *link_status_text(void) {
     return state == LINK_OFF ? "Off. Logs stay on the SD card." : state == LINK_CONNECTED ? "Connected to the computer."

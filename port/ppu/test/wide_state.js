@@ -5,9 +5,16 @@
 //   node wide_state.js latency [seed] [presses]  a button shows in the wide picture in the same frame as
 //                                                in the classic one
 //   node wide_state.js jump [seed] [frames]      states loaded in random order, as after a rollback over a
-//                                                change of rooms: the same wide picture as the first time
+//                                                change of rooms: the same wide picture as the first time.
+//                                                Without objects shown early, which depend on the frames before
 //   node wide_state.js still [seed] [frames]     gliding switched on, but nothing replayed: the same pictures
+//   node wide_state.js bottom [seed] [loops]    the ability slides up and down: in every frame the lower part
+//                                                of the display is the original's, at the lower edge
 //   node wide_state.js empty [seed] [frames]     frames without any sprite, also drawn afterwards
+//   node wide_state.js switch [seed] [frames]    the wide view on and off at any time, also between frames that
+//                                                are not drawn and replays: always the picture drawn last
+//   node wide_state.js full [seed] [frames]      no note left for objects shown early: they are missing, and
+//                                                nothing else in the picture changes
 'use strict';
 const { Wide, players, doors, tourist } = require('./wide.js');
 const [mode, seed = 1, count = 3000] = [process.argv[2], ...process.argv.slice(3).map(Number)];
@@ -103,7 +110,7 @@ async function latency() {
     a.start(15, slot, seed);
     b.start(15, slot, seed);
     const tour = tourist(seed, doors(a)), at = a.save(), delay = {};
-    let done = 0, cameraOnly = 0;
+    let done = 0, cameraOnly = 0, rounding = 0;
     for (let f = 0; done < count && f < 200000; f++) {
         const k = next();
         tour([a]);
@@ -125,6 +132,10 @@ async function latency() {
             const differs = !classic(a).equals(classic(b)), camera = (c) => c.u32(0x02023530 + slot * 0x668 + 12) + ',' + c.u32(0x02023530 + slot * 0x668 + 16);
             // Near the end of a room the original camera can move while the wide one has stopped.
             if (c1 < 0 && differs && same(x, y) && camera(a) !== camera(b)) { cameraOnly++; break; }
+            // The original takes the difference from the camera and then rounds it, the wide picture rounds the place in
+            // the room. A Kirby that has moved by less than a pixel can show that in the one before the other.
+            const pixel = (c) => [0x40, 0x44].map((o) => c.u32(0x02020EE0 + slot * 0x1A8 + o) >> 8).join();
+            if (c1 < 0 && differs && same(x, y) && pixel(a) === pixel(b)) { rounding++; break; }
             if (c1 < 0 && differs) c1 = n;
             if (w1 < 0 && !same(x, y)) w1 = n;
         }
@@ -135,10 +146,11 @@ async function latency() {
         done++;
     }
     console.log(`ok latency: seed ${seed}, ${done} presses; first frame that shows it, classic/wide:`, JSON.stringify(delay),
-        `; ${cameraOnly} times only the original camera moved`);
+        `; ${cameraOnly} times only the original camera moved, ${rounding} times by less than a pixel`);
 }
 async function jump() {
     const a = await Wide.open(1), b = await Wide.open(1), next = players(seed), slot = seed % 4, list = [];
+    for (const x of [a, b]) x.m._WideTestAhead(0);
     a.start(15, slot, seed);
     b.start(15, slot, seed);
     const tour = tourist(seed, doors(a)), size = a.m._KatamStateSize(), at = a.save(), to = b.save();
@@ -198,4 +210,118 @@ async function empty() {
     }
     console.log(`ok empty: seed ${seed}, ${done} wide frames without a sprite, ${undrawn} drawn afterwards`);
 }
-({ state, rollback, latency, still, jump, empty })[mode]();
+
+async function bottom() {
+    const c = await Wide.open(1), next = players(seed), loops = process.argv[4] ? count : 6, seen = [{}, {}];
+    c.start(1, 0, seed);
+    const go = (n) => { for (let i = 0; i < n; i++) c.frame(next(), 0, 0); };
+    go(60);
+    const list = doors(c), icons = 0x0203AD20;
+    let frames = 0, moved = 0, tiles = 0, sprites = 0;
+    for (let i = 0; i < loops; i++) {
+        const d = list[(seed * 31 + i * 17) % list.length];
+        for (let t = 0; !c.m._NodeWarp(0, ...d) && t < 600; t++) go(1);
+        go(60);
+        if (!c.m._WideTestHud()) continue;
+        c.m.HEAPU32[icons >> 2] = c.u32(icons) & ~8 | (i & 1) * 8; // the other Kirbys at the top or the bottom
+        const hud = 0x03000000 + c.u16(c.u32(0x03000010) + 6);
+        let rows = c.m.HEAPU8[hud + 0x14], way = 0;
+        c.m.HEAPU16[hud + 4 >> 1] = 0;
+        for (let f = 0; f < 0x84; f++) {
+            c.m.HEAPU8[0x02020EE0 + 0x100] = 6; // health
+            c.m._WideTestWorld(2);
+            go(1);
+            c.m._WideTestWorld(0);
+            if (c.picture().reason !== 'ok' || c.picture().height !== 240) continue;
+            const now = c.m.HEAPU8[hud + 0x14];
+            if (now !== rows) { way = now > rows ? 0 : 1; moved++; }
+            rows = now;
+            seen[way][now] = 1;
+            for (const what of [0, 1]) {
+                const r = c.m._WideTestBottom(what, c.at), at = c.m.HEAP32[c.at >> 2];
+                if (r < -1) fail('seed', seed, 'room', c.room(), 'frame', f, rows, 'rows,', what ? 'sprites:' : 'tiles:', -2 - r, 'pixels, first at', at & 0xffff, at >> 16);
+                if (what) sprites += r > 0; else tiles += r > 0;
+            }
+            frames++;
+        }
+    }
+    const up = Object.keys(seen[0]).join(''), down = Object.keys(seen[1]).join('');
+    if (up !== '23456' && up !== '3456' || down !== '2345' || !tiles || !sprites) fail('not everything was seen: up', up, 'down', down, tiles, sprites);
+    console.log(`ok bottom: seed ${seed}, ${frames} frames, ${moved} steps of the ability, rows up ${up} and down ${down}, tiles in ${tiles}, sprites in ${sprites}`);
+}
+
+async function switching() {
+    // a switches; b is always wide and c always classic.
+    const a = await Wide.open(1), b = await Wide.open(1), c = await Wide.open(0), all = [a, b, c], next = players(seed);
+    for (const x of all) x.start(15, seed % 4, seed);
+    const tour = tourist(seed, doors(a)), ring = [0, 1, 2, 3].map(() => a.save()), keys = [];
+    let r = seed * 7919 + 1, on = 1, last = null, warped = 0, now = 0, switches = 0, waited = 0, replayed = 0;
+    const random = (n) => (r = Math.imul(r, 1103515245) + 12345 >>> 0, (r >>> 16) % n);
+    const warp = a.m._NodeWarp;
+    a.m._NodeWarp = (...x) => { const ok = warp(...x); if (ok) warped = now; return ok; };
+    const set = () => {
+        const was = on;
+        on = random(2);
+        switches += was !== on;
+        a.m._WideTestSet(on);
+        check('switched ' + (on ? 'on' : 'off'));
+    };
+    const check = (what) => {
+        if (!last) return;
+        const p = image(a), q = last;
+        if (!same(p, q) || p.height !== q.height || (p.reason === 'ok') !== (q.width === 400)) fail('seed', seed, 'frame', now, 'room', a.room(), what + ':', p.reason, p.width + 'x' + p.height, 'instead of the last', q.width + 'x' + q.height);
+    };
+    const drawn = () => { const p = image(on ? b : c); last = { ...p, bytes: Buffer.from(p.bytes) }; };
+    for (let f = 0; f < count; f++) {
+        now = f;
+        tour(all);
+        a.save(ring[f % 4]);
+        const k = keys[f] = next();
+        if (!random(6)) set();
+        if (!random(12)) set();
+        const skip = random(3) === 0;
+        for (const x of [b, c]) x.frame(k, 0, 0);
+        a.frame(k, 0, skip ? NO_VIDEO : 0);
+        if (skip) waited++; else drawn();
+        check(skip ? 'not drawn' : 'drawn');
+        if (!random(5) && f - 3 > warped && f > 3) {
+            const from = f - 1 - random(3), show = random(2);
+            a.load(ring[from % 4]);
+            for (let i = from; i <= f; i++) {
+                a.save(ring[i % 4]);
+                if (!random(4)) set();
+                a.frame(keys[i], 0, REPLAY | (i === f && show ? 0 : NO_VIDEO));
+                if (i === f && show) drawn();
+                check('replayed');
+                replayed++;
+            }
+        }
+    }
+    console.log(`ok switch: seed ${seed}, ${count} frames, ${switches} switches, ${waited} frames not drawn, ${replayed} replayed; always the picture drawn last`);
+}
+
+async function full() {
+    const a = await Wide.open(1), b = await Wide.open(1), next = players(seed);
+    for (const x of [a, b]) x.start(15, seed % 4, seed);
+    const tour = tourist(seed, doors(a));
+    let frames = 0, shown = 0;
+    for (let f = 0; f < count; f++) {
+        const k = next(), off = f % 3 === 2;
+        tour([a, b]);
+        a.m._WideTestNotesFull(+off);
+        b.m._WideTestAhead(+!off);
+        for (const x of [a, b]) x.frame(k, 0, 0);
+        if (!off) continue;
+        const p = image(a);
+        if (!same(p, image(b))) fail('seed', seed, 'frame', f, 'room', a.room(), 'another picture', p.reason);
+        frames += p.reason === 'ok';
+        // The same frame with them, to know that there were any.
+        a.m._WideTestNotesFull(0);
+        const before = Buffer.from(p.bytes);
+        a.m._WideTestRedraw();
+        shown += !image(a).bytes.equals(before);
+    }
+    if (!shown) fail('no object was shown early');
+    console.log(`ok full: seed ${seed}, ${frames} wide frames, ${shown} of them with objects shown early; the rest of the picture stays`);
+}
+({ state, full, rollback, latency, still, jump, empty, bottom, switch: switching })[mode]();

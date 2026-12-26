@@ -10,9 +10,18 @@
 #     -r PATH      result file on the emulated SD card, e.g. 3ds/katam/probe.txt
 #     -u TEXT      stop once the result file contains TEXT (default: once it exists)
 #     -p SRC:DST   put a project file on the emulated SD card first (repeatable)
+#     -d PATTERN   delete these files from the emulated SD card first, before -p and -i
+#                  (repeatable), e.g. '3ds/katam/online*.sav'
+#     -g PATTERN   afterwards copy these files from the emulated SD card to the folder
+#                  of -o (repeatable), e.g. '3ds/katam/diag/*.kdg'; also after a failed run
+#     -o DIR       that folder; it is made if needed and has to be inside the project
 #     -i SCRIPT    button script, put at 3ds/katam/input.txt (see probe/autoinput.h)
 #     -s FACTOR    speed limit in percent, 0 = unlimited (default 100)
 #     -v PERCENT   volume (default 0)
+#
+# Several people and programs share the two instances. -d, -p, -g and the run itself all
+# happen while this script has the instance to itself. Whatever is deleted, put or copied
+# outside this script may hit the run of somebody else.
 #
 # Everything the emulator writes stays in build/azahar/NAME. A sandbox profile
 # refuses any other write, and afterwards this script looks for strays anyway.
@@ -35,11 +44,11 @@ MAX_MB=4096 # per instance; stop it rather than push the Mac into swap
 
 die() { echo "azahar.sh: $*" >&2; exit 2; }
 
-name= wait=900 limit=60 result= until= script= speed=100 volume=0 puts=()
-while getopts n:w:t:r:u:p:i:s:v: o; do
+name= wait=900 limit=60 result= until= script= speed=100 volume=0 puts=() dels=() gets=() out=
+while getopts n:w:t:r:u:p:d:g:o:i:s:v: o; do
     case $o in
         n) name=$OPTARG ;; w) wait=$OPTARG ;; t) limit=$OPTARG ;; r) result=$OPTARG ;; u) until=$OPTARG ;;
-        p) puts+=("$OPTARG") ;; i) script=$OPTARG ;; s) speed=$OPTARG ;; v) volume=$OPTARG ;;
+        p) puts+=("$OPTARG") ;; d) dels+=("$OPTARG") ;; g) gets+=("$OPTARG") ;; o) out=$OPTARG ;; i) script=$OPTARG ;; s) speed=$OPTARG ;; v) volume=$OPTARG ;;
         *) die "see the top of this file for usage" ;;
     esac
 done
@@ -48,6 +57,17 @@ shift $((OPTIND - 1))
 case $name in a|b|"") ;; *) die "the instance must be a or b: never more than two" ;; esac
 file=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 [ -x "$APP" ] || die "no emulator at $APP"
+for p in ${dels[@]+"${dels[@]}"} ${gets[@]+"${gets[@]}"}; do
+    case /$p/ in */../*|*//*) die "a path on the emulated SD card, please, not $p" ;; /3ds/*/?*) ;; *) die "only files in folders of 3ds/, not $p" ;; esac
+done
+if [ ${#gets[@]} -gt 0 ] || [ -n "$out" ]; then
+    [ ${#gets[@]} -gt 0 ] && [ -n "$out" ] || die "-g and -o need each other"
+    case /$out/ in */../*) die "no .. in the folder of -o" ;; esac
+    case $out in /*) ;; *) out=$PWD/$out ;; esac
+    case $out in "$ROOT"/?*) ;; *) die "the folder of -o has to be inside the project" ;; esac
+    mkdir -p "$out" && out=$(cd "$out" && pwd -P) || die "cannot make $out"
+    case $out in "$ROOT"/?*) ;; *) die "the folder of -o has to be inside the project" ;; esac
+fi
 # "touch build/azahar/PAUSED" stops every new start.
 [ ! -e "$BASE/PAUSED" ] || [ "${AZAHAR_IGNORE_PAUSE:-}" = 1 ] || die "paused: build/azahar/PAUSED exists"
 
@@ -138,6 +158,14 @@ PY
 mkdir -p "$sd/3ds"
 [ -s "$sd/3ds/dspfirm.cdc" ] || head -c 4096 /dev/zero >"$sd/3ds/dspfirm.cdc"
 
+each() { # PATTERN COMMAND...: the command for each file on the card that fits; never a folder or a link
+    local f pattern=$1 IFS=; shift
+    for f in "$sd"/$pattern; do
+        if [ -f "$f" ] && [ ! -L "$f" ]; then "$@" "$f" || return 1; fi
+    done
+}
+fetch() { cp -p "$1" "$out/"; } # with its time, so that the newest can be told
+for p in ${dels[@]+"${dels[@]}"}; do each "$p" rm -f || die "cannot delete $p"; done
 for p in ${puts[@]+"${puts[@]}"}; do
     mkdir -p "$(dirname "$sd/${p#*:}")" && cp "${p%%:*}" "$sd/${p#*:}" || die "cannot put $p"
 done
@@ -185,6 +213,7 @@ while [ $((SECONDS - begun)) -lt "$limit" ]; do
     if [ "$mb" -gt $MAX_MB ]; then why="stopped: used $mb MB"; break; fi
 done
 stop
+for p in ${gets[@]+"${gets[@]}"}; do each "$p" fetch || echo "=== WARNING: cannot copy $p to $out"; done
 
 if [ -n "$result" ]; then
     echo "=== $sd/$result"

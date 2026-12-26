@@ -161,7 +161,7 @@ static void test_cores(void) {
     for (int core = 0; core < 4; core++)
         if (run_on(core, prio - 1)) snprintf(s + strlen(s), sizeof s - strlen(s), " %d", core);
     if (had_limit && !limit) APT_SetAppCpuTimeLimit(0);
-    speedtest_say(true, "Cores that run our threads:%s%s", s[0] ? s : " none", emulator ? " (assumed)" : "");
+    speedtest_say(true, "Cores for threads:%s%s", s[0] ? s : " none", emulator ? " (assumed)" : "");
 }
 
 // --- Memory ---------------------------------------------------------------------

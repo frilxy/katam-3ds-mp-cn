@@ -1,0 +1,13 @@
+0 clean
+40 A
+50 wait game
+200 shot game damaged_notice
+500 mash A 900
+1000 shot game damaged_runs
+1005 stats
+1010 hold ZL+ZR+START+SELECT
+1014 hold -
+1025 touch 175 225
+1055 touch 82 210
+1065 wait main
+1085 START

@@ -4,6 +4,7 @@
 58 A
 100 shot online online
 110 B
+125 UP
 140 A
 141 wait game
 760 warp 101 3 7

@@ -1,0 +1,35 @@
+0 clean
+0 black
+1 wait main
+10 touch 160 69
+20 wait black
+80 B
+90 wait main
+120 shot main back_from_single
+130 touch 160 99
+140 wait online
+160 touch 160 69
+170 wait black
+200 B
+210 wait online
+240 shot online back_from_join
+250 B
+260 wait main
+280 touch 160 129
+290 wait settings
+310 touch 160 144
+320 wait black
+350 B
+360 wait settings
+390 shot settings back_from_speed_test
+400 B
+410 wait main
+430 touch 160 69
+440 wait game
+600 shot game played_after_all
+610 hold ZL+ZR+START+SELECT
+614 hold -
+625 touch 175 225
+655 touch 82 210
+665 wait main
+700 START

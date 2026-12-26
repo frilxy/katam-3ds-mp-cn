@@ -1,4 +1,5 @@
 #include "sound.h"
+#include "menu_music.h"
 #include <string.h>
 
 #define BUFS 3
@@ -9,8 +10,11 @@ static ndspWaveBuf bufs[BUFS];
 static int16_t *mem; // DSP-visible memory
 static u32 rate, chunk, next;
 static int applied_ppm;
+static u32 dry;
 static bool ready;
 static bool running; // atomic; read by the ndsp thread
+static float master = 1; // volume of everything
+static bool hushed;       // atomic
 static LightLock lock; // held by the callback; the game thread takes it only to start and stop
 
 static void set_rate(int ppm) {
@@ -22,8 +26,17 @@ static void set_rate(int ppm) {
 // this, so queueing buffers from here is allowed.
 static void refill(void *arg) {
     (void)arg;
+    float to = __atomic_load_n(&hushed, __ATOMIC_ACQUIRE) ? 0 : 1;
+    if (master != to) {
+        master = to < master ? (master > 0.34f ? master - 0.34f : 0) : master < 0.97f ? master + 0.03f : 1;
+        ndspSetMasterVol(master);
+    }
+    menu_music_step();
     LightLock_Lock(&lock);
     if (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) {
+        int done = 0; // new buffers are FREE, so the start does not count
+        for (int i = 0; i < BUFS; i++) done += bufs[i].status == NDSP_WBUF_DONE;
+        if (done == BUFS) dry++;
         while (bufs[next].status == NDSP_WBUF_FREE || bufs[next].status == NDSP_WBUF_DONE) {
             ndspWaveBuf *b = &bufs[next];
             audio_ring_read(&ring, b->data_pcm16, chunk);
@@ -63,6 +76,7 @@ void sound_start(uint32_t hz) {
     rate = hz;
     chunk = hz / 200 + 1 < BUF_MAX ? hz / 200 + 1 : BUF_MAX;
     next = 0;
+    dry = 0;
     audio_ring_init(&ring, hz);
     memset(mem, 0, BUFS * BUF_MAX * 4);
     memset(bufs, 0, sizeof bufs);
@@ -80,6 +94,14 @@ void sound_start(uint32_t hz) {
     LightLock_Unlock(&lock);
 }
 
+bool sound_on(void) { return ready; }
+
+void sound_hush(bool on) {
+    if (!ready) return;
+    __atomic_store_n(&hushed, on, __ATOMIC_RELEASE);
+    if (on) svcSleepThread(20000000);
+}
+
 void sound_stop(void) {
     if (!ready) return;
     LightLock_Lock(&lock);
@@ -90,10 +112,12 @@ void sound_stop(void) {
 
 void sound_exit(void) {
     if (!ready) return;
+    menu_music_stop();
     sound_stop();
     ndspSetCallback(NULL, NULL);
     ndspExit(); // ends the ndsp thread before the memory goes away
     linearFree(mem);
+    menu_music_exit();
     ready = false;
 }
 
@@ -106,5 +130,5 @@ void sound_set_speed(int ppm) { audio_ring_speed(&ring, ppm); }
 SoundStats sound_stats(void) { // counters may be one update old; for display and logs only
     if (!ready || !rate) return (SoundStats){0};
     uint32_t level = audio_ring_level(&ring);
-    return (SoundStats){true, level, (float)level * 1000.0f / (float)rate, applied_ppm, ring.underruns, ring.skips, ring.overflows};
+    return (SoundStats){true, level, (float)level * 1000.0f / (float)rate, applied_ppm, ring.underruns, dry, ring.skips, ring.overflows};
 }

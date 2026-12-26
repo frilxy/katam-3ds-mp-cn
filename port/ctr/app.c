@@ -102,12 +102,27 @@ static void Boot(void)
         KatamStartSession(sInit.player_mask, sInit.local_slot, sInit.seed);
 }
 
+bool CtrRunning(void) { return sRunning; }
+
+// Puts the ROM at its GBA address, if it is not there.
+bool CtrPlaceRom(const u8 *rom, size_t size)
+{
+    if (!rom || size != 0x1000000 || memcmp(rom + 0xAC, "B8KE", 4) || !gbamap_init(0))
+        return false;
+    if (rom != (const u8 *)GBA_ROM_BASE) {
+        gbamap_protect_rom(false);
+        memcpy((void *)GBA_ROM_BASE, rom, size);
+    }
+    return true;
+}
+
 bool app_init(const AppInit *in, char *err, size_t err_size)
 {
     extern void PortLoadRomDataCopies(void);
     extern void PortPatchRomFunctionPointers(void);
 
     sRunning = false;
+    CtrMenuSoundClose();
     gCtrZeroPageByHand = false;
     if (!in->rom || in->rom_size != 0x1000000 || memcmp(in->rom + 0xAC, "B8KE", 4)) {
         snprintf(err, err_size, "The game needs the USA version of the ROM.");
@@ -133,8 +148,8 @@ bool app_init(const AppInit *in, char *err, size_t err_size)
     memcpy(__start_katam_state, sFirst, STATE_BYTES);
 
     gbamap_protect_rom(false);
-    if (in->rom != (const u8 *)GBA_ROM_BASE)
-        memcpy((void *)GBA_ROM_BASE, in->rom, in->rom_size);
+    if (!CtrPlaceRom(in->rom, in->rom_size))
+        return false; // checked above
     PortRomLoaded(in->rom_size);
     PortMemInit();
     PortLoadRomDataCopies();

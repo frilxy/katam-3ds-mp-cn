@@ -8,13 +8,19 @@
 //   95 touch 30 200
 //   99 type 1.2.3.4       answer to the next keyboard; without one it is cancelled
 //   120 drag 100 60 6      a finger from there, 6 pixels down per frame, for 20 frames
-//   0 trace 900           first line only: brightness of the first 900 frames, in brightness.txt
+//   0 trace 900           first line only: brightness of the first 900 frames, in brightness.txt: top mean, most, bottom mean, most, top sides
 //   110 warp 144 4 4      real game: everybody to that room and place
 //   120 wait lobby         the script stops there until that screen is on. A press must be over by then
 //   0 ending 919 6 3      real game: everybody to the last fight in that room, which is won in frame 1801
 //   0 fight 918 7 3       real game: everybody to the fight in that room; nobody is hurt
 //   0 apart 919 6 3       with fight: player 2 goes to that room instead
 //   500 glide 8          pictures of 8 frames in a row, from the next one in which somebody glides at least 6 pixels
+//   100 card slow 1300     every write and every load takes that many ms longer
+//   0 clean              removes the saves and pictures of earlier runs, then a file put-X becomes X. Here and not in the script
+//                       that starts the emulator, because only here nobody else is using the card
+//   0 black              the frames in which the program waits behind black count too. Else the time stands still then,
+//                       so that frame 1 is the first of the menu, however long the start took
+//   60 lose online.sav     deletes that file
 //   110 event home         calls the handler for HOME; also back, lid, open. The program itself runs on
 //   120 wait players 2     ... until that many are in the lobby
 //   120 shot lobby name   both screens to sdmc:/3ds/katam/shots/name_{top,bottom}.bmp
@@ -26,6 +32,7 @@
 //
 // sdmc:/3ds/katam/autotest.txt gets a line per picture and "end" after a clean exit.
 #include "../source/console/input.h"
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,11 +59,12 @@ static struct { u32 frame; char what[60]; } script[LINES];
 static int count = -1, at;
 static u32 frame, held, down, pulse, pulse_end, latched, mash, mash_end;
 bool autotest_card_full;
+int autotest_card_slow;
 static int loudest;
-static const char *on = "page"; // before the menu: a plain page
+static const char *on = "black"; // before the menu
 static const char *const screens[] = {
     [SCR_MAIN] = "main", [SCR_ONLINE] = "online", [SCR_CONNECTING] = "connecting", [SCR_LOBBY] = "lobby",
-    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_FORGET] = "forget", [SCR_CONTINUE] = "continue", [SCR_MESSAGE] = "message", [SCR_GAME] = "game"};
+    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_FORGET] = "forget", [SCR_COPY] = "copy", [SCR_COPY_SURE] = "sure", [SCR_COPYING] = "copying", [SCR_MESSAGE] = "message", [SCR_GAME] = "game"};
 static u32 next_game_frame, route_left, route_keys;
 static FILE *route;
 static bool in_game;
@@ -73,6 +81,8 @@ static int glides_wanted, glide_shot;
 static char waiting[8000];
 static size_t waiting_len;
 
+static char path_lost[100];
+
 static void flush(void) {
     FILE *f = waiting_len ? fopen(DIR "autotest.txt", "a") : NULL;
     if (!f) return;
@@ -87,19 +97,21 @@ static char *trace;
 static size_t trace_len;
 #define TRACE_MAX 60000
 
-static void look(gfxScreen_t screen, unsigned *mean, unsigned *brightest) {
+static unsigned look(gfxScreen_t screen, unsigned *mean, unsigned *brightest) { // returns the mean of the outer 18 columns on each side
     u16 h, w;
     gfxScreenSwapBuffers(screen, false); // see save_screen()
     const u8 *fb = gfxGetFramebuffer(screen, GFX_LEFT, &h, &w);
     gfxScreenSwapBuffers(screen, false);
-    u32 size = (u32)w * h * 3, sum = 0, n = 0;
+    u32 size = (u32)w * h * 3, sum = 0, n = 0, sides = 0, sides_n = 0, edge = (u32)w * 3 * 18;
     GSPGPU_InvalidateDataCache(fb, size);
     *brightest = 0;
     for (u32 i = 0; i < size; i += 31, n++) {
         sum += fb[i];
         if (fb[i] > *brightest) *brightest = fb[i];
+        if (i < edge || i >= size - edge) sides += fb[i], sides_n++;
     }
     *mean = sum * 10 / n;
+    return sides * 10 / sides_n;
 }
 
 static void trace_frame(void) {
@@ -107,9 +119,9 @@ static void trace_frame(void) {
     if (!trace_left) return;
     if (!trace) trace = malloc(TRACE_MAX);
     if (!trace) return;
-    look(GFX_TOP, &a, &b);
+    unsigned sides = look(GFX_TOP, &a, &b);
     look(GFX_BOTTOM, &c, &d);
-    int n = snprintf(trace + trace_len, TRACE_MAX - trace_len, "%lu %s %u %u %u %u\n", ++traced, on, a, b, c, d);
+    int n = snprintf(trace + trace_len, TRACE_MAX - trace_len, "%lu %s %u %u %u %u %u\n", ++traced, on, a, b, c, d, sides);
     if (n > 0 && trace_len + (size_t)n < TRACE_MAX) trace_len += (size_t)n;
     trace_left--;
 }
@@ -122,7 +134,24 @@ static void trace_write(void) {
 static void log_line(const char *s) {
     int n = snprintf(waiting + waiting_len, sizeof waiting - waiting_len, "%lu %s\n", frame, s);
     if (n > 0 && waiting_len + (size_t)n < sizeof waiting) waiting_len += (size_t)n;
-    if (strcmp(on, "game")) flush();
+    if (strcmp(on, "game") && strcmp(on, "paused")) flush();
+}
+
+static void clean(void) {
+    static const char *const dirs[] = {DIR, DIR "shots/"};
+    char path[300], to[300];
+    for (int put = 0; put < 2; put++)
+        for (int i = 0; i < 2; i++) {
+            __typeof__(opendir("")) d = opendir(dirs[i]);
+            for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+                const char *n = e->d_name;
+                bool old = i ? strstr(n, ".bmp") != NULL : !strncmp(n, "online.", 7) || !strncmp(n, "online-", 7) || !strncmp(n, "single", 6);
+                snprintf(path, sizeof path, "%s%s", dirs[i], n);
+                if (!put && old) remove(path);
+                if (put && !i && !strncmp(n, "put-", 4)) snprintf(to, sizeof to, DIR "%s", n + 4), rename(path, to);
+            }
+            if (d) closedir(d);
+        }
 }
 
 static void load(void) {
@@ -133,6 +162,7 @@ static void load(void) {
     while (count < LINES && fgets(line, sizeof line, f))
         if (sscanf(line, "%lu %59[^\r\n]", &script[count].frame, script[count].what) == 2) count++;
     fclose(f);
+    if (count && !strcmp(script[0].what, "clean")) clean();
     if (count && sscanf(script[0].what, "trace %lu", &trace_left) != 1) trace_left = 0;
 }
 
@@ -152,7 +182,7 @@ static u32 keys(const char *s) {
 static void stats(void) {
     char s[160];
     SoundStats a = sound_stats();
-    snprintf(s, sizeof s, "stats: game frame %lu, sound gaps %lu, skips %lu, overflows %lu, %.0f ms held", play_frames, a.gaps, a.skips, a.overflows, a.level_ms);
+    snprintf(s, sizeof s, "stats: game frame %lu, sound gaps %lu, dry %lu, skips %lu, overflows %lu, %.0f ms held", play_frames, a.gaps, a.dry, a.skips, a.overflows, a.level_ms);
     log_line(s);
     if (nif_state() != NIF_PLAYING) return;
     NifStats n;
@@ -181,7 +211,7 @@ static void check_screen(const char *want) {
 }
 
 void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *picture) {
-    on = screen < 0 ? "page" : paused ? "paused" : screens[screen];
+    on = screen == AUTOTEST_BLACK ? "black" : screen < 0 ? "page" : paused ? "paused" : screens[screen];
     if (!picture) return;
     if (frames < shot_frames) shot_frames = 0;
     play_frames = frames;
@@ -205,6 +235,7 @@ void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *pi
 }
 
 static char waited_for[20];
+static bool count_black;
 
 static bool reached(void) {
     int players, here = 0;
@@ -245,7 +276,7 @@ void autotest_next(uint32_t game_frame) { next_game_frame = game_frame, in_game 
 void input_scan(void) {
     if (count < 0) load();
     hidScanInput(); // keep the real path running too
-    if (reached()) frame++, waited_for[0] = 0;
+    if ((count_black || strcmp(on, "black")) && reached()) frame++, waited_for[0] = 0;
     for (; at < count && script[at].frame <= frame; at++) {
         const char *w = script[at].what;
         int x, y, room;
@@ -274,11 +305,14 @@ void input_scan(void) {
         else if (sscanf(w, "fight %d %d %d", &ending.room, &ending.x, &ending.y) == 3) ending.stay = true;
         else if (sscanf(w, "apart %d %d %d", &apart.room, &apart.x, &apart.y) == 3) {}
         else if (sscanf(w, "glide %d", &glides_wanted) == 1) glide_shot = 0;
+        else if (!strcmp(w, "black")) count_black = true;
         else if (!strcmp(w, "stats")) stats();
+        else if (sscanf(w, "card slow %d", &autotest_card_slow) == 1) {}
         else if (!strcmp(w, "event home")) platform_test_event(APTHOOK_ONSUSPEND);
         else if (!strcmp(w, "event back")) platform_test_event(APTHOOK_ONRESTORE);
         else if (!strcmp(w, "event lid")) platform_test_event(APTHOOK_ONSLEEP);
         else if (!strcmp(w, "event open")) platform_test_event(APTHOOK_ONWAKEUP);
+        else if (!strncmp(w, "lose ", 5)) snprintf(path_lost, sizeof path_lost, DIR "%s", w + 5), remove(path_lost);
         else if (!strncmp(w, "wait ", 5)) {
             snprintf(waited_for, sizeof waited_for, "%s", w + 5);
             at++;
@@ -392,7 +426,7 @@ void autotest_after_frame(void) {
     shot[0] = 0;
 }
 
-void autotest_note(const char *s) { log_line(s), flush(); }
+void autotest_note(const char *s) { log_line(s); } // not written during play: that takes 40 ms
 void autotest_end(void) {
     trace_write();
     log_line("end"), flush(); }

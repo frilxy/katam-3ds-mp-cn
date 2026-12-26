@@ -1,5 +1,6 @@
-// The wide view of the running game: decides in every drawn frame whether it fits, builds the
-// scene from the game's own structures and draws it with ppu_wide.c.
+// The wide view of the running game: builds the scene of a room from the game's own structures and
+// draws it with ppu_wide.c. Where a room is smaller than the picture, its tiles go on beyond its edges.
+// Screens without a room come from ppu_wide_screens.c. So the picture always has the same size.
 //
 // Reads the game and never writes to it. Nothing here is part of a snapshot or a checksum.
 //
@@ -17,11 +18,12 @@
 extern "C" {
 #endif
 
+// The picture is WIDE_OK or WIDE_OFF. The others are of no importance outside.
 typedef enum { WIDE_OK, WIDE_OFF, WIDE_ROOM, WIDE_SCREEN, WIDE_TROUBLE } WideReason;
 
 typedef struct {
     const uint16_t *pixels; // PPU_FORMAT
-    int width, height;      // 400x240, 268x160 in rooms too small for that, or 240x160
+    int width, height;      // 400x240, or 240x160 while the wide view is off
     int stride;
     int left, top;          // where the original view starts in this picture
     WideReason reason;
@@ -47,15 +49,19 @@ void PpuGlideOffset(int kirby, int *dx, int *dy);
 
 // For tests.
 typedef struct {
-    uint32_t wide, classic, why[8]; // frames; why: reasons of WIDE_TROUBLE and WIDE_SCREEN
+    uint32_t wide, classic, why[8]; // frames; why: rooms that ppu_wide_screens.c had to draw, by reason
     int32_t left, top;
     uint32_t sprites, culled, from_rom;
     uint32_t wrong[8];       // first wrong OAM entry: its number, expected, found, address of the sprite
     uint32_t tiles_same, tiles_differ, tiles_none; // only with PPU_WIDE_TEST
+    uint32_t screens;        // frames that show no room
     uint32_t display_oam[4]; // OAM entries of the display, in the last wide frame
 } WideStats;
 const WideStats *PpuWideStats(void);
 const struct PpuWideScene *PpuWideLastScene(void);
+extern bool gWideTestDisplayOnly; // only the display's own sprites
+extern bool gWideTestNoAhead;   // leaves out what ppu_wide_ahead.h lists
+extern bool gWideTestNotesFull; // there is no note left for it
 extern bool gWideTestWorldOnly; // leaves out the sprites that the classic picture has not got or has elsewhere
 
 #ifdef __cplusplus

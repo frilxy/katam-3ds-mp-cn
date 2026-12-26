@@ -1,8 +1,9 @@
 #include "gamemem.h"
+#include "../roms.h"
 #include "../../../probe/gbamap.h"
 #include <stdio.h>
 
-static char why[600];
+static char why[256], error[440];
 
 static uint32_t pattern(uint32_t addr) { return addr * 2654435761u ^ 0x5A17C3FF; }
 
@@ -26,12 +27,11 @@ static const char *wrong_area(void) {
 const char *gamemem_init(void) {
     const char *area = NULL;
     if (gbamap_init(GBAMAP_AUTO) && !(area = wrong_area())) return NULL;
-    snprintf(why, sizeof why,
-             "The game could not set up its memory. It needs a recent Luma3DS, and Luma's plugin loader turned off "
-             "(Rosalina menu: L + D-Pad down + SELECT).\n\nDetails: %s%s",
-             area ? "wrong contents in " : gbamap_error(), area ? area : "");
+    snprintf(error, sizeof error, "%s%s", area ? "Wrong contents in " : gbamap_error(), area ? area : "");
+    memory_message(error, why, sizeof why);
     return why;
 }
+const char *gamemem_error(void) { return error; }
 
 uint8_t *gamemem_rom(size_t size) { return size <= 0x1000000 ? (uint8_t *)GBAMAP_ROM : NULL; }
 void gamemem_rom_free(uint8_t *rom) { (void)rom; } // stays mapped until the program ends

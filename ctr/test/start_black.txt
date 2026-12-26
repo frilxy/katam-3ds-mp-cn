@@ -1,0 +1,9 @@
+0 black
+0 trace 600
+3 event home
+30 event back
+40 event lid
+70 event open
+71 wait main
+100 shot main after_events
+110 START

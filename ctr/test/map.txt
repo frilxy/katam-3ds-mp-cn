@@ -25,13 +25,13 @@
 1870 hold ZL+ZR+START+SELECT
 1874 hold -
 1930 shot game map_again
-1940 touch 248 224
+1940 touch 268 224
 2000 shot game small
-2010 touch 248 224
+2010 touch 268 224
 2070 shot game large
-2080 touch 200 224
+2080 touch 230 224
 2140 shot game world
-2150 touch 200 224
+2150 touch 230 224
 2210 shot game area
 2220 drag 160 60 5
 2250 warp 101 3 7

@@ -4,7 +4,7 @@
  *   test_diag session DIR FRAMES [BREAK]  a 2-player toy game through net/rollback.c; the state is
  *                                         disturbed once at frame BREAK
  *   test_diag startup DIR [play|crash] [FRAMES]     with DIAG_TEST_DISK_MS for a slow card
- *   test_diag overflow|threads|crash|hang|hangcrash|boundary|torn|rotate|long|flood|slow DIR
+ *   test_diag overflow|threads|crash|hang|hangcrash|stopping|boundary|torn|rotate|long|flood|slow DIR
  *   test_diag link DIR SECONDS yes|no|silent [no-report|online|online-too|forget]     DIAG_TEST_PORTS: the computers
  *   test_diag x25519 -         lines of "secret point" on stdin
  *   test_diag bench DIR
@@ -581,6 +581,29 @@ int main(int argc, char **argv)
         }
         clock_frames(f, 100);
         diag_shutdown();
+    } else if (IS("stopping")) {    /* the link thread is inside a call that takes 1.5 s */
+        setenv("DIAG_TEST_STUCK_MS", "1500", 1);
+        start(0, 1);
+        CHECK(diag_link_stop_within(0) == 1);       /* was never on */
+        for (int round = 0; round < 2; round++) {
+            diag_link_start();
+            port_sleep_ms(100);
+            uint64_t t = port_time();
+            CHECK(diag_link_stop_within(100) == 0);
+            CHECK(port_time() - t >= 90 * 10000 && port_time() - t < 700 * 10000);
+            CHECK(diag_link_status() != DIAG_LINK_OFF);
+            diag_link_start();                      /* does nothing: it must not take back the stop */
+            CHECK(diag_link_stop_within(0) == 0);
+            if (round) diag_link_stop();
+            else CHECK(diag_link_stop_within(10000) == 1);
+            CHECK(port_time() - t < 5000 * 10000);
+            CHECK(diag_link_status() == DIAG_LINK_OFF && diag_link_stop_within(0) == 1);
+        }
+        diag_link_start();
+        port_sleep_ms(100);
+        CHECK(diag_link_stop_within(0) == 0);
+        diag_shutdown();                            /* finishes it too */
+        CHECK(diag_link_status() == DIAG_LINK_OFF);
     } else if (IS("x25519")) {
         char line[200];
         uint8_t k[32], u[32], o[32];

@@ -17,6 +17,7 @@ typedef struct {
     uint32_t game;  // the session it was made in, see START in docs/PROTOCOL.md. 0 = not known
     uint32_t frame; // the confirmed frame of that session
     uint32_t refused; // a shared save the player did not want to continue; 0 = none
+    uint32_t played;  // counts the online sessions of this console: the higher one was played last. 0 = not known
     int befores;
     uint32_t before[SAVEINFO_BEFORE]; // the saves its sessions began with, newest first
     char names[64]; // who played, "Ann, Ben and Cleo"
@@ -43,12 +44,17 @@ SaveOrder saveinfo_compare(uint32_t own_crc, const SaveInfo *own, uint32_t share
 // Files. path ends in .sav.
 bool saveinfo_load(const char *path, uint32_t crc, SaveInfo *i); // false, and i->ok = false: missing, damaged, or for another save
 bool saveinfo_store(const char *path, const SaveInfo *i);
-// A second copy under the first free name of <path without .sav>-kept-N.sav.
-bool saveinfo_keep(const char *path, const void *save, size_t len, const SaveInfo *i);
+bool saveinfo_read(const char *path, SaveInfo *i); // the same, whatever save it belongs to
+// A second copy under the first free name of <path without .sav>-kept-N.sav. i may be NULL.
+// made (SAVEINFO_PATH, may be NULL): that name, "" if there is none.
+#define SAVEINFO_PATH 128
+bool saveinfo_keep(const char *path, const void *save, size_t len, const SaveInfo *i, char *made);
 
 // The saves of one online session. begun and info belong to saveinfo_write().
 typedef struct {
     uint32_t base, game;
+    uint32_t refused;  // a shared save that lay there and was not chosen; 0 = none
+    const char *other; // the online save that this session does not write, or NULL
     char names[64];
     bool begun;
     SaveInfo info;

@@ -1,0 +1,10 @@
+0 trace 1200
+20 DOWN
+30 A
+40 A
+41 wait lobby
+120 B
+121 wait online
+140 B
+141 wait main
+160 START

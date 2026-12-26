@@ -134,7 +134,8 @@ void port_sleep_ms(uint32_t ms);
 int port_init(void);
 void port_exit(void);
 int port_start_thread(int which, void (*fn)(void), int core);  /* 0 writer, 1 link */
-void port_join_thread(int which);
+enum { FOREVER = -1 };
+int port_join_thread(int which, int ms);         /* 1 = it has ended, or there is none; 0 = still running after ms */
 void port_thread_enter(struct thread_slot *s);  /* exception handler, stack limits */
 /* Copies up to cap bytes of stack around the thread's last known position. */
 uint32_t port_copy_stack(struct thread_slot *s, void *dst, uint32_t cap, uint64_t *addr);

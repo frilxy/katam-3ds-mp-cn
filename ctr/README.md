@@ -23,7 +23,7 @@ This is an unofficial fan project. It contains no game data: you need your own c
 
 A newer `.cia` installs over the old one. Your saves and settings stay.
 
-**Speed test** in Settings takes about a minute and says how fast the console runs the game. The result is
+**Speed test** in Settings takes up to 90 seconds and says how fast the console runs the game. The result is
 also in `/3ds/katam/speedtest.txt`.
 
 ## Play
@@ -34,19 +34,22 @@ new room. To go back to the menu, open the log with ZL + ZR + START + SELECT and
 **Multiplayer** is for 2 to 4 consoles over the internet or your own network. It needs a server: one person runs it on a computer, see
 `server/README.md`.
 
-Online games have their own saves. Player 1's online save is shared at the start, and everybody plays on from it.
-If player 1 leaves, the others go on, and their progress stays on their consoles. When you then start a game as player 1
-and your console holds such a group game that may be newer than your own, the app asks which one to continue. The
-other one is never deleted: it stays on the SD card as `online-kept-1.sav`, `-2` and so on.
+**Saves.** Multiplayer never writes to your single player save. The first player in the lobby chooses which game is
+played, and the app has already picked the likely one: the multiplayer game you played before, or, the first time, a copy of the
+single player file that got furthest. The progress is saved on every console, so any of you can be the first player next time.
 
-The menus work with the buttons and by touch.
+To go on alone with a multiplayer game, choose **Settings**, **Copy save**, then one of your three files. The save as it
+was before stays on the SD card as `single-kept-1.sav`, `-2` and so on. To use one again, rename it to `single.sav`.
+Multiplayer games that make room for another one stay too, as `online-kept-1.sav` and so on.
 
-1. Choose **Multiplayer**, then **Enter server address**, and type what the host gives you. It looks like
+The menus work with the buttons and by touch. Their pictures, music and sounds come from your ROM.
+
+1. Choose **Multiplayer**, then **Enter address**, and type what the host gives you. It looks like
    `203.0.113.5`, sometimes with a port: `203.0.113.5:27885`. The app remembers it.
 2. Choose **Connect**. The first time, it asks for a nametag of 1 to 12 letters.
-3. When everyone is in the lobby, the first player presses START.
+3. When everyone is in the lobby, the first player chooses the game, if it is not the right one already, and presses START.
 
-Everyone needs the same version of this app. The game continues from the first player's online save.
+Everyone needs the same version of this app.
 During an online game HOME and sleep mode are off, so use **Leave game** in the log to stop. If somebody leaves,
 the computer plays that Kirby.
 
@@ -71,8 +74,7 @@ have been there, orange if not.
 | X | picture: Wide, Classic 1.5x or Classic 1x |
 | ZL + ZR + START + SELECT | switches the bottom screen between the map and the log |
 
-**Wide** shows more of the level at the original pixel size. In small rooms it is enlarged so that it fills
-the screen. The title and some other screens use the classic picture.
+**Wide** fills the whole screen at the original pixel size, in every room and menu, so you see more of the level.
 
 The log also has the buttons **Report problem** and **Leave game**. Drag it to scroll back; **To live**
 returns to the newest line.

@@ -1,9 +1,14 @@
 /* The app's link_if.h on top of diag.h. */
+#include <stdbool.h>
+#include <stdint.h>
 #include "diag.h"
 #include "link_if.h"
 
+bool link_stop_within(uint32_t ms);
+
 void link_start(void) { diag_link_start(); }
 void link_stop(void) { diag_link_stop(); }
+bool link_stop_within(uint32_t ms) { return diag_link_stop_within(ms) != 0; }
 
 const char *link_status_text(void) { return diag_link_text(); }
 int link_number(void) { return (int)diag_link_number(); }

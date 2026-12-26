@@ -27,6 +27,7 @@
 1620 touch 82 210
 1630 hold -
 1640 B
+1648 UP
 1655 A
 1700 START
 1720 hold A

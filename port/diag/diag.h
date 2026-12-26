@@ -131,6 +131,9 @@ int diag_last_run_failed(void);     /* 1: the previous run did not end cleanly; 
  * for the thread, normally below 0.1 s. The other calls return at once. */
 void diag_link_start(void);
 void diag_link_stop(void);
+/* Waits at most ms. 1: it has ended or was off. 0: still ending; the status is not OFF, start does nothing, and
+ * a later stop finishes it. The network must stay up until then. */
+int diag_link_stop_within(uint32_t ms);
 int diag_link_status(void);
 const char *diag_link_text(void);                   /* the status as one short sentence */
 int32_t diag_link_number(void);                     /* 0..999999, or -1: nothing to confirm */

@@ -3,6 +3,7 @@
 // port/diag/link_app.c. Called from the main thread; only link_stop() may wait.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef enum {
     LINK_OFF,       // not started
@@ -19,6 +20,8 @@ typedef enum {
 // before taking it down, and also before sleep, HOME and exit.
 void link_start(void);
 void link_stop(void); // waits for the thread, normally below 0.1 s
+// Asks the thread to stop and waits at most so long. False: it is still ending, and one of the two has to be called again.
+bool link_stop_within(uint32_t ms);
 LinkState link_state(void);
 const char *link_status_text(void);      // one short sentence, never NULL
 int link_number(void);                   // 0..999999 while a number waits for an answer, otherwise -1

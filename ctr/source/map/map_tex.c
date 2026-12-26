@@ -74,6 +74,7 @@ static int back_row;
 static Lz lz;
 static KirbyView head_shown[MAP_PLAYERS];
 static bool head_valid[MAP_PLAYERS];
+static Box head_box[MAP_PLAYERS], title_box[2];
 
 // --- Places in the atlas --------------------------------------------------------
 
@@ -89,7 +90,10 @@ Box cell_badge(int area) { return (Box){48 + area * 16, 88, 11, 8}; }
 Box cell_exit(int dir, bool fresh) { return (Box){(dir + fresh * 8) * 16, 96, 16, 16}; }
 Box cell_tag(int slot) { return (Box){slot * 80, 112, 80, 16}; }
 Box cell_note(int line) { return (Box){line * 144, 128, 144, 16}; }
-Box cell_button(int b) { return (Box){b * 48, 144, 48, 32}; }
+Box cell_button(int b) {
+    static const uint16_t x[BTN_COUNT] = {0, 48, 136, 184}, w[BTN_COUNT] = {41, 82, 41, 30};
+    return (Box){x[b], 144, w[b], 32}; // AREA takes the place of two
+}
 
 // --- Pixels -----------------------------------------------------------------------
 
@@ -117,6 +121,21 @@ static void clear(Box c) {
         for (int x = c.x; x < c.x + c.w; x++) *texel(x, y) = 0;
     touch_cell(c);
 }
+
+static Box visible(Box c) { // the pixels in use, from the corner of the cell
+    int x0 = c.w, y0 = c.h, x1 = 0, y1 = 0;
+    for (int y = 0; y < c.h; y++)
+        for (int x = 0; x < c.w; x++) {
+            if (!*texel(c.x + x, c.y + y)) continue;
+            if (x < x0) x0 = x;
+            if (y < y0) y0 = y;
+            if (x >= x1) x1 = x + 1;
+            if (y >= y1) y1 = y + 1;
+        }
+    return x1 ? (Box){x0, y0, x1 - x0, y1 - y0} : (Box){0, 0, 0, 0};
+}
+Box tex_head_box(int slot) { return head_box[slot]; }
+Box tex_title_box(bool world) { return title_box[world]; }
 
 // A 4 bpp tile with the flip bits of a tilemap entry. Colour 0 is left out if `see_through`.
 static void tile4(uint16_t *out, const uint8_t *px, unsigned entry, const uint16_t pal[16], bool see_through) {
@@ -352,6 +371,7 @@ bool tex_step(void) {
         break;
     case STEP_TITLE:
         ui_tiles(cell_title(false), UI_AREA_MAP, 4, 0, rd32(TITLES + 4u * (view.area - 1u)), 0x140);
+        title_box[0] = visible(cell_title(false));
         step = STEP_READY;
         break;
     case STEP_READY:
@@ -388,6 +408,7 @@ bool tex_heads(const KirbyView k[MAP_PLAYERS]) {
         head_colours(&k[s], pal);
         sprite_draw(rd_anim(HEADS + 4u * k[s].ability), pal, c, c.x + HEAD_X, c.y + HEAD_Y);
         if (hat.anim) sprite_draw(hat, NULL, c, c.x + HEAD_X, c.y + HEAD_Y);
+        head_box[s] = visible(c);
         return true;
     }
     return false;
@@ -418,25 +439,26 @@ int tex_text(Box cell, const char *s, const uint8_t *rgb) {
 
 // A blue button: the corners of the game's SELECT sign with a longer and higher middle.
 static void draw_button(int b, const char *s) {
-    enum { W = 46, H = 24 };
     Box c = cell_button(b), sign = {0, 176, 48, 16}, word = {48, 176, 48, 16};
+    int left = c.x + 1, w = c.w - 2, h = c.h;
     ui_tiles(sign, UI_AREA_MAP, 0, 18, UI_TILES, 0x80);
     clear(c);
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            int cx = x < W - 1 - x ? x : W - 1 - x, cy = y < H - 1 - y ? y : H - 1 - y;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int cx = x < w - 1 - x ? x : w - 1 - x, cy = y < h - 1 - y ? y : h - 1 - y;
             uint16_t v = rgba(rd16(UI_COLOURS + 6));
             if (cx < 4 && cy < 4) v = *texel(sign.x + 9 + cx, sign.y + 1 + cy);
             else if (!cx || !cy) v = rgba(0x7FFF);
             if (cx == 3 && cy == 3) v = rgba(rd16(UI_COLOURS + 6));
-            *texel(c.x + 1 + x, c.y + 4 + y) = v;
+            *texel(left + x, c.y + y) = v;
         }
     }
-    int w = tex_text(word, s, NULL);
-    for (int y = 0; y < 11; y++)
-        for (int x = 0; x < w; x++) {
-            uint16_t v = *texel(word.x + x, word.y + y);
-            if (v) *texel(c.x + (48 - w) / 2 + x, c.y + 11 + y) = v;
+    tex_text(word, s, NULL);
+    Box ink = visible(word);
+    for (int y = 0; y < ink.h; y++)
+        for (int x = 0; x < ink.w; x++) {
+            uint16_t v = *texel(word.x + ink.x + x, word.y + ink.y + y);
+            if (v) *texel(left + (w - ink.w) / 2 + x, c.y + (h - ink.h) / 2 + y) = v;
         }
 }
 
@@ -485,6 +507,7 @@ bool tex_init(uint16_t *back_texels, uint16_t *atlas_texels) {
     memset(back, 0, 2 * MAP_BACK_W * MAP_BACK_H);
     memset(atlas, 0, 2 * MAP_ATLAS_W * MAP_ATLAS_H);
     memset(head_valid, 0, sizeof head_valid);
+    memset(head_box, 0, sizeof head_box);
     for (int i = 0; i < 64; i++) {
         int x = (i & 1) | (i >> 1 & 2) | (i >> 2 & 4), y = (i >> 1 & 1) | (i >> 2 & 2) | (i >> 3 & 4);
         zorder[i] = (uint8_t)(x + 8 * y);
@@ -517,6 +540,7 @@ bool tex_init(uint16_t *back_texels, uint16_t *atlas_texels) {
     ui_tiles(cell_side(false), UI_AREA_MAP, 0, 0, UI_TILES, 0x80);
     ui_tiles(cell_side(true), UI_AREA_MAP, 26, 0, UI_TILES, 0x80);
     ui_tiles(cell_title(true), UI_WORLD_MAP, 7, 0, UI_TILES, 0x80);
+    title_box[1] = visible(cell_title(true));
     draw_signs();
     dirty(MAP_TEX_ATLAS, 0, MAP_ATLAS_H);
     dirty(MAP_TEX_BACK, 0, MAP_BACK_H);

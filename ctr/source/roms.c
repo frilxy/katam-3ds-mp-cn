@@ -68,3 +68,10 @@ void rom_message(RomStatus st, const RomInfo *info, char *out, size_t out_size) 
         break;
     }
 }
+
+void memory_message(const char *error, char *out, size_t out_size) {
+    int n = 0; // the first sentence, without what is in brackets
+    while (error[n] && n < 76 && strncmp(error + n, " (", 2) && strncmp(error + n, ". ", 2) && strcmp(error + n, ".")) n++;
+    snprintf(out, out_size, "The game's memory could not be set up. It needs a recent Luma3DS, with the plugin loader off "
+             "(L + D-Pad down + SELECT).\n\n%.*s", n, error);
+}

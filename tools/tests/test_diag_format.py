@@ -18,6 +18,27 @@ def quiet_report(log, **kw):
 
 
 class Format(unittest.TestCase):
+    def test_times(self):
+        """The clocks of two cores differ a little, and the stamps of the records wrap."""
+        for uptime in (60, 3400, 100000):
+            for skew in (20, 0, -20):
+                with self.subTest(uptime=uptime, skew=skew):
+                    d = util.console("clock", uptime, skew, program=util.PROGRAM.with_name("test_card"))
+                    logs = [diag.load(p) for p in util.files(d / "diag")]
+                    games = [g for g in logs if g.header["kind"] == "game"]
+                    self.assertEqual(len(games), 2)
+                    for g, starts in zip(games, ((0, 2400, 38400), (38401, 38401, 38401))):
+                        self.assertEqual(g.problems, [])
+                        times = [e.time_us / 1e6 for e in g.events if e.text == "part"]
+                        self.assertEqual(len(times), 3)
+                        for at, start in zip(times, starts):
+                            self.assertTrue(start <= at < start + 8, times)
+                        self.assertEqual([f.frame for f in g.frames], list(range(90)))
+                    for g in logs:
+                        self.assertLess(int(g.header["start_us"]), 38410e6)
+                        for x in g.frames + g.events + g.sys + g.hashes:
+                            self.assertLess(x.time_us, 38410e6)
+
     def test_round_trip(self):
         """Everything the console program put in comes out again."""
         d = util.console("session", 1500)

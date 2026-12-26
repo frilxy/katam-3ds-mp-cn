@@ -16,7 +16,7 @@ void port_sleep_ms(uint32_t ms) { svcSleepThread((s64)ms * 1000000); }
 
 /* ---- threads */
 
-enum { STACK = 0x8000, HANDLER_STACK = 0x2000, HANDLERS = THREADS + 2 };
+enum { STACK = 0x8000, HANDLER_STACK = 0x4000, HANDLERS = THREADS + 2 };
 static Thread threads[2];
 static uint32_t link_dead;
 static void (*entry[2])(void);
@@ -38,12 +38,26 @@ int port_start_thread(int which, void (*fn)(void), int core)
     return threads[which] ? 0 : -1;
 }
 
-void port_join_thread(int which)
+/* In slices, because a thread that crashes meanwhile never ends. threadJoin returns 0 only if the thread has ended;
+ * its result for a timeout is not negative either. */
+int port_join_thread(int which, int ms)
 {
-    if (!threads[which] || (which == 1 && ALOAD(&link_dead))) return;
-    threadJoin(threads[which], U64_MAX);
-    threadFree(threads[which]);
-    threads[which] = 0;
+    uint64_t t0 = svcGetSystemTick(), limit = (uint64_t)(ms < 0 ? 0 : ms) * (port_tick_hz / 1000);
+    while (threads[which] && !(which == 1 && ALOAD(&link_dead))) {
+        uint64_t gone = svcGetSystemTick() - t0;
+        s64 slice = 50000000;
+        if (ms >= 0) {
+            int64_t left = gone < limit ? (int64_t)(limit - gone) * 1000 / (port_tick_hz / 1000000) : 0;
+            if (left < slice) slice = left;
+        }
+        if (!threadJoin(threads[which], (u64)slice)) {
+            threadFree(threads[which]);
+            threads[which] = 0;
+            break;
+        }
+        if (ms >= 0 && !slice) return 0;
+    }
+    return 1;
 }
 
 /* ---- crashes: the kernel starts on_exception on its own stack, in the thread that failed */

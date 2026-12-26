@@ -1,0 +1,18 @@
+0 clean
+0 black
+1 wait main
+10 touch 160 99
+20 wait online
+40 touch 160 69
+50 wait black
+60 event lid
+80 event open
+90 event home
+110 event back
+120 wait lobby
+200 shot lobby joined_after_lid
+210 B
+220 wait online
+240 B
+250 wait main
+270 START

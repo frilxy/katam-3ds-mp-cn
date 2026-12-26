@@ -28,8 +28,9 @@ extern Art art;
 
 void art_simple(void);
 bool art_from_rom(const MapMemory *mem); // false: not a ROM this knows, all stays as it is
-bool art_step(int step); // then from 0 on until false; each takes a part of a frame
-bool art_page(unsigned index, uint8_t *px, int rows); // a screen of the game, 240 pixels wide
+void art_rom(void); // all pieces, after art_from_rom()
+bool art_page_open(unsigned index);     // a screen of the game, 240 pixels wide. False: there is none
+void art_page_part(Box b, uint8_t *px); // of the one opened last
 void art_sprite(Pic *to, unsigned anim, unsigned variant, int frame, int x, int y);
 void art_scene(int tex, int width, int ground, int from, int to); // landscape, and clouds from `ground` on; rows from..to-1
 void art_logo(int x, int y);
@@ -40,7 +41,10 @@ void art_chain(int tex, int from, int to);
 enum { CLEAN_TOP = UI_TEX_COUNT, CLEAN_LOW, DRAW_COUNT }; // the empty scenes, kept in ordinary memory
 #define WHITE_ RGB5(31, 31, 31)
 void draw_use(uint16_t *const texels[UI_TEX_COUNT], uint16_t *spare);
+void draw_only(int tex, uint16_t *to, Box b); // from now on `tex` means `to`, and only b of it is drawn
+Box draw_cut(Box b); // the part of it that is drawn; w = 0: none
 void put(int tex, int x, int y, uint16_t colour);
+void put_row(int tex, int x, int y, const uint16_t *colour, int n); // the same for n of them, much faster
 void fill(int tex, Box b, uint16_t colour);
 void wipe(int tex, Box b); // to see-through
 void shade(int tex, Box b); // half as bright
@@ -49,9 +53,20 @@ void stretch_bar(int tex, const Pic *p, int cap, int end, int x, int y, int w, c
 void stretch_box(int tex, const Pic *p, int side, int top, int bottom, Box to, const uint16_t *pal);
 
 // --- ui_font.c
-typedef enum { FONT_TEXT, FONT_BAR, FONT_SMALL } Font;
+// Each kind of text has one typeface, as in the game. All but FONT_TEXT and FONT_SMALL show capitals only.
+typedef enum {
+    FONT_TEXT,   // running text in windows; names, addresses and words in the fields of a bar
+    FONT_ENTRY,  // what stands on a bar: START GAME
+    FONT_TITLE,  // in the banner of a page: GAME SELECT
+    FONT_FOOT,   // the line at the foot of the top screen: ADVENTURE WITH 4 KIRBYS!
+    FONT_BUTTON, // the choices in a box: ONE PLAYER
+    FONT_VALUE,  // percentages in the fields of a bar: 100%
+    FONT_SMALL,  // nametags over the game, and the START key
+} Font;
 void font_simple(void);
-bool font_step(bool first); // letters of the ROM, a page each time until false
+void font_rom(void); // the letters of the ROM, over the simple ones
+int font_ink(Font f); // height of a capital; it begins at the y of the text
+bool font_has(Font f, const char *s); // all letters of it
 int font_width(Font f, const char *s);
 int font_width_n(Font f, const char *s, size_t n);
 int font_draw(int tex, Font f, int x, int y, const char *s, uint16_t ink, int edge); // edge: colour, or -1. Returns the width

@@ -99,6 +99,33 @@ FileResult file_load(const char *path, void *buf, size_t cap, size_t *len) {
     return r;
 }
 
+static bool has_size(const char *path, size_t size) {
+    struct stat st;
+    return stat(path, &st) == 0 && (size_t)st.st_size == size;
+}
+
+FileResult file_load_exact(const char *path, void *buf, size_t size, bool *aside) {
+    char fresh[PATH_LEN], bak[PATH_LEN];
+    size_t len;
+    if (aside) *aside = false;
+    FileResult r = file_load(path, buf, size, &len);
+    if (r == FILE_OK && len != size) r = FILE_BAD_SIZE;
+    if (r == FILE_OK || r == FILE_IO_ERROR) return r;
+    if (!with_suffix(fresh, path, ".new") || !with_suffix(bak, path, ".bak")) return FILE_IO_ERROR;
+    const char *good = has_size(bak, size) ? bak : has_size(fresh, size) ? fresh : NULL;
+    if (!good) return r;
+    if (good == bak && exists(fresh)) remove(fresh); // else repair() would prefer it after a cut
+    if (step()) return FILE_IO_ERROR;
+    if (r == FILE_BAD_SIZE) {
+        if (!file_set_aside(path)) return FILE_IO_ERROR;
+        if (aside) *aside = true;
+    }
+    if (step()) return FILE_IO_ERROR;
+    if (rename(good, path) != 0) return FILE_IO_ERROR;
+    r = file_load(path, buf, size, &len);
+    return r == FILE_OK && len != size ? FILE_IO_ERROR : r;
+}
+
 bool file_set_aside(const char *path) {
     char bad[PATH_LEN];
     if (!with_suffix(bad, path, ".bad")) return false;

@@ -5,18 +5,40 @@
 
 enum { TOP = UI_TEX_TOP, LOW = UI_TEX_BOTTOM, SPR = UI_TEX_SPRITES };
 enum { TOP_W = 400, LOW_W = 320, H = 240, FOOT_Y = 216, GROUND = 176, LOW_GROUND = 200, FEET = 206 };
+
+// The measures of every page.
+enum {
+    GAP = 6,                            // between things of one group
+    SPACE = 12,                         // between groups, and at the edges of the screen
+    PITCH = BAR_H + GAP,                // bars, also those of the players
+    BLOCK_W = LOW_W - 2 * SPACE,        // all that is on the bottom screen, and the windows on the top one
+    WIDE_W = TOP_W - 2 * SPACE,         // the lobby on the top screen
+    BUTTON_H = 30,
+    BUTTON_W = (BLOCK_W - GAP) / 2,     // two fill the block; one alone is as wide, in the middle
+    BUTTON_Y = H - SPACE - BUTTON_H,    // all else on the bottom screen is centred above it, with or without buttons
+    STAR_IN = 16, STAR_X = SPACE - 4, KIRBY_IN = 28, // room for them at the left end of a bar, within the block
+    STAGE_Y = BAR_H + SPACE,            // the top screen between the banner and the ground
+    STAGE_H = GROUND - SPACE - STAGE_Y,
+    PEOPLE_H = MAP_PLAYERS * PITCH - GAP,
+    LINE = 16, INK = 12,                // running text: pitch, and height of a capital
+    PAD = 10, FRAME_PAD = 18,           // from the edge of a window to the letters, on all sides
+};
 enum { WALK_SHOTS = 10, STAR_SHOTS = 5, SHOT_STAND = 40, SHOT_STAR = 44, CELL = 32 };
 #define PALE RGB5(27, 27, 28)
 #define ALARM RGB5(23, 3, 4)
 #define SUN RGB5(31, 27, 8)
 
-static uint16_t *const *tex;
+static uint16_t *tex[UI_TEX_COUNT];
 static uint16_t *spare;
 static bool rom_art;
 static UiView now;
 static bool drawn; // a picture is in the textures
 static bool redo;  // it is not the one of `now`
-static int loading; // step of ui_art_step(), 0 = none. Until the last one the old picture stays
+// UI_PLAY is drawn in cells: into the texture of the top screen, which nobody sees then, and over to the
+// bottom one when all are done.
+enum { CELL_X = 160, CELL_Y = 8, CELLS_X = LOW_W / CELL_X, CELLS = CELLS_X * H / CELL_Y };
+static uint64_t undrawn, changed; // a bit for each cell. changed: the bottom texture does not have it yet
+static bool fresh; // the page has not been on the screen yet
 static uint32_t frame;
 static int held; // what the finger is on
 static bool was_down;
@@ -41,7 +63,7 @@ static void draw_star(Box c) { // the cursor without a ROM
         static const uint8_t half[16] = {1, 1, 2, 2, 3, 8, 7, 6, 5, 4, 5, 5, 6, 6, 4, 2};
         for (int x = -half[y]; x < half[y]; x++) {
             bool notch = y > 11 && (x < 0 ? -x : x + 1) < (y - 11) * 2 - 1;
-            if (!notch) put(SPR, c.x + 16 + x, c.y + 8 + y, x == -half[y] || x == half[y] - 1 || !y ? RGB5(31, 21, 4) : WHITE_);
+            if (!notch) put(SPR, c.x + 16 + x, c.y + 9 + y, x == -half[y] || x == half[y] - 1 || !y ? RGB5(31, 21, 4) : WHITE_);
         }
     }
 }
@@ -79,22 +101,33 @@ static int step_of_walk(uint32_t t) {
 
 // --- Parts --------------------------------------------------------------------------
 
+#ifndef __3DS__
+char ui_misfit[256]; // for the test: a text that was cut off, or lacks a letter
+#endif
+static void must_fit(bool fits, const char *text) {
+#ifndef __3DS__
+    if (!fits) snprintf(ui_misfit, sizeof ui_misfit, "%s", *text ? text : "(empty)");
+#else
+    (void)fits, (void)text;
+#endif
+}
+
+static int middle_of(int h, Font f) { return (h + 1 - font_ink(f)) / 2; } // where letters begin in something h high
+
 static void foot(const char *s) {
     if (!*s) return;
+    const int w = font_width(FONT_FOOT, s);
+    must_fit(w <= TOP_W - 2 * SPACE && font_has(FONT_FOOT, s), s);
     fill(TOP, (Box){0, FOOT_Y, TOP_W, H - FOOT_Y}, art.head_pal[1]);
-    Font f = font_width(FONT_TEXT, s) <= TOP_W - 16 ? FONT_TEXT : FONT_SMALL;
-    font_draw(TOP, f, (TOP_W - font_width(f, s)) / 2, f == FONT_TEXT ? FOOT_Y + 4 : FOOT_Y + 8, s, WHITE_, -1);
+    font_draw(TOP, FONT_FOOT, (TOP_W - w) / 2, FOOT_Y + middle_of(H - FOOT_Y, FONT_FOOT), s, WHITE_, -1);
 }
 
 static void head(UiIcon icon, const char *s) {
-    char caps[28];
-    int i = 0;
-    for (; s[i] && i < 27; i++) caps[i] = (char)(s[i] >= 'a' && s[i] <= 'z' ? s[i] - 32 : s[i]);
-    caps[i] = 0;
-    int w = HEAD_CAP + 2 + font_width(FONT_TEXT, caps) + 2 + HEAD_END;
+    int w = HEAD_CAP + 2 + font_width(FONT_TITLE, s) + 2 + HEAD_END;
+    must_fit(w <= TOP_W - SPACE && font_has(FONT_TITLE, s), s);
     art_chain(TOP, w - HEAD_END, TOP_W);
     stretch_bar(TOP, &art.head[icon], HEAD_CAP, HEAD_END, 0, 0, w, art.head_pal);
-    font_draw(TOP, FONT_TEXT, HEAD_CAP + 2, 6, caps, WHITE_, -1);
+    font_draw(TOP, FONT_TITLE, HEAD_CAP + 2, middle_of(BAR_H, FONT_TITLE), s, WHITE_, -1);
 }
 
 static void inset(int t, Box b, const uint16_t *pal) {
@@ -103,43 +136,64 @@ static void inset(int t, Box b, const uint16_t *pal) {
     fill(t, (Box){b.x + 1, b.y + b.h - 2, b.w - 2, 1}, pal[9]);
 }
 
+// Percentages have the digits of the file bars. All else in a field is a name, an address or a word: running text.
+static Font value_font(const char *s) {
+    const size_t digits = strspn(s, "0123456789");
+    return digits && !strcmp(s + digits, "%") ? FONT_VALUE : FONT_TEXT;
+}
+
 static void value_text(int t, Box b, const char *s, uint16_t ink, bool right) {
-    Font f = font_width(FONT_TEXT, s) <= b.w - 8 ? FONT_TEXT : FONT_SMALL;
+    const Font f = value_font(s);
     size_t n = strlen(s);
-    while (n && font_width_n(f, s, n) > b.w - 8) n--; // a very long address
-    font_draw_n(t, f, right ? b.x + b.w - 4 - font_width_n(f, s, n) : b.x + 5, f == FONT_TEXT ? b.y + 2 : b.y + 6, s, n, ink, -1);
+    must_fit(font_width(f, s) <= b.w - 8 && font_has(f, s), s);
+    while (n && font_width_n(f, s, n) > b.w - 8) n--;
+    font_draw_n(t, f, right ? b.x + b.w - 5 - font_width_n(f, s, n) : b.x + 5, b.y + middle_of(b.h - 2, f), s, n, ink, -1);
 }
 
 static uint16_t bar_ink(bool gold) { return gold ? art.bar_pal[1][1] : RGB5(9, 9, 10); }
 
-static void bar(int t, int x, int y, int w, bool gold, const char *label, const char *value) {
-    const uint16_t *pal = art.bar_pal[gold];
-    stretch_bar(t, &art.bar, BAR_CAP, BAR_END, x, y, w, pal);
-    font_draw(t, FONT_BAR, x + BAR_CAP + 6, y + 5, label, bar_ink(gold), gold ? pal[7] : PALE);
-    if (!*value) return;
-    int from = x + BAR_CAP + 6 + font_width(FONT_BAR, label) + 10, room = x + w - 12 - from;
-    int want = font_width(FONT_TEXT, value) + 12;
-    if (want < 72) want = 72;
-    if (want > room) want = room;
-    Box b = {x + w - 12 - want, y + 3, want, 18};
-    inset(t, b, pal);
-    value_text(t, b, value, gold ? WHITE_ : PALE, false);
+enum { LABEL_X = BAR_CAP + 6, VALUE_END = 12, VALUE_GAP = 12, VALUE_W = 72 };
+
+// The fields for the values are all of one width on a page.
+static int field_width(void) {
+    int most = 0;
+    for (int i = 0; i < now.rows; i++) {
+        const char *s = now.row[i].value;
+        int w = font_width(value_font(s), s) + 12;
+        if (*s && w < VALUE_W) w = VALUE_W;
+        if (*s && w > most) most = w;
+    }
+    return most;
 }
 
-static int lines_height(int lines) { return 16 + lines * 16; }
+typedef struct {
+    int lines, h;
+} Setting;
 
-static void text_box(int t, Box b, const char *s, uint16_t ink) {
-    int lines = font_wrap(-1, FONT_TEXT, 0, 0, b.w - 28, 16, 12, true, s, 0), h = lines_height(lines);
-    if (h < b.h) b.y += (b.h - h) / 2;
-    b.h = h;
-    stretch_box(t, &art.box, 10, 14, 6, b, art.box_pal);
-    font_wrap(t, FONT_TEXT, b.x + 14, b.y + 10, b.w - 28, 16, 12, true, s, ink);
+// A text with its window: not more than `most` lines.
+static Setting set_text(const char *s, int w, int pad, int most) {
+    int lines = font_wrap(-1, FONT_TEXT, 0, 0, w - 2 * pad, LINE, 20, true, s, 0);
+    must_fit(lines <= most && font_has(FONT_TEXT, s), s);
+    if (lines > most) lines = most;
+    return (Setting){lines, (lines - 1) * LINE + INK + 2 * pad};
+}
+
+// A window as high as its text, in the middle of `in`.
+static void text_box(int t, Box in, const char *s, int most, uint16_t field) {
+    uint16_t pal[16];
+    Setting set = set_text(s, in.w, PAD, most);
+    Box b = {in.x, in.y + (in.h - set.h) / 2, in.w, set.h};
+    memcpy(pal, art.box_pal, sizeof pal);
+    pal[1] = field;
+    stretch_box(t, &art.box, 10, 14, 6, b, pal);
+    font_wrap(t, FONT_TEXT, b.x + PAD, b.y + PAD, b.w - 2 * PAD, LINE, set.lines, true, s, WHITE_);
 }
 
 static void window(int t, Box b) {
     static uint16_t pal[16];
     memcpy(pal, art.bar_pal[1], sizeof pal);
     if (!rom_art) pal[3] = RGB5(31, 24, 4), pal[1] = RGB5(0, 10, 23);
+    b.w += rom_art; // the last column of the ROM's frame is empty
     stretch_box(t, &art.frame, 12, 30, 33, b, pal);
 }
 
@@ -163,7 +217,7 @@ static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
         blit(t, &art.number[i], (Box){0, 0, 33, 13}, x + 22, y + 5, own);
     } else {
         char s[3] = {'P', (char)('1' + i), 0};
-        font_draw(t, FONT_TEXT, x + 34, y + 5, s, bar_ink(p->present), p->present ? pal[7] : PALE);
+        font_draw(t, FONT_ENTRY, x + 34, y + middle_of(BAR_H, FONT_ENTRY), s, bar_ink(p->present), p->present ? pal[7] : PALE);
     }
     Box name = {x + 62, y + 3, w - 62 - 74, 18}, ping = {x + w - 68, y + 3, 56, 18};
     char s[24];
@@ -185,32 +239,31 @@ static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
 
 // --- Rows and buttons on the bottom screen --------------------------------------------
 
-static Box row_box(int i) {
-    int free = H - 8 - (now.button[0].label[0] ? 40 : 0) - (now.below[0] ? 60 : 0), pitch = now.rows <= 3 ? 48 : 38;
-    int from = 8 + (free - 8 - pitch * now.rows) / 2;
-    return (Box){32, from + i * pitch, 280, pitch};
+static int row_y(int i) { // the bar
+    int h = now.rows * PITCH - GAP + (now.below[0] ? SPACE + set_text(now.below, BLOCK_W, PAD, 9).h : 0);
+    return (BUTTON_Y - h) / 2 + i * PITCH;
 }
+static Box row_box(int i) { return (Box){SPACE, row_y(i) - GAP / 2, BLOCK_W, PITCH}; } // what a finger hits
 
 static Box button_box(int i) {
-    int n = (now.button[0].label[0] != 0) + (now.button[1].label[0] != 0);
-    if (now.kind == UI_TITLE) return (Box){LOW_W - 8 - 112, H - 8 - 32, 112, 32};
-    bool only = n == 1;
-    return (Box){only ? 86 : 8 + i * 156, H - 8 - 44, 148, 44};
+    bool only = !now.button[0].label[0] || !now.button[1].label[0];
+    return (Box){only ? (LOW_W - BUTTON_W) / 2 : SPACE + i * (BUTTON_W + GAP), BUTTON_Y, BUTTON_W, BUTTON_H};
 }
 
 static void button(int i) {
     const UiButton *b = &now.button[i];
     Box at = button_box(i);
     if (!b->label[0]) return;
-    int key = b->key == 'S' ? 50 : b->key ? 23 : 0, w = key + font_width(FONT_TEXT, b->label);
+    int key = b->key == 'S' ? 50 : b->key ? 23 : 0, w = key + font_width(FONT_BUTTON, b->label);
+    must_fit(w <= BUTTON_W - 2 * PAD && font_has(FONT_BUTTON, b->label), b->label);
     uint16_t pal[16];
     memcpy(pal, art.box_pal, sizeof pal);
     if (b->dim) pal[1] = RGB5(11, 11, 12), pal[2] = RGB5(20, 20, 20);
     if (held == UI_BUTTON + i && !b->dim) pal[1] = RGB5(31, 22, 0), pal[2] = WHITE_;
     stretch_box(LOW, &art.box, 10, 14, 6, at, pal);
-    int x = at.x + (at.w - w) / 2, y = at.y + (at.h - 12) / 2;
-    if (key) disc(LOW, x, y - 2, b->key, b->dim);
-    font_draw(LOW, FONT_TEXT, x + key, y, b->label, b->dim ? RGB5(22, 22, 22) : WHITE_, -1);
+    int x = at.x + (at.w - w) / 2;
+    if (key) disc(LOW, x, at.y + 7, b->key, b->dim);
+    font_draw(LOW, FONT_BUTTON, x + key, at.y + 7 + middle_of(15, FONT_BUTTON), b->label, b->dim ? RGB5(22, 22, 22) : WHITE_, -1);
 }
 
 // --- Whole screens ---------------------------------------------------------------------
@@ -224,7 +277,7 @@ static void progress_bar(int y, int percent) {
     enum { W = 82 };
     int x = (TOP_W - 184) / 2;
     const uint16_t *pal = art.bar_pal[1];
-    char s[8];
+    char s[16];
     if (percent > 100) percent = 100;
     snprintf(s, sizeof s, "%d%%", percent);
     stretch_bar(TOP, &art.bar, BAR_CAP, BAR_END, x, y, 184, pal);
@@ -237,16 +290,17 @@ static void progress_bar(int y, int percent) {
 
 static void draw_screen(void);
 
+static const Box lobby_text = {SPACE, STAGE_Y + PEOPLE_H + SPACE, WIDE_W, FOOT_Y - SPACE - (STAGE_Y + PEOPLE_H + SPACE)};
+
+static Box alert_box(void) { // where the Kirbys walk
+    if (now.kind == UI_LOBBY) return lobby_text;
+    int h = set_text(now.alert, BLOCK_W, PAD, 4).h;
+    return (Box){(TOP_W - BLOCK_W) / 2, FOOT_Y - SPACE - h, BLOCK_W, h};
+}
+
 static void draw_top(void) {
     draw_screen();
-    if (!now.alert[0] || now.kind == UI_BLACK) return;
-    uint16_t pal[16];
-    int lines = font_wrap(-1, FONT_TEXT, 0, 0, 292, 16, 5, true, now.alert, 0), h = lines_height(lines);
-    Box b = {40, FOOT_Y - 4 - h, 320, h}; // where the Kirbys walk, over no control
-    memcpy(pal, art.box_pal, sizeof pal);
-    pal[1] = ALARM;
-    stretch_box(TOP, &art.box, 10, 14, 6, b, pal);
-    font_wrap(TOP, FONT_TEXT, b.x + 14, b.y + 10, b.w - 28, 16, 5, true, now.alert, WHITE_);
+    if (now.alert[0] && now.kind != UI_BLACK) text_box(TOP, alert_box(), now.alert, now.kind == UI_LOBBY ? 2 : 4, ALARM);
 }
 
 static void draw_screen(void) {
@@ -265,35 +319,52 @@ static void draw_screen(void) {
     }
     head(now.icon, now.title);
     if (now.kind == UI_LOBBY) {
-        for (int i = 0; i < MAP_PLAYERS; i++) player_bar(TOP, i, &now.player[i], 48, 32 + i * 32, 336);
-        if (now.progress >= 0) progress_bar(166, now.progress);
+        for (int i = 0; i < MAP_PLAYERS; i++) player_bar(TOP, i, &now.player[i], SPACE + KIRBY_IN, STAGE_Y + i * PITCH, WIDE_W - KIRBY_IN);
+        if (now.progress >= 0) progress_bar(lobby_text.y + (lobby_text.h - BAR_H) / 2, now.progress);
+        else if (now.text[0]) text_box(TOP, lobby_text, now.text, 2, art.box_pal[1]);
         return;
     }
+    Box stage = {(TOP_W - BLOCK_W) / 2, STAGE_Y, BLOCK_W, STAGE_H};
+    if (now.alert[0]) stage.h = alert_box().y - SPACE - STAGE_Y;
     if (now.kind == UI_NUMBER) {
+        enum { SCALE = 5, NUMBER_H = 2 * FRAME_PAD + INK + SPACE + SCALE * INK };
         char s[12];
         snprintf(s, sizeof s, "%03d %03d", now.number / 1000 % 1000, now.number % 1000);
-        window(TOP, (Box){40, 36, 320, 132});
-        font_wrap(TOP, FONT_TEXT, 60, 52, 280, 16, 2, true, now.text, WHITE_);
-        font_big(TOP, (TOP_W - font_big_width(5, s)) / 2, 84, 5, s, SUN, art.bar_pal[1][5]);
+        stage.y += (stage.h - NUMBER_H) / 2, stage.h = NUMBER_H;
+        window(TOP, stage);
+        font_wrap(TOP, FONT_TEXT, stage.x + FRAME_PAD, stage.y + FRAME_PAD, BLOCK_W - 2 * FRAME_PAD, LINE, 1, true, now.text, WHITE_);
+        font_big(TOP, (TOP_W - font_big_width(SCALE, s)) / 2, stage.y + FRAME_PAD + INK + SPACE, SCALE, s, SUN, art.bar_pal[1][5]);
         return;
     }
     if (now.kind == UI_ASK) {
-        int lines = font_wrap(-1, FONT_TEXT, 0, 0, 268, 18, 7, true, now.text, 0), h = lines * 18 + 32 < 72 ? 72 : lines * 18 + 32;
-        window(TOP, (Box){48, 32 + (140 - h) / 2, 304, h});
-        font_wrap(TOP, FONT_TEXT, 66, 32 + (140 - lines * 18) / 2 + 3, 268, 18, 7, true, now.text, WHITE_);
+        Setting t = set_text(now.text, BLOCK_W, FRAME_PAD, 5);
+        stage.y += (stage.h - t.h) / 2, stage.h = t.h;
+        window(TOP, stage);
+        font_wrap(TOP, FONT_TEXT, stage.x + FRAME_PAD, stage.y + FRAME_PAD, BLOCK_W - 2 * FRAME_PAD, LINE, t.lines, true, now.text, WHITE_);
         return;
     }
-    if (now.text[0]) text_box(TOP, (Box){40, 32, 320, now.progress >= 0 ? 100 : 140}, now.text, WHITE_);
-    if (now.progress >= 0) progress_bar(144, now.progress);
+    int bar = now.progress >= 0 ? SPACE + BAR_H : 0, h = now.text[0] ? set_text(now.text, BLOCK_W, PAD, 7).h : 0, y = stage.y + (stage.h - h - bar) / 2;
+    if (h) text_box(TOP, (Box){stage.x, y, BLOCK_W, h}, now.text, 7, art.box_pal[1]);
+    if (bar) progress_bar(y + h + SPACE, now.progress);
 }
 
 static void draw_row(int i) {
-    Box b = row_box(i);
-    bool on = held >= UI_ROW && held < UI_BUTTON ? held == i : i == now.cursor;
-    bar(LOW, b.x, b.y + (b.h - BAR_H) / 2, b.w, on, now.row[i].label, now.row[i].value);
+    const char *label = now.row[i].label, *value = now.row[i].value;
+    int x = SPACE + STAR_IN, y = row_y(i), w = BLOCK_W - STAR_IN;
+    bool gold = held >= UI_ROW && held < UI_BUTTON ? held == i : i == now.cursor;
+    const uint16_t *pal = art.bar_pal[gold];
+    const int field = field_width();
+    must_fit(font_width(FONT_ENTRY, label) <= w - LABEL_X - VALUE_END - (*value ? VALUE_GAP + field : 0) && font_has(FONT_ENTRY, label), label);
+    stretch_bar(LOW, &art.bar, BAR_CAP, BAR_END, x, y, w, pal);
+    font_draw(LOW, FONT_ENTRY, x + LABEL_X, y + middle_of(BAR_H, FONT_ENTRY), label, bar_ink(gold), gold ? pal[7] : PALE);
+    if (!*value) return;
+    Box b = {x + w - VALUE_END - field, y + 3, field, 18};
+    inset(LOW, b, pal);
+    value_text(LOW, b, value, gold ? WHITE_ : PALE, true);
 }
 
-static void draw_player(int i) { player_bar(LOW, i, &now.player[i], 32, 8 + i * 28, 280); }
+static Box play_box(int i) { return (Box){SPACE, SPACE + i * PITCH, BLOCK_W, BAR_H}; }
+static void draw_player(int i) { player_bar(LOW, i, &now.player[i], play_box(i).x, play_box(i).y, play_box(i).w); }
 
 static bool anyone(const UiView *v) {
     bool any = false;
@@ -302,18 +373,13 @@ static bool anyone(const UiView *v) {
 }
 
 // Between the players and the buttons of UI_PLAY: a problem, else a question or a hint.
-static const Box middle = {8, 120, 304, 64};
+static Box middle(void) {
+    const int h = BUTTON_Y - SPACE - PEOPLE_H;
+    return (Box){SPACE, anyone(&now) ? BUTTON_Y - h : (BUTTON_Y - h) / 2, BLOCK_W, h};
+}
 static void draw_middle(void) {
     const char *s = now.alert[0] ? now.alert : now.below;
-    if (!*s) return;
-    uint16_t pal[16];
-    memcpy(pal, art.box_pal, sizeof pal);
-    if (now.alert[0]) pal[1] = ALARM;
-    bool small = font_wrap(-1, FONT_TEXT, 0, 0, middle.w - 28, 16, 9, true, s, 0) > 3;
-    int lines = font_wrap(-1, small ? FONT_SMALL : FONT_TEXT, 0, 0, middle.w - 28, 12, 4, true, s, 0), h = small ? 16 + lines * 12 : lines_height(lines);
-    Box b = {middle.x, middle.y + (middle.h - h) / 2, middle.w, h};
-    stretch_box(LOW, &art.box, 10, 14, 6, b, pal);
-    font_wrap(LOW, small ? FONT_SMALL : FONT_TEXT, b.x + 14, b.y + 10, b.w - 28, small ? 12 : 16, 4, true, s, WHITE_);
+    if (*s) text_box(LOW, middle(), s, anyone(&now) ? 2 : 3, now.alert[0] ? ALARM : art.box_pal[1]);
 }
 
 static void draw_low(void) {
@@ -323,18 +389,11 @@ static void draw_low(void) {
         return;
     }
     restore(LOW);
-    if (now.kind == UI_PLAY) {
-        for (int i = 0; i < MAP_PLAYERS && anyone(&now); i++) draw_player(i);
-        draw_middle();
-        for (int i = 0; i < UI_BUTTONS; i++) button(i);
-        return;
-    }
     for (int i = 0; i < now.rows; i++) draw_row(i);
     for (int i = 0; i < UI_BUTTONS; i++) button(i);
     if (now.below[0]) {
-        int bottom = now.button[0].label[0] ? H - 8 - 44 - 8 : H - 8, lines = font_wrap(-1, FONT_TEXT, 0, 0, 276, 16, 9, true, now.below, 0);
-        int h = lines_height(lines), top = now.rows ? row_box(now.rows - 1).y + row_box(0).h : 8;
-        text_box(LOW, (Box){8, top + (bottom - top - h) / 2, 304, h}, now.below, WHITE_);
+        int h = set_text(now.below, BLOCK_W, PAD, 9).h;
+        text_box(LOW, (Box){SPACE, now.rows ? row_y(now.rows - 1) + BAR_H + SPACE : (BUTTON_Y - h) / 2, BLOCK_W, h}, now.below, 9, art.box_pal[1]);
     }
 }
 
@@ -362,25 +421,70 @@ static void redraw(int choice) {
     for (int i = 0; i < now.rows; i++) clean(row_box(i)), draw_row(i); // the cursor's row changes too
 }
 
-// From one UI_PLAY to the next only what differs is drawn. False: everything must be.
-static bool draw_changes(const UiView *v) {
-    if (!drawn || loading || v->kind != UI_PLAY || now.kind != UI_PLAY || anyone(v) != anyone(&now)) return false;
+// --- UI_PLAY, a part at a time while the game runs ------------------------------------
+
+static void mark(Box b) {
+    for (int y = b.y / CELL_Y; y <= (b.y + b.h - 1) / CELL_Y; y++)
+        for (int x = b.x / CELL_X; x <= (b.x + b.w - 1) / CELL_X; x++) undrawn |= 1ull << (y * CELLS_X + x);
+    changed |= undrawn;
+}
+
+static void mark_choice(int choice) {
+    if (choice >= UI_BUTTON) mark(button_box(choice - UI_BUTTON));
+}
+
+// From one UI_PLAY to the next: only what differs.
+static void change_play(const UiView *v) {
     const UiView old = now;
+    bool people = anyone(v);
+    if (people != anyone(&now)) fresh = true, mark((Box){0, 0, LOW_W, H});
+    fresh |= v->icon != now.icon;
+    for (int i = 0; i < UI_BUTTONS; i++)
+        if (memcmp(v->button, old.button, sizeof old.button)) mark(button_box(i)); // they may move
     now = *v;
-    for (int i = 0; i < MAP_PLAYERS && anyone(v); i++) {
-        if (!memcmp(&v->player[i], &old.player[i], sizeof(UiPlayer))) continue;
-        clean((Box){32, 8 + i * 28, 280, BAR_H});
-        draw_player(i);
-    }
-    if (strcmp(v->alert, old.alert) || strcmp(v->below, old.below)) clean(middle), draw_middle();
+    for (int i = 0; i < MAP_PLAYERS && people; i++)
+        if (memcmp(&v->player[i], &old.player[i], sizeof(UiPlayer))) mark(play_box(i));
+    if (strcmp(v->alert, old.alert) || strcmp(v->below, old.below)) mark(middle());
     for (int i = 0; i < UI_BUTTONS; i++) {
         if (!memcmp(&v->button[i], &old.button[i], sizeof(UiButton))) continue;
         if (held == UI_BUTTON + i) held = UI_NOTHING; // it is another button now
-        clean(button_box(i));
-        button(i);
+        mark(button_box(i));
     }
-    return true;
 }
+
+static size_t cell_texel(int c) { return (size_t)(c / CELLS_X * 512 * CELL_Y + c % CELLS_X * CELL_X * CELL_Y); }
+enum { CELL_BYTES = 2 * CELL_X * CELL_Y }; // in one piece, as tiles are 8 rows high
+
+static void draw_cell(int c) {
+    memcpy(tex[TOP] + cell_texel(c), spare + 512 * 256 + cell_texel(c), CELL_BYTES);
+    draw_only(LOW, tex[TOP], (Box){c % CELLS_X * CELL_X, c / CELLS_X * CELL_Y, CELL_X, CELL_Y});
+    for (int i = 0; i < MAP_PLAYERS && anyone(&now); i++)
+        if (draw_cut(play_box(i)).w) draw_player(i);
+    if (draw_cut(middle()).w) draw_middle();
+    for (int i = 0; i < UI_BUTTONS; i++)
+        if (draw_cut(button_box(i)).w) button(i);
+    draw_only(LOW, tex[LOW], (Box){0, 0, 512, 256});
+}
+
+bool ui_page_step(void) {
+    if (!changed) return false;
+    if (undrawn) {
+        draw_cell(__builtin_ctzll(undrawn));
+        undrawn &= undrawn - 1;
+        return true;
+    }
+    for (int c = 0; c < CELLS; c++)
+        if (changed >> c & 1) memcpy(tex[LOW] + cell_texel(c), tex[TOP] + cell_texel(c), CELL_BYTES);
+    int from = __builtin_ctzll(changed) / CELLS_X * CELL_Y, to = (63 - __builtin_clzll(changed)) / CELLS_X * CELL_Y + CELL_Y;
+    if (dirty_from[LOW] == dirty_to[LOW]) dirty_from[LOW] = (uint16_t)from, dirty_to[LOW] = (uint16_t)to;
+    if (from < dirty_from[LOW]) dirty_from[LOW] = (uint16_t)from;
+    if (to > dirty_to[LOW]) dirty_to[LOW] = (uint16_t)to;
+    changed = 0, fresh = false;
+    return false;
+}
+
+void ui_page_opened(void) { fresh = true; }
+bool ui_page_ready(void) { return now.kind != UI_PLAY || !fresh; }
 
 // --- Interface -----------------------------------------------------------------------
 
@@ -389,18 +493,14 @@ static void scene(bool low, int from, int to) {
 }
 
 void ui_init(uint16_t *const texels[UI_TEX_COUNT], uint16_t *spare_bytes) {
-    static uint16_t *t[UI_TEX_COUNT];
-    memcpy(t, texels, sizeof t);
-    tex = t, spare = spare_bytes;
+    memcpy(tex, texels, sizeof tex);
+    spare = spare_bytes;
     memset(spare, 0, UI_SPARE_BYTES);
     draw_use(texels, spare);
-    rom_art = false, loading = 0;
-    art_simple();
-    font_simple();
-    scene(false, 0, H), scene(true, 0, H);
-    draw_cursor();
+    rom_art = false;
+    memset(&now, 0, sizeof now);
     for (int i = 0; i < UI_TEX_COUNT; i++) dirty_from[i] = 0, dirty_to[i] = ui_tex_h[i];
-    drawn = false;
+    drawn = fresh = false, undrawn = changed = 0;
     held = UI_NOTHING, was_down = true;
     if (!seed) {
         seed = 7;
@@ -408,36 +508,20 @@ void ui_init(uint16_t *const texels[UI_TEX_COUNT], uint16_t *spare_bytes) {
     }
 }
 
-bool ui_art_begin(const MapMemory *mem) {
-    if (rom_art || loading) return true;
-    if (!art_from_rom(mem)) return false;
-    loading = 1;
+bool ui_art(const MapMemory *mem) {
+    if (mem && !art_from_rom(mem)) return false;
+    rom_art = mem != NULL;
+    if (mem) art_rom(), font_rom();
+    else art_simple(), font_simple();
+    scene(false, 0, H), scene(true, 0, H);
+    for (int i = 0; mem && i < MAP_PLAYERS; i++) draw_kirby(i);
+    draw_cursor();
+    dirty_from[SPR] = 0, dirty_to[SPR] = 256;
+    redo = true;
     return true;
 }
 
 bool ui_art_ready(void) { return rom_art; }
-
-bool ui_art_step(void) {
-    enum { PIECES = 1, LETTERS = 100, SCENES = 200, SPRITES = 300, BAND = 20 }; // values of `loading`
-    if (!loading) return false;
-    if (loading < LETTERS) {
-        loading = art_step(loading - PIECES) ? loading + 1 : LETTERS;
-    } else if (loading < SCENES) {
-        loading = font_step(loading == LETTERS) ? LETTERS + 1 : SCENES;
-    } else if (loading < SPRITES) {
-        int i = loading - SCENES, n = H / BAND;
-        scene(i >= n, i % n * BAND, (i % n + 1) * BAND);
-        loading = i + 1 < 2 * n ? loading + 1 : SPRITES;
-    } else if (loading < SPRITES + MAP_PLAYERS) {
-        draw_kirby(loading++ - SPRITES); // not on the screen yet
-    } else {
-        rom_art = true, loading = 0;
-        draw_cursor();
-        dirty_from[SPR] = 0, dirty_to[SPR] = 256;
-        redo = true;
-    }
-    return loading != 0;
-}
 
 static bool in_box(Box b, const MapInput *t) { return t->x >= b.x && t->x < b.x + b.w && t->y >= b.y && t->y < b.y + b.h; }
 
@@ -466,23 +550,32 @@ int ui_update(const UiView *v, const MapInput *touch) {
     frame++;
     walk();
     if (!drawn || memcmp(v, &now, sizeof now) != 0) {
-        if (!draw_changes(v)) {
+        if (drawn && !redo && v->kind == UI_PLAY && now.kind == UI_PLAY) {
+            change_play(v);
+        } else {
             // A finger that is still down was not meant for the new screen.
             if (!drawn || v->kind != now.kind || v->rows != now.rows || memcmp(v->button, now.button, sizeof now.button)) held = UI_NOTHING, was_down = true;
             now = *v;
             redo = true;
         }
     }
+    if (now.kind == UI_PLAY) {
+        if (redo) fresh = true;
+        if (redo) redo = false, drawn = true, mark((Box){0, 0, LOW_W, H});
+        if (fresh) held = UI_NOTHING, was_down = true;
+        if (was != held) mark_choice(was);
+        was = held;
+    }
     if (touch->down && !was_down) held = under(touch);
     else if (touch->down && held != UI_NOTHING && under(touch) != held) held = UI_NOTHING;
     if (!touch->down && held != UI_NOTHING) tapped = held, held = UI_NOTHING;
     was_down = touch->down;
-    if (loading && drawn) {
-        redo |= held != was;
+    if (now.kind == UI_PLAY) {
+        if (held != was) mark_choice(was), mark_choice(held);
+        if (!changed && !redo) fresh = false;
     } else if (redo) {
-        if (now.kind != UI_PLAY) draw_top(); // the game is there
-        draw_low();
-        redo = false, drawn = true;
+        draw_top(), draw_low();
+        redo = fresh = false, drawn = true, undrawn = changed = 0;
     } else if (held != was) {
         redraw(was), redraw(held);
     }
@@ -495,24 +588,25 @@ static void add(UiList *l, int t, Box b, int x, int y, bool flip) {
                                        .v = (uint16_t)b.y, .tex = (uint8_t)t, .flip = flip ? MAP_FLIP_X : 0};
 }
 
+static bool star_shown(void) { return now.rows && now.cursor >= 0 && now.cursor < now.rows && held == UI_NOTHING; }
+
 UiList ui_list(bool bottom) {
     UiList l = {.count = 0};
-    if (!drawn) return l;
+    if (!drawn || (now.kind == UI_PLAY && !bottom)) return l; // the game is there
     add(&l, bottom ? LOW : TOP, (Box){0, 0, bottom ? LOW_W : TOP_W, H}, 0, 0, false);
     if (now.kind == UI_BLACK) return l;
     if (bottom) {
         static const uint8_t turn[4] = {0, 2, 4, 2}; // up, right, down, left
         int i = (int)(frame / 10 % 4);
-        if (now.rows && now.cursor >= 0 && now.cursor < now.rows && held == UI_NOTHING) {
-            Box b = row_box(now.cursor);
-            add(&l, SPR, cell(SHOT_STAR + turn[i]), b.x - 20, b.y + (b.h - CELL) / 2 - 3, i == 3);
+        if (star_shown()) {
+            add(&l, SPR, cell(SHOT_STAR + turn[i]), STAR_X + (rom_art && i == 3), row_y(now.cursor) + (BAR_H - CELL) / 2, i == 3); // the mirrored one a pixel on: same middle
         }
         return l;
     }
     if (!rom_art || (now.alert[0] && now.kind != UI_LOBBY)) return l;
     for (int s = 0; s < MAP_PLAYERS; s++) {
         if (now.kind == UI_LOBBY) {
-            if (now.player[s].present) add(&l, SPR, cell(s * WALK_SHOTS + step_of_walk(frame + 9u * (unsigned)s)), 22, 28 + s * 32, false);
+            if (now.player[s].present) add(&l, SPR, cell(s * WALK_SHOTS + step_of_walk(frame + 9u * (unsigned)s)), SPACE - 2, STAGE_Y - 8 + s * PITCH, false);
             continue;
         }
         bool still = walker[s].wait > 0;

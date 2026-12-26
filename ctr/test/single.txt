@@ -4,6 +4,7 @@
 58 A
 80 shot online multiplayer
 90 B
+100 UP
 110 A
 330 shot game logo
 600 stats
@@ -49,6 +50,8 @@
 4800 shot game again_file
 5400 shot game again_play
 5500 stats
+5510 hold ZL+ZR+START+SELECT
+5514 hold -
 5540 touch 175 225
 5580 touch 82 210
 5620 shot main menu3

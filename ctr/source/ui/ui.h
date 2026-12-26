@@ -15,16 +15,16 @@ typedef enum {
     UI_WINDOW, // `text` in a window, buttons below. progress >= 0: with a bar
     UI_ASK,    // the same as a question
     UI_NUMBER, // a question about `number`
-    UI_LOBBY,
-    UI_PLAY,   // bottom screen during a game: players if there are any, `below` or `alert`, buttons
+    UI_LOBBY,  // the players; `text` below them, or a bar with progress >= 0. Rows and buttons, or `below`
+    UI_PLAY,   // bottom screen during a game: players if there are any, `below` or `alert`, buttons. Another icon: another page
     UI_BLACK,  // progress > 0: three dots, one of them lit
 } UiKind;
 typedef enum { UI_ICON_GAME, UI_ICON_ONLINE, UI_ICON_SETTINGS, UI_ICON_NOTICE } UiIcon;
 
-#define UI_ROWS_MAX 5
+#define UI_ROWS_MAX 6
 #define UI_BUTTONS 2
 typedef struct {
-    char label[20], value[24];
+    char label[28], value[24];
 } UiRow;
 typedef struct {
     char key;       // A, B, S for START, or 0
@@ -41,7 +41,7 @@ typedef struct {
 typedef struct { // set to 0 before filling it in: two views are compared as bytes
     UiKind kind;
     UiIcon icon;
-    int rows, cursor, progress, number;
+    int rows, cursor, progress, number; // cursor -1: no row is chosen
     char title[40], text[256];
     char help[72];   // one line at the foot of the top screen
     char below[160]; // in a window on the bottom screen
@@ -51,18 +51,24 @@ typedef struct { // set to 0 before filling it in: two views are compared as byt
     UiPlayer player[MAP_PLAYERS];
 } UiView;
 
-// Simple pictures of its own, until the ROM has been read. The textures stay in use until the next
-// ui_init(); spare is UI_SPARE_BYTES of ordinary memory.
+// The textures stay in use until the next ui_init(); spare is UI_SPARE_BYTES of ordinary memory.
 void ui_init(uint16_t *const texels[UI_TEX_COUNT], uint16_t *spare);
-// Changes to the game's art. False: not a ROM this knows. Then call ui_art_step() until it returns
-// false; the old picture stays until then. mem->rom must stay in place as long.
-bool ui_art_begin(const MapMemory *mem);
-bool ui_art_step(void);
+// The look, all at once; before the first one only UI_BLACK can be shown. NULL: simple pictures of its own, for
+// messages without a ROM. False: not a ROM this knows, nothing has changed. mem is not needed afterwards.
+bool ui_art(const MapMemory *mem);
 bool ui_art_ready(void); // the art is the game's
 
 enum { UI_NOTHING = -1, UI_ROW = 0, UI_BUTTON = 16 }; // UI_ROW + i, UI_BUTTON + i
 // Once per screen frame. Returns what was tapped: the finger went down and up on it.
 int ui_update(const UiView *v, const MapInput *touch);
+// UI_PLAY appears while the game runs, so ui_update() only notes what to draw. Then call ui_page_step(), a
+// small part each time, until it returns false; the next picture may go on with it. The texture changes
+// all at once with the last part. ui_page_ready(): false while it still shows another page; touches do not
+// count until then. Of a page that stays, a changed line or button just appears a little later.
+// ui_page_opened(): before ui_update(), if the bottom screen showed something else until now.
+bool ui_page_step(void);
+bool ui_page_ready(void);
+void ui_page_opened(void);
 
 typedef MapQuad UiQuad; // tex is one of the above
 #define UI_QUADS 16

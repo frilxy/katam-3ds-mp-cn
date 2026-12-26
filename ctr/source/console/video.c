@@ -110,18 +110,12 @@ static void log_cost(bool wide, u64 ticks) {
     cost[wide].frames = 0, cost[wide].next = 600, cost[wide].sum = cost[wide].worst = 0;
 }
 
-static int kind(const AppPicture *p) { // for the log
-    if (!p->width) return -1;
-    return p->reason == APP_WIDE_OK && p->width < APP_WIDE_W ? 5 : (int)p->reason;
-}
-
 static u32 convert_ticks, flush_ticks; // of the last upload
 void video_upload_ticks(uint32_t *convert, uint32_t *flush) { *convert = convert_ticks, *flush = flush_ticks; }
 
 void video_upload_picture(const AppPicture *p) {
     bool wide = p->width > APP_FB_W;
-    if (kind(p) != kind(&picture))
-        diag_event(DIAG_E_NOTE, kind(&picture), kind(p), "picture: from, to. 0 wide, 1 off, 2 small room, 3 other screen, 4 trouble, 5 wide 1.5x");
+    if (p->width != picture.width) diag_event(DIAG_E_NOTE, picture.width, p->width, "width of the picture: from, to; 0 = none yet");
     u64 start = svcGetSystemTick(), converted;
     shown ^= 1;
     twice_done = false;
@@ -171,8 +165,6 @@ PicturePlace video_show_picture(PictureSize want) {
     draw_part(&twice_tex, place.drawn.x, place.drawn.y, w * 2, h * 2, 0.75f);
     return place;
 }
-
-const char *video_picture_label(PictureSize want) { return picture.width ? picture_label(&picture, want) : picture_name[want]; }
 
 static bool parse(C2D_Text *t, const char *s) {
     if (!*s || C2D_TextBufGetNumGlyphs(glyphs) > 3500) return false;

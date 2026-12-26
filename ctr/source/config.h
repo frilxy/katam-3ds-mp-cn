@@ -12,7 +12,6 @@ typedef struct {
     PictureSize picture;           // CONFIG_PICTURE unless changed
     bool late_input;               // see pacing.h; off only to compare latency
     bool mac_link;                 // wireless diagnostics link; off by default
-    bool log_view;                 // bottom screen in play: the log instead of the map
 } Config;
 
 void config_defaults(Config *c);

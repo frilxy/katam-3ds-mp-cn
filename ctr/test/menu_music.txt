@@ -1,0 +1,35 @@
+0 trace 1500
+480 DOWN
+490 DOWN
+500 A
+501 wait settings
+510 DOWN
+520 A
+530 A
+540 A
+550 B
+551 wait main
+560 event home
+620 event back
+700 UP
+710 UP
+720 A
+721 wait game
+800 hold ZL+ZR+START+SELECT
+804 hold -
+820 touch 175 225
+860 touch 238 210
+900 touch 175 225
+940 touch 82 210
+950 wait main
+1060 DOWN
+1070 A
+1071 wait online
+1080 B
+1081 wait main
+1090 A
+1091 wait online
+1100 B
+1101 wait main
+1110 UP
+1130 START

@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PATH_LEN 128
+#define PATH_LEN SAVEINFO_PATH
 
 uint32_t saveinfo_crc(const void *data, size_t len) {
     static uint32_t half[16]; // four bits at a time
@@ -25,8 +25,8 @@ uint32_t saveinfo_crc(const void *data, size_t len) {
 }
 
 size_t saveinfo_format(const SaveInfo *i, char out[SAVEINFO_TEXT]) {
-    int n = snprintf(out, SAVEINFO_TEXT, "crc=%08lx\ngame=%08lx\nframe=%lu\nrefused=%08lx\nnames=%s\nbefore=", (unsigned long)i->crc,
-                     (unsigned long)i->game, (unsigned long)i->frame, (unsigned long)i->refused, i->names);
+    int n = snprintf(out, SAVEINFO_TEXT, "crc=%08lx\ngame=%08lx\nframe=%lu\nrefused=%08lx\nplayed=%lu\nnames=%s\nbefore=", (unsigned long)i->crc,
+                     (unsigned long)i->game, (unsigned long)i->frame, (unsigned long)i->refused, (unsigned long)i->played, i->names);
     for (int b = 0; b < i->befores; b++) n += snprintf(out + n, SAVEINFO_TEXT - (size_t)n, "%s%08lx", b ? " " : "", (unsigned long)i->before[b]);
     n += snprintf(out + n, SAVEINFO_TEXT - (size_t)n, "\nend\n"); // half a file has none
     return (size_t)n;
@@ -50,8 +50,10 @@ static bool field(const char **at, const char *name, int base, uint32_t *out) {
 
 static bool parse(SaveInfo *i, const char *at) {
     if (!field(&at, "crc=", 16, &i->crc) || !field(&at, "game=", 16, &i->game) || !field(&at, "frame=", 10, &i->frame) ||
-        !field(&at, "refused=", 16, &i->refused) || strncmp(at, "names=", 6))
+        !field(&at, "refused=", 16, &i->refused))
         return false;
+    if (!strncmp(at, "played=", 7) && !field(&at, "played=", 10, &i->played)) return false; // not in older ones
+    if (strncmp(at, "names=", 6)) return false;
     at += 6;
     size_t n = strcspn(at, "\n");
     if (n >= sizeof i->names) return false;
@@ -127,13 +129,17 @@ static bool with_end(char out[PATH_LEN], const char *path, const char *end) { //
     return n > 0 && !strcmp(path + n, ".sav") && snprintf(out, PATH_LEN, "%.*s%s", n, path, end) < PATH_LEN;
 }
 
-bool saveinfo_load(const char *path, uint32_t crc, SaveInfo *i) {
+bool saveinfo_read(const char *path, SaveInfo *i) {
     char p[PATH_LEN], text[SAVEINFO_TEXT];
     size_t len;
     *i = (SaveInfo){0};
     if (!with_end(p, path, ".info") || file_load(p, text, sizeof text, &len) != FILE_OK) return false;
     saveinfo_parse(i, text, len);
-    if (i->crc != crc) *i = (SaveInfo){0};
+    return i->ok;
+}
+
+bool saveinfo_load(const char *path, uint32_t crc, SaveInfo *i) {
+    if (saveinfo_read(path, i) && i->crc != crc) *i = (SaveInfo){0};
     return i->ok;
 }
 
@@ -142,35 +148,42 @@ bool saveinfo_store(const char *path, const SaveInfo *i) {
     return with_end(p, path, ".info") && file_save(p, text, saveinfo_format(i, text));
 }
 
-bool saveinfo_keep(const char *path, const void *save, size_t len, const SaveInfo *i) {
+bool saveinfo_keep(const char *path, const void *save, size_t len, const SaveInfo *i, char *made) {
     char to[PATH_LEN], end[24], one;
     size_t n;
+    if (made) made[0] = 0;
     for (int k = 1; k <= SAVEINFO_KEPT_MAX; k++) {
         snprintf(end, sizeof end, "-kept-%d.sav", k);
         if (!with_end(to, path, end)) return false;
         FileResult r = file_load(to, &one, 1, &n);
         if (r == FILE_IO_ERROR) return false;
         if (r != FILE_MISSING) continue;
-        return file_save(to, save, len) && (!i->ok || saveinfo_store(to, i));
+        if (!file_save(to, save, len)) return false;
+        if (made) memcpy(made, to, sizeof to);
+        return !i || !i->ok || saveinfo_store(to, i);
     }
     return false;
 }
 
 static bool begin(SaveSession *s, const char *path, size_t len) {
-    SaveInfo from = {0};
+    SaveInfo from = {0}, any, other = {0};
     uint8_t *old = malloc(len);
-    size_t n;
     if (!old) return false;
-    FileResult r = file_load(path, old, len, &n);
-    bool ok = r != FILE_IO_ERROR;
+    FileResult r = file_load_exact(path, old, len, NULL);
+    bool ok = r != FILE_IO_ERROR && (r != FILE_BAD_SIZE || file_set_aside(path));
+    saveinfo_read(path, &any);
+    if (s->other) saveinfo_read(s->other, &other);
     if (r == FILE_OK) {
-        uint32_t crc = saveinfo_crc(old, n);
-        saveinfo_load(path, crc, &from);
-        if (crc != s->base) ok = saveinfo_keep(path, old, n, &from);
+        uint32_t crc = saveinfo_crc(old, len);
+        if (any.crc == crc) from = any;
+        if (crc != s->base) ok = saveinfo_keep(path, old, len, &from, NULL);
     }
     free(old);
-    if (ok) saveinfo_begin(&s->info, &from, s->base, s->game, s->names);
-    return ok;
+    if (!ok) return false;
+    saveinfo_begin(&s->info, &from, s->base, s->game, s->names);
+    if (s->refused) s->info.refused = s->refused;
+    s->info.played = 1 + (any.played > other.played ? any.played : other.played);
+    return true;
 }
 
 bool saveinfo_write(SaveSession *s, const char *path, const void *save, size_t len, uint32_t frame) {
@@ -184,7 +197,7 @@ bool saveinfo_write(SaveSession *s, const char *path, const void *save, size_t l
 
 bool saveinfo_adopt(const char *own_path, const void *own, const SaveInfo *own_info, const void *shared,
                     const SaveInfo *shared_info, size_t len) {
-    if (own && !saveinfo_keep(own_path, own, len, own_info)) return false;
+    if (own && !saveinfo_keep(own_path, own, len, own_info, NULL)) return false;
     if (!file_save(own_path, shared, len)) return false;
     // Without it the save is only of unknown origin, so this is no reason to stop.
     if (shared_info->ok) saveinfo_store(own_path, shared_info);

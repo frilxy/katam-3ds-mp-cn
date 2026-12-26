@@ -1,0 +1,59 @@
+0 clean
+20 DOWN
+30 A
+40 A
+41 wait lobby
+42 wait players 2
+60 shot lobby guest_first_game
+61 route online_b.txt
+65 wait game
+800 hold ZL+ZR+START+SELECT
+804 hold -
+815 touch 175 225
+845 touch 82 210
+855 wait online
+1135 A
+1145 wait lobby
+1147 wait players 2
+1165 route online_b.txt
+1170 wait game
+1905 hold ZL+ZR+START+SELECT
+1909 hold -
+1920 touch 175 225
+1950 touch 82 210
+1960 wait online
+2040 B
+2050 wait main
+2070 DOWN
+2080 A
+2090 wait settings
+2100 DOWN
+2110 DOWN
+2130 shot settings copy_row
+2140 A
+2150 wait copy
+2180 shot copy copy_which_file
+2190 DOWN
+2200 A
+2210 wait sure
+2230 shot sure copy_sure
+2240 DOWN
+2250 A
+2260 wait message
+2290 shot message copy_done
+2300 A
+2310 wait settings
+2330 B
+2340 wait main
+2350 UP
+2360 UP
+2370 A
+2380 wait game
+2400 mash A 2900
+3200 shot game single_after_copy
+3210 hold ZL+ZR+START+SELECT
+3214 hold -
+3225 touch 175 225
+3255 touch 82 210
+3265 wait main
+3300 START

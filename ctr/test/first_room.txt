@@ -6,7 +6,9 @@
 60 shot settings settings
 70 B
 71 wait main
-80 A
+76 UP
+84 UP
+92 A
 81 wait game
 1100 X
 1115 X

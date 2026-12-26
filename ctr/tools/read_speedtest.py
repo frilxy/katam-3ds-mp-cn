@@ -18,7 +18,7 @@ if any(line.startswith("EMULATOR") for line in lines):
     unusable.append("Made in an emulator: the times say nothing about a console.")
 
 BAD = re.compile(r"\bFAIL\b|\bMISSING\b|\bABOVE\b|does not fit|over the limit|will stop the program|^Memory map: (?!good)")
-SHOW = re.compile(r"^(Host|Clock|Cores that run|Memory map:|Page at address 0:|Game memory:|Classic view|Wide view|Wide frames|Frame,|Busiest|Replayed frame|"
+SHOW = re.compile(r"^(Host|Clock|Cores (?:that run|for threads)|Memory map:|Page at address 0:|Game memory:|Classic view|Wide view|Wide frames|Frame,|Busiest|Replayed frame|"
                   r"Covers:|Snapshot|Restore|Rollback \d+|Old way|(classic|268x160|400x240), |Check of|\s*\d+ (replayed frames|frames back))")
 bad = [line.strip() for line in lines if BAD.search(line) and not line.startswith(("16 ", "For comparison"))]  # 16: over the target
 for title, part in (("NOT USABLE", unusable), ("WRONG OR TOO SLOW", bad),

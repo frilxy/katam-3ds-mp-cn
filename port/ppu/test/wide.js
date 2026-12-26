@@ -5,7 +5,8 @@
 const fs = require('fs'), path = require('path');
 const ROOT = path.resolve(__dirname, '../../..');
 const core = require(path.join(ROOT, 'port/core/tests/core.js'));
-const create = require(path.join(ROOT, 'build/ppu/wide/katam-wide.js'));
+const BUILD = path.join(ROOT, process.env.WIDE_BUILD || 'build/ppu/wide');
+const create = require(path.join(BUILD, 'katam-wide.js'));
 const REASON = ['ok', 'off', 'room', 'screen', 'trouble'];
 
 const TOP = [0, 0, 0x02040000, 0x03008000, 0x04001000, 0x05001000, 0x06018000, 0x07001000, 0x09000000, 0x09020000];
@@ -31,7 +32,7 @@ function scan(c) {
         console.log(hits.size ? 'FAIL' : 'ok', 'memory:', calls, 'accesses,', hits.size, 'places outside');
         if (hits.size) process.exitCode = 1;
     });
-    const wasm = new WebAssembly.Module(fs.readFileSync(path.join(ROOT, 'build/ppu/wide/katam-wide-scan.wasm')));
+    const wasm = new WebAssembly.Module(fs.readFileSync(path.join(BUILD, 'katam-wide-scan.wasm')));
     return { begin: () => { ready = true; }, options: { instantiateWasm: (imports, done) => {
         for (const { module, name } of WebAssembly.Module.imports(wasm)) {
             if (hooks[name]) imports[module][name] = hooks[name];

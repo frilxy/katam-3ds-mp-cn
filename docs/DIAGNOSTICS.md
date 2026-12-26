@@ -9,7 +9,8 @@ Goal: find the cause of a problem from the recorded files alone.
   records to a ring in memory. A low-priority thread on another core does the rest.
 - Budget: under 0.1 ms per frame on the game thread. Measured on hardware, on against off.
 - A full ring drops records and counts the drops. It never blocks the game.
-- Bounded on the SD card: 64 MB in total, oldest sessions deleted first, reported ones last.
+- Bounded on the SD card: 64 MB in total, the oldest go first. The last three sessions are kept as long as that
+  is possible. At least 8 MB stay free, so that the game can always save.
 - No Wi-Fi names, IP addresses or friend lists in the files. The nametag is replaced by the slot.
 
 ## What is recorded

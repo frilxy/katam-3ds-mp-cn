@@ -18,7 +18,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "build" / "diag"
 TMP = ROOT / "tmp" / "diag" / ("run%d" % os.getpid())
-C_TESTS = ["test_asan unit", "test_tsan threads", "test_tsan session 1500", "test_asan overflow", "test_asan rotate"]
+C_TESTS = ["test_asan unit", "test_tsan threads", "test_tsan session 1500", "test_asan overflow", "test_asan rotate",
+           "test_asan stopping", "test_tsan stopping"]
+C_TESTS += ["test_card " + x for x in ("small", "reserve", "squeezed", "filled", "blind", "wrong", "faulty", "order", "asleep")]
 
 
 def python_tests():
@@ -36,7 +38,7 @@ def python_tests():
 def sources():
     found = [ROOT / "net/rollback.c", ROOT / "net/rollback.h", ROOT / "tools/diag.py", ROOT / "tools/devlink.py"]
     found += [p for d in (ROOT / "port/diag", HERE) for p in d.rglob("*") if p.suffix in (".c", ".h", ".js", ".py")]
-    found += OUT.glob("test_?san")
+    found += [*OUT.glob("test_?san"), OUT / "test_card"]
     return {str(p): p.stat().st_mtime_ns for p in found}
 
 
@@ -65,7 +67,7 @@ def main():
     TMP.mkdir(parents=True)
     try:
         names = [n for n in dict.fromkeys(C_TESTS + list(python_tests())) if a.text in n]
-        slow = ("little_by_little", "rotate", "WithProgram", "Start")       # these first, so that nothing waits for them
+        slow = ("little_by_little", "rotate", "test_card", "WithProgram", "Start")       # these first, so that nothing waits for them
         names.sort(key=lambda n: next((i for i, x in enumerate(slow) if x in n), len(slow)))
         before, begun, bad, skip = sources(), time.monotonic(), 0, 0
         with futures.ThreadPoolExecutor(a.j) as pool:

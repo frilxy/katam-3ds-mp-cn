@@ -27,6 +27,7 @@ DIAG_OFF_ int diag_report_status(void) { return DIAG_REPORT_NONE; }
 DIAG_OFF_ int diag_last_run_failed(void) { return 0; }
 DIAG_OFF_ void diag_link_start(void) {}
 DIAG_OFF_ void diag_link_stop(void) {}
+DIAG_OFF_ int diag_link_stop_within(uint32_t ms) { (void)ms; return 1; }
 DIAG_OFF_ int diag_link_status(void) { return DIAG_LINK_OFF; }
 DIAG_OFF_ const char *diag_link_text(void) { return ""; }
 DIAG_OFF_ int32_t diag_link_number(void) { return -1; }

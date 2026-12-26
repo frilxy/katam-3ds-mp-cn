@@ -74,7 +74,7 @@ diag_hash(0, hash, regions, n);     /* the state before the first frame */
     diag_frame_end();
 
 diag_session_end("left the game");
-diag_link_stop();                   /* before socExit */
+diag_link_stop();                   /* before socExit; diag_link_stop_within(ms) where nothing may wait long */
 diag_shutdown();
 ```
 
@@ -101,7 +101,7 @@ state and one screen per frame on the game thread, over three frames, so a frame
 is kept in memory (the frame thread's ring lasts at least 13 s) and `diag_ready` returns 0. Ask it before
 showing what `diag_last_run_failed` says, and whether the folder can be used at all (-1).
 
-Memory: about 1.3 MB plus the state copy.
+Memory: about 1.4 MB plus the state copy.
 
 Files: at most 64 MB for all logs together, and at least 8 MB of the card stay free for the game's saves. The
 writer thread looks at the free space when it opens a file, after each MB and once a minute.

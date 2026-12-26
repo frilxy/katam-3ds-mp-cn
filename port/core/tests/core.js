@@ -4,6 +4,7 @@ const fs = require('fs'), path = require('path');
 const watchdog = require('./watchdog.js');
 const ROOT = path.resolve(__dirname, '../../..');
 const OUT = path.resolve(process.env.KATAM_CORE || path.join(ROOT, 'build/core')); // the build to test
+const LEAN = process.env.SNAP === 'lean';
 const create = require(path.join(OUT, 'katam-core.js'));
 const REGION = { ewram: [0x02000000, 0x40000], iwram: [0x03000000, 0x8000], io: [0x04000000, 0x400],
     pltt: [0x05000000, 0x400], vram: [0x06000000, 0x18000], oam: [0x07000000, 0x400], sram: [0x09000000, 0x10000] };
@@ -45,8 +46,12 @@ class Core {
         const w = this.m.HEAPU32.subarray(this.hp >> 2, (this.hp >> 2) + 2 + n);
         return { total: (BigInt(w[1]) << 32n | BigInt(w[0])).toString(16).padStart(16, '0'), regions: [...w.subarray(2)] };
     }
-    save(p) { p = p || this.m._malloc(this.m._KatamStateSize()); this.m._KatamStateSave(p); return p; }
-    load(p) { this.m._KatamStateLoad(p); }
+    // SNAP=lean, with a LEAN=1 build: by katam_lean.c. Not for tests that compare the bytes of two snapshots.
+    save(p) {
+        if (LEAN) { p = p || this.m._calloc(1, this.m._KatamStateSize() + 64); this.m._NodeLeanSave(p); return p; }
+        p = p || this.m._malloc(this.m._KatamStateSize()); this.m._KatamStateSave(p); return p;
+    }
+    load(p) { if (LEAN) this.m._NodeLeanLoad(p); else this.m._KatamStateLoad(p); }
     bytes(name) { const [a, n] = REGION[name]; return this.m.HEAPU8.subarray(a, a + n); }
     u8(a) { return this.m.HEAPU8[a]; }
     u16(a) { return this.m.HEAPU16[a >> 1]; }

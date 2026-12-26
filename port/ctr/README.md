@@ -28,7 +28,10 @@ the DMA, frame and affine hardware, and the save memory. The save memory is copi
 
 The game's own driver runs once per frame. It plays recorded sounds on up to ten channels of its own and
 others on the four tone and noise channels of the GBA, which here are registers in plain memory.
-`sound.c` mixes the first kind into a block of 548 samples (32731 Hz) and lets `psg.c` add the second.
+`sound.c` mixes the first kind at the rate of the GBA's own mixer, 264 samples a frame (15768 Hz), holds
+each sample until the next like the GBA's converter, which gives a block of 548 samples (32731 Hz), and lets
+`psg.c` add the second. The rate is part of the sound: at another one bright notes get duller, very high ones
+turn into other noise, and a voice ends at another moment, so the next note may find another free channel.
 
 - A note starts when the driver writes bit 7 of NRx4. While the driver runs, `sound.c` keeps a mark in
   those four bytes to see the writes. Afterwards they hold what they would have held anyway.
@@ -37,6 +40,9 @@ others on the four tone and noise channels of the GBA, which here are registers 
   begins a note that is missing, with its volume as if it had started in time.
 - Levels, lengths, envelopes and pitches follow GBATEK. A sample is the average of the wave over its
   time, taken at twice the rate and then filtered, so high notes bring no false tones above -38 dB.
+
+`menu_sound.c` plays the game's menu music and effects for the shell's own menus. It uses the same driver in the
+same memory, so only while no game runs; `app_init()` clears everything it leaves behind.
 
 ## Stack
 
@@ -75,6 +81,18 @@ the called function. The `SAN=1` build uses the C translation of the web build i
 `test/main.c`. It leaves address 0 unmapped, so an emulator reports every use of NULL. Speeds measured in an
 emulator say nothing about a console.
 
+The wide picture: `test/pictures.js` writes check sums of every frame of a recorded session under node, and the
+test program's step `pictures` compares its own with them, objects that are shown early included.
+`test/screens.js` does the same for the screens without a room (menus, scenes, maps, the ending) and the step
+`screens`. The flying scene of the ending and room 918 go round after twice the width of their artwork; which half
+is shown first depends on what the program has shown before. Compare each of them as the first one of a run.
+
+The step `menusound` plays the menu's sounds before a game and compares every byte of its first state, and every
+later state, sound and picture, with a game without them.
+
+The library needs `build/ahead/ahead_table.h`, the first pictures of the game's objects. The Makefile makes it with
+node when it is missing or old, and stops if it cannot.
+
 Sound is tested on the computer that builds, without an emulator:
 
 | Command | Compares |
@@ -82,8 +100,10 @@ Sound is tested on the computer that builds, without an emulator:
 | `make -C port/ctr psgtest` | pitch, level, envelope, length, sweep, stereo, clicks and false tones with calculated values |
 | `make -C port/ctr soundhost` | builds the node core with this folder's sound, for the scripts below |
 | `node port/ctr/test/songs.js` | every entry of the song table with the original driver, frame by frame |
+| `node port/ctr/test/songs_wave.js` | the finished waveform with the original mixer's: every entry alone, every effect restarted over music, recorded play |
 | `node port/ctr/test/songs_play.js` | channels, tracks and registers with the original driver during recorded play |
 | `node port/ctr/test/songs_calls.js` | which sounds the game starts with the original game |
+| `node port/ctr/test/menu_sound.js [screen]` | the menu's sounds with the original's mixer, and the music with the original on its own menu |
 | `node port/ctr/test/songs_rollback.js` | the samples with and without rollback |
 
 The original runs on the reference machine in `port/core/tests/reference`.

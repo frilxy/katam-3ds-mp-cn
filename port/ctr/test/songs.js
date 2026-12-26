@@ -25,7 +25,6 @@ class Sound {
         this.r.m.HEAPU8[this.r.offset(INFO + 10)] = this.c.u8(INFO + 10); // counts driver turns since power on
         this.c.m._SndDo(15, 0, 0, 0);
         this.starts = [0, 0, 0, 0];
-        this.apart = new Map();
     }
     // One turn of both drivers. Returns [differences, sound of this frame].
     turn() {
@@ -57,17 +56,11 @@ class Sound {
             }
         };
         range('track', TRACKS[0], TRACKS[1] - TRACKS[0]);
-        // Position in the sample: counted in another rate. One that ends may do so a frame earlier or later.
+        // With the position in the sample: a voice ends in the same frame, so the next note finds the same free channel.
         for (let i = 0; i < 12; i++) {
             const a = CHANS + 0x40 * i, x = r.u8(a) & 0xC7, y = c.u8(a) & 0xC7;
-            if (!x !== !y) {
-                const n = (this.apart.get(i) || 0) + 1;
-                this.apart.set(i, n);
-                if (n > 2) out.push('sample channel ' + i + ' ' + (x ? 'original' : 'ours') + ' sounds ' + n + ' frames longer');
-                continue;
-            }
-            this.apart.delete(i);
-            range('sample channel ' + i, a, 0x40, (k) => k >= 0x18 && k < 0x20 || k >= 0x28 && k < 0x2C || !x);
+            if (!x !== !y) out.push('sample channel ' + i + ' sounds in ' + (x ? 'the original' : 'ours') + ' only');
+            else if (x) range('sample channel ' + i, a, 0x40);
         }
         range('tone channel', CGB, 0x100);
         // The original keeps a rest of the tempo counter when a player stops; the next start clears it.

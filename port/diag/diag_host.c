@@ -55,16 +55,26 @@ int port_list(const char *dir, void (*fn)(void *, const char *, uint32_t), void 
 
 static pthread_t threads[2];
 static void (*entry[2])(void);
+static uint32_t ended[2];
 static __thread int is_writer;
-static void *run(void *p) { is_ours = 1; is_writer = p == &entry[0]; (*(void (**)(void))p)(); return 0; }
+static void *run(void *p) { is_ours = 1; is_writer = p == &entry[0]; (*(void (**)(void))p)(); ASTORE(&ended[!is_writer], 1); return 0; }
 
 int port_start_thread(int which, void (*fn)(void), int core)
 {
     (void)core;
     entry[which] = fn;
+    ended[which] = 0;
     return pthread_create(&threads[which], 0, run, &entry[which]);
 }
-void port_join_thread(int which) { pthread_join(threads[which], 0); }
+int port_join_thread(int which, int ms)
+{
+    for (int i = 0; ms >= 0 && !ALOAD(&ended[which]); i++) {
+        if (i >= ms) return 0;
+        port_sleep_ms(1);
+    }
+    pthread_join(threads[which], 0);
+    return 1;
+}
 
 /* Reads across stack frames on purpose, which the address sanitizer would report. */
 __attribute__((no_sanitize("address", "thread"), noinline))
@@ -155,8 +165,9 @@ int port_free_bytes(uint64_t *bytes)
 
 int port_places(struct port_place *out, int cap, uint16_t port)     /* DIAG_TEST_PORTS: "1234,1235" */
 {
-    const char *e = getenv("DIAG_TEST_PORTS");
+    const char *e = getenv("DIAG_TEST_PORTS"), *stuck = getenv("DIAG_TEST_STUCK_MS");
     int n = 0;
+    if (stuck) port_sleep_ms((uint32_t)atoi(stuck));        /* as a socket call that does not return */
     if (!e && cap) out[n++] = (struct port_place){ 0x7F000001, port };
     while (e && *e && n < cap) {
         out[n++] = (struct port_place){ 0x7F000001, (uint16_t)strtoul(e, (char **)&e, 10) };

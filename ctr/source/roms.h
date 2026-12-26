@@ -29,3 +29,5 @@ typedef enum {
 // code: 4 bytes from 0xAC, need not be printable. info gets the matching row or NULL.
 RomStatus rom_identify(uint32_t size, const uint8_t sha1[20], const uint8_t code[4], const RomInfo **info);
 void rom_message(RomStatus st, const RomInfo *info, char *out, size_t out_size);
+// What to tell when the game's memory could not be set up. Of the error only what fits on the page.
+void memory_message(const char *error, char *out, size_t out_size);

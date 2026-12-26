@@ -1,15 +1,11 @@
+0 clean
 40 shot main menu
+45 route route2.txt
 50 A
-100 cardfull 1
-110 START
-112 X
-260 shot game full1
-300 cardfull 0
-700 shot game full_over
-710 cardfull 1
+51 cardfull 1
+640 shot game full
 714 hold ZL+ZR+START+SELECT
 718 hold -
-720 START
 725 touch 175 225
 760 touch 82 210
 840 shot page not_saved

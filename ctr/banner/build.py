@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Build the HOME Menu banner and the icons, and check them.
 
-usage: build.py OUT_DIR --logo L --song S --art make_art.py --bannertool B [--ffmpeg F] [--flat]
+usage: build.py OUT_DIR --logo L --song S --icon I --art make_art.py --bannertool B [--ffmpeg F] [--flat]
 
 Writes banner.bnr, icon48.png and icon24.png. What they are made of is left in OUT_DIR/parts. The
-logo and the song are not in the repository; without them the art of make_art.py takes their place.
+logo, the song and the icon (48x48) are not in the repository; without the first two the art of
+make_art.py takes their place, without the icon one is made from the logo.
 """
 import argparse
 import os
@@ -36,6 +37,12 @@ def make_parts(args, out):
         (out / "icon.png").rename(out / "icon48.png")
         drawn = picture.read_plain(out / "icon48.png")
         picture.png(out / "icon24.png", picture.fitted(drawn, 24, 24, (0, 0, 24, 24)))
+    if args.icon:
+        drawn = picture.read(args.icon, args.ffmpeg)
+        if len(drawn) != 48 or len(drawn[0]) != 48 or any(p[3] != 255 for row in drawn for p in row):
+            raise SystemExit(f"{args.icon}: 48x48 pixels without transparency expected")
+        picture.png(out / "icon48.png", drawn)
+        picture.png(out / "icon24.png", picture.fitted(drawn, 24, 24, (0, 0, 24, 24)))
     if args.song:
         jingle.make(args.song, out / "banner.wav", args.ffmpeg)
 
@@ -52,7 +59,7 @@ def pack(args, parts, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=pathlib.Path)
-    for name in ("--logo", "--song", "--art", "--bannertool"):
+    for name in ("--logo", "--song", "--icon", "--art", "--bannertool"):
         parser.add_argument(name, required=True)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--flat", action="store_true", help="a picture instead of a model")
@@ -65,8 +72,9 @@ def main():
 
     args.ffmpeg = shutil.which(args.ffmpeg)
     if not args.ffmpeg:
-        say("no ffmpeg to read the logo and the song with")
-    for name, instead in (("logo", "the generated picture, flat"), ("song", "the generated sound")):
+        say("no ffmpeg to read the logo, the song and the icon with")
+    for name, instead in (("logo", "the generated picture, flat"), ("song", "the generated sound"),
+                          ("icon", "one made from the logo or the generated one")):
         path = getattr(args, name)
         if not args.ffmpeg or not os.path.exists(path):
             say(f"{path} cannot be used; {instead} takes its place")

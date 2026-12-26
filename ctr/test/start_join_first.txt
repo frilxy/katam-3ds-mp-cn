@@ -1,0 +1,16 @@
+0 clean
+3 DOWN
+9 A
+14 type Ann
+15 A
+16 wait lobby
+90 shot lobby joined_first
+100 event lid
+105 event open
+110 wait message
+130 shot message dropped
+140 A
+150 wait online
+170 B
+180 wait main
+200 START

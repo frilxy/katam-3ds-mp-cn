@@ -11,7 +11,9 @@
 7420 A
 7421 wait game
 8700 stats
-8710 touch 175 225
+8702 hold ZL+ZR+START+SELECT
+8706 hold -
+8720 touch 175 225
 8750 touch 82 210
 8760 wait main
 8800 shot main end

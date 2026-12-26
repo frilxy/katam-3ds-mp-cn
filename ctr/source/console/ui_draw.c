@@ -1,16 +1,21 @@
 #include "ui_draw.h"
+#include "platform.h"
 #include "video.h"
 #include <stdlib.h>
 
 enum { TAGS = UI_TEX_COUNT, TEXTURES };
-#define STEP_BUDGET_US 3000 // reading the art, per picture
+#define PAGE_BUDGET_US 1500 // drawing a page during the game, per picture; the part after that still ends
 
 static C3D_Tex tex[TEXTURES];
 static uint16_t *spare;
-static bool ready;
+static bool ready, page_ready, simple_due;
 static UiTimes times;
 
 static float since(u64 start) { return (float)(svcGetSystemTick() - start) * (1000000.0f / (float)SYSCLOCK_ARM11); }
+
+static void after_art(bool changed) { // the letters are others now
+    if (changed) tag_init(tex[TAGS].data), C3D_TexFlush(&tex[TAGS]);
+}
 
 void ui_draw_exit(void) {
     ready = false;
@@ -36,37 +41,23 @@ bool ui_draw_init(void) {
         ui_draw_exit();
         return false;
     }
-    uint16_t *const texels[UI_TEX_COUNT] = {tex[UI_TEX_TOP].data, tex[UI_TEX_BOTTOM].data, tex[UI_TEX_SPRITES].data};
     for (int i = 0; i < UI_TEX_COUNT; i++) memset(tex[i].data, 0, tex[i].size);
+    uint16_t *const texels[UI_TEX_COUNT] = {tex[UI_TEX_TOP].data, tex[UI_TEX_BOTTOM].data, tex[UI_TEX_SPRITES].data};
     ui_init(texels, spare);
-    tag_init(tex[TAGS].data);
-    C3D_TexFlush(&tex[TAGS]);
     times = (UiTimes){0};
     return ready = true;
 }
 
+// Only while the picture is black, which needs none of what changes here.
 bool ui_draw_art(const uint8_t *rom, size_t rom_size) {
     const MapMemory mem = {.rom = rom, .rom_size = rom_size};
-    return ready && ui_art_begin(&mem);
+    bool ok = ready && ui_art(&mem);
+    if (ok) simple_due = false;
+    after_art(ok);
+    return ok;
 }
 
-bool ui_draw_art_ready(void) { return ready && ui_art_ready(); }
-
-// The GPU is done with the last frame here, so the textures may change.
-static void read_art(bool all) {
-    u64 start = svcGetSystemTick();
-    bool more = !ui_art_ready();
-    while (more) {
-        u64 one = svcGetSystemTick();
-        more = ui_art_step();
-        if (!more && !ui_art_ready()) return; // nothing to read
-        float us = since(one);
-        if (us > times.worst_step_us) times.worst_step_us = us;
-        times.steps++;
-        if (!more) tag_init(tex[TAGS].data), C3D_TexFlush(&tex[TAGS]); // the letters are others now
-        if (!all && since(start) > STEP_BUDGET_US) return;
-    }
-}
+void ui_draw_simple(void) { simple_due = true; }
 
 static bool flush(void) {
     uint16_t from[UI_TEX_COUNT], to[UI_TEX_COUNT];
@@ -81,18 +72,23 @@ static bool flush(void) {
     return any;
 }
 
-static void draw_quad(const MapQuad *q, int t) {
-    float w = tex[t].width, h = tex[t].height;
+static void draw_quad(const MapQuad *q, C3D_Tex *from) {
+    float w = from->width, h = from->height;
     Tex3DS_SubTexture part = {q->w, q->h, (float)q->u / w, 1.0f - (float)q->v / h, (float)(q->u + q->w) / w, 1.0f - (float)(q->v + q->h) / h};
-    C2D_DrawImageAt((C2D_Image){&tex[t], &part}, q->x, q->y, 0.5f, NULL, q->flip & MAP_FLIP_X ? -1.0f : 1.0f, 1.0f);
+    C2D_DrawImageAt((C2D_Image){from, &part}, q->x, q->y, 0.5f, NULL, q->flip & MAP_FLIP_X ? -1.0f : 1.0f, 1.0f);
 }
 
 static void show(bool low, float black) {
     UiList l = ui_list(low);
     if (low) video_bottom(C2D_Color32(0, 0, 0, 255));
     else video_top(C2D_Color32(0, 0, 0, 255));
-    for (int i = 0; i < l.count; i++) draw_quad(&l.quads[i], l.quads[i].tex);
+    for (int i = 0; i < l.count; i++) draw_quad(&l.quads[i], &tex[l.quads[i].tex]);
     if (black > 0) box(0, 0, low ? 320 : 400, 240, C2D_Color32(0, 0, 0, (u8)(black >= 1 ? 255 : black * 255)));
+}
+
+static void count_play(u64 start) {
+    float us = since(start);
+    if (us > times.worst_play_us) times.worst_play_us = us;
 }
 
 static void count(u64 start) {
@@ -102,8 +98,9 @@ static void count(u64 start) {
 
 int ui_draw(const UiView *v, const MapInput *touch, float black) {
     if (!ready) return UI_NOTHING;
-    read_art(v->kind == UI_BLACK);
     u64 start = svcGetSystemTick();
+    if (simple_due) after_art(ui_art(NULL)); // only now is the GPU done with the last picture
+    simple_due = false;
     int tapped = ui_update(v, touch);
     flush();
     show(false, black);
@@ -115,11 +112,29 @@ int ui_draw(const UiView *v, const MapInput *touch, float black) {
 int ui_draw_bottom(const UiView *v, const MapInput *touch, bool again, float black) {
     if (!ready) return UI_NOTHING;
     u64 start = svcGetSystemTick();
+    static float was_black;
+    if (again && black <= 0 && was_black <= 0) ui_page_opened();
+    was_black = black;
     int tapped = ui_update(v, touch);
-    if (flush() || again) show(true, black);
-    count(start);
+    while (ui_page_step() && since(start) < PAGE_BUDGET_US) {}
+    page_ready = ui_page_ready();
+    if (page_ready && (flush() || again)) show(true, black);
+    count_play(start);
     return tapped;
 }
+
+void ui_draw_bottom_prepare(const UiView *v) {
+    static const MapInput none;
+    if (!ready) return;
+    u64 start = svcGetSystemTick();
+    ui_update(v, &none);
+    while (ui_page_step() && since(start) < PAGE_BUDGET_US) {}
+    page_ready = ui_page_ready();
+    if (page_ready) flush();
+    count_play(start);
+}
+
+bool ui_draw_bottom_ready(void) { return !ready || page_ready; }
 
 void ui_draw_tags(const char *const tag[4], const TagHead head[4], PicturePlace place) {
     MapQuad q[TAG_QUADS];
@@ -127,7 +142,7 @@ void ui_draw_tags(const char *const tag[4], const TagHead head[4], PicturePlace 
     if (tag_set(tag)) C3D_TexFlush(&tex[TAGS]);
     if (!place.drawn.w) return; // no picture yet
     int n = tag_layout(head, place.enlarged, place.view, place.seen, q);
-    for (int i = 0; i < n; i++) draw_quad(&q[i], TAGS);
+    for (int i = 0; i < n; i++) draw_quad(&q[i], &tex[TAGS]);
 }
 
 UiTimes ui_draw_times(void) { return times; }

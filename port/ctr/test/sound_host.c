@@ -1,6 +1,7 @@
 // The sound of the 3DS build under node: links sound.c and psg.c into the node core in place of its
 // silent audio, and keeps a list of the calls the game makes to the sound driver. See songs.js.
 #include "../host.h"
+#include "../psg.h"
 #include "diag/diag.h"
 
 bool8 gCtrMix = 1;
@@ -23,8 +24,24 @@ const s16 *SndTake(void)
     CtrTakeSound(&out);
     return out;
 }
+// The block without the tone and noise channels, before clipping: left, then right.
+static s32 sSampled[2][CTR_BLOCK];
+s32 *SndSampled(void) { return sSampled[0]; }
+void __real_PsgRender(Psg *p, const PsgRegs *r, int32_t *left, int32_t *right, int n);
+void __wrap_PsgRender(Psg *p, const PsgRegs *r, int32_t *left, int32_t *right, int n)
+{
+    memcpy(sSampled[0], left, sizeof sSampled[0]);
+    memcpy(sSampled[1], right, sizeof sSampled[1]);
+    __real_PsgRender(p, r, left, right, n);
+}
 u32 *SndStarts(void) { return gCtrPsgStart; }
 void SndMix(u32 on) { gCtrMix = on; }
+
+// For menu_sound.c.
+static u32 sRunning;
+bool CtrRunning(void) { return sRunning; }
+void SndRunning(u32 on) { sRunning = on; }
+bool CtrPlaceRom(const u8 *rom, size_t size) { return rom && size == 0x1000000; }
 
 // ---- Calls -------------------------------------------------------------------------------------
 

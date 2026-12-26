@@ -76,3 +76,12 @@ size_t app_state_size(void);
 void app_state_save(void *dst);
 void app_state_load(const void *src);
 uint64_t app_state_hash(void); // leaves out anything that may differ per console (camera, local view)
+
+// Music and sounds for the menus, from the ROM. Uses the game's own sound driver and memory: only before
+// app_init() and after app_exit(), and never at the same time as another function above. One thread at a time.
+typedef enum { MENU_MUSIC, MENU_CURSOR, MENU_OK, MENU_BACK, MENU_ERROR, MENU_JOIN, MENU_START, MENU_SOUNDS } MenuSound;
+bool app_menu_sound_begin(const uint8_t *rom, size_t rom_size) __attribute__((weak)); // false: there is none
+void app_menu_sound_play(MenuSound s) __attribute__((weak)); // from its start; what played before is cut off
+// The next game frame of it, as app_audio(), at app_audio_rate(). 0: the sound is over. The music never is.
+size_t app_menu_sound_block(const int16_t **pcm) __attribute__((weak));
+void app_menu_sound_end(void) __attribute__((weak));

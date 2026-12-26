@@ -1,77 +1,86 @@
+0 clean
 8 wait main
 98 shot main 01_main
-108 touch 160 100
+108 touch 160 99
 118 wait online
 138 shot online 02_online_empty
 143 type 300.1.2.3
-148 touch 160 72
+148 touch 160 69
 156 wait message
 176 shot message 03_message
 181 type 203.0.113.5:6000
 186 touch 160 210
 194 wait online
-214 touch 160 72
+214 touch 160 69
 234 shot online 04_online
-239 type Kirby Fan
-244 touch 160 72
+239 type WWWWWWWWWWWW
+244 touch 160 69
 252 wait connecting
 267 shot connecting 05_connecting
 275 wait lobby
 283 wait players 4
 313 shot lobby 06_lobby
 318 touch 82 210
-326 wait continue
-346 shot continue 07_continue
-351 touch 160 210
-359 wait lobby
-379 touch 82 210
-387 wait continue
-407 touch 160 76
-414 shot lobby 08_starting
-422 wait game
-427 hold RIGHT+A
-627 shot game 09_play_online
-632 hold -
-637 touch 82 210
-649 shot game 10_report
-849 touch 238 210
-869 shot game 11_leave_online
-874 touch 82 210
-882 wait online
-942 touch 160 168
-950 wait main
-970 touch 160 52
-978 wait game
-1128 shot game 12_play_single
-1133 touch 238 210
-1153 shot paused 13_leave_single
-1158 touch 82 210
-1166 wait main
-1226 touch 160 148
-1234 wait settings
-1254 shot settings 14_settings
-1259 touch 160 82
-1279 shot settings 15_picture
-1284 touch 160 158
-1324 shot settings 16_speed_test
-1329 touch 160 210
-1369 shot settings 16b_speed_result
-1374 touch 160 210
-1394 touch 160 120
-1402 wait link
-1422 shot link 17_link_off
-1427 touch 160 96
-1447 shot link 18_link_on
-1547 shot link 19_number
-1552 touch 82 210
-1572 shot link 20_link_connected
-1577 touch 160 120
-1585 wait forget
-1605 shot forget 21_forget
-1610 touch 238 210
-1618 wait link
-1638 B
-1658 B
-1666 wait main
-1686 shot main 22_main_end
-1691 touch 256 216
+338 shot lobby 07_not_chosen
+343 touch 160 42
+363 shot lobby 07b_chosen
+373 touch 82 210
+380 shot lobby 08_starting
+388 wait game
+393 hold RIGHT+A
+593 shot game 09_play_online
+598 hold -
+603 touch 82 210
+615 shot game 10_report
+815 touch 238 210
+835 shot game 11_leave_online
+840 touch 82 210
+848 wait online
+908 touch 160 129
+916 wait main
+936 touch 160 69
+944 wait game
+1094 shot game 12_play_single
+1099 touch 238 210
+1119 shot paused 13_leave_single
+1124 touch 82 210
+1132 wait main
+1192 touch 160 129
+1200 wait settings
+1220 shot settings 14_settings
+1225 touch 160 54
+1245 shot settings 15_picture
+1250 touch 160 84
+1258 wait copy
+1278 shot copy 23_copy
+1283 touch 160 99
+1291 wait sure
+1311 shot sure 24_sure
+1316 touch 160 114
+1324 wait message
+1344 shot message 25_copied
+1349 touch 160 210
+1357 wait settings
+1375 touch 160 144
+1415 shot settings 16_speed_test
+1420 touch 160 210
+1460 shot settings 16b_speed_result
+1465 touch 160 210
+1485 touch 160 114
+1493 wait link
+1513 shot link 17_link_off
+1518 touch 160 69
+1538 shot link 18_link_on
+1638 shot link 19_number
+1643 touch 82 210
+1663 shot link 20_link_connected
+1668 touch 160 99
+1676 wait forget
+1696 shot forget 21_forget
+1701 touch 238 210
+1709 wait link
+1729 B
+1749 B
+1757 wait main
+1777 shot main 22_main_end
+1782 touch 160 212

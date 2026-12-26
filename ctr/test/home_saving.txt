@@ -1,0 +1,44 @@
+0 clean
+30 route route2.txt
+35 card slow 1500
+40 A
+50 wait game
+300 event home
+308 event back
+320 warp 101 3 7
+380 event lid
+388 event open
+460 event home
+468 event back
+540 event lid
+548 event open
+620 event home
+628 event back
+660 warp 144 4 4
+700 event lid
+708 event open
+796 event home
+806 event back
+860 event lid
+868 event open
+940 event home
+948 event back
+1000 warp 102 4 4
+1020 event lid
+1028 event open
+1100 event home
+1108 event back
+1128 event lid
+1138 event open
+1260 event home
+1268 event back
+1340 event lid
+1348 event open
+1420 shot game after_the_events
+1425 card slow 0
+1430 hold ZL+ZR+START+SELECT
+1434 hold -
+1445 touch 175 225
+1475 touch 82 210
+1485 wait main
+1510 START

@@ -6,6 +6,7 @@
 #include "../net_if.h"
 #include "diag.h"
 #include "input.h"
+#include "sound.h"
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,15 +35,17 @@ static void on_apt(APT_HookType type, void *arg) { // called inside aptMainLoop(
     if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP) {
         resumed = true;
         romload_pause(false);
+        sound_hush(false);
         return;
     }
     romload_pause(true);
+    sound_hush(true);
     if (nif_state() != NIF_OFF) {
         cut_off = nif_state() != NIF_ERROR;
         nif_leave();
     }
     nif_leave(); // the network still works at this point: wait until the goodbye is out
-    link_stop();
+    link_stop_within(100); // run() does the rest after waking up
 }
 
 #ifdef AUTOTEST
@@ -120,6 +123,7 @@ static bool ask(SwkbdState *kb, char *out, size_t size, const char *current, con
     swkbdSetInitialText(kb, current);
     swkbdSetHintText(kb, hint);
 #ifdef AUTOTEST
+    on_apt(APTHOOK_ONRESTORE, NULL); // the keyboard is a program of its own, so this happens each time
     return autotest_typed(out, size);
 #endif
     return swkbdInputText(kb, out, size) == SWKBD_BUTTON_CONFIRM;
@@ -152,6 +156,8 @@ static void *job_data;
 static size_t job_len, job_cap;
 static SaveSession *job_session; // NULL: an ordinary file
 static uint32_t job_frame;
+static void (*job_work)(void *); // NULL: a file to write
+static void *job_arg;
 
 static bool write_job(void) {
     return job_session ? saveinfo_write(job_session, job_path, job_data, job_len, job_frame) : file_save(job_path, job_data, job_len);
@@ -161,7 +167,13 @@ static void writer(void *arg) {
     (void)arg;
     for (;;) {
         LightEvent_Wait(&wake);
-        if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) {
+#ifdef AUTOTEST
+        if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) svcSleepThread((s64)autotest_card_slow * 1000000);
+#endif
+        if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE) && job_work) {
+            job_work(job_arg);
+            __atomic_store_n(&busy, false, __ATOMIC_RELEASE);
+        } else if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) {
             u64 start = platform_ms();
 #ifdef AUTOTEST
             bool ok = !autotest_card_full && write_job();
@@ -200,6 +212,20 @@ bool writer_submit_save(const char *path, const void *data, size_t len, SaveSess
     job_session = s;
     job_frame = frame;
     job_len = len;
+    job_work = NULL;
+    __atomic_store_n(&busy, true, __ATOMIC_RELEASE);
+    LightEvent_Signal(&wake);
+    return true;
+}
+
+bool writer_run(void (*work)(void *), void *arg) {
+    if (!thread) { // no memory for it at the start
+        work(arg);
+        return true;
+    }
+    if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) return false;
+    job_work = work;
+    job_arg = arg;
     __atomic_store_n(&busy, true, __ATOMIC_RELEASE);
     LightEvent_Signal(&wake);
     return true;

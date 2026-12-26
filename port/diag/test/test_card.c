@@ -1,10 +1,12 @@
 /* The log on an SD card with little space: it must never take the space the game needs for saving.
  *
  *   test_card small|reserve|squeezed|filled|blind|wrong|faulty|order|asleep DIR
+ *   test_card clock DIR UPTIME SKEW     seconds since the start, and how far the game's core is ahead in ms
  *
  * The card is the folder DIR and has `card` bytes; `others` of them belong to files that are not really there. */
 #undef write
 #undef statvfs
+#undef clock_gettime
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -35,6 +37,18 @@ static long used(const char *dir)
     if (d) closedir(d);
     return n;
 }
+static int64_t clock_add;
+static _Thread_local int64_t clock_skew;
+int card_clock(clockid_t id, struct timespec *t)
+{
+    int r = clock_gettime(id, t);
+    int64_t ns = t->tv_sec * 1000000000LL + t->tv_nsec + __atomic_load_n(&clock_add, __ATOMIC_ACQUIRE) + clock_skew;
+    t->tv_sec = ns / 1000000000;
+    t->tv_nsec = ns % 1000000000;
+    return r;
+}
+static void later(int64_t seconds) { __atomic_fetch_add(&clock_add, seconds * 1000000000, __ATOMIC_ACQ_REL); }
+
 static long space(void) { return card - RLOAD(&others) - used(root); }
 
 ssize_t card_write(int fd, const void *p, size_t n)
@@ -186,6 +200,35 @@ static void asleep(void)
     diag_shutdown();
 }
 
+/* Two games, with a short and a long sleep in the first. The time stamps wrap more than once. */
+static void clocks(int uptime, int skew_ms)
+{
+    const struct diag_config c = { .dir = logs, .slow_frame_us = 1000000000 };
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    later(uptime - t.tv_sec);
+    clock_skew = skew_ms * 1000000LL;
+    CHECK(!diag_init(&c));
+    for (int game = 0; game < 2; game++) {
+        begin();
+        for (int part = 0; part < 3; part++) {
+            for (uint32_t f = 0; f < 30; f++) {
+                diag_frame_begin(part * 30 + f);
+                if (f == 0) diag_event(DIAG_E_NOTE, part, 0, "part");
+                diag_frame_end();
+                port_sleep_ms(5);
+            }
+            port_sleep_ms(300);
+            if (game || part == 2) continue;
+            diag_pause(1);
+            later(part ? 36000 : 2400);
+            diag_pause(0);
+        }
+        diag_session_end("done");
+    }
+    diag_shutdown();
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) return 2;
@@ -196,6 +239,7 @@ int main(int argc, char **argv)
     mkdir(logs, 0755);
     if (IS("order")) { order(); return 0; }
     if (IS("asleep")) { asleep(); return 0; }
+    if (IS("clock")) { CHECK(argc == 5); clocks(atoi(argv[3]), atoi(argv[4])); return 0; }
     const struct diag_config c = { .dir = logs, .on_event = line, .slow_frame_us = 1000000000 };
     int old = !IS("small");
     if (old) {

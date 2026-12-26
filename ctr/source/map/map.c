@@ -5,16 +5,20 @@
 #include <string.h>
 
 enum {
-    WIN_Y = 32,
+    WIN_Y = 24, // below the title
     WIN_H = 176, // the map, exactly as high as the game's picture behind it
-    BAR_H = 32,
+    BAR_H = 40, // list and buttons
     BACK_X = 32, // the picture is 256 wide. It goes on mirrored at the sides and below the bars
     MID_X = 160,
     MID_Y = WIN_Y + WIN_H / 2,
     FADE = 8, // frames
-    LIST_W = 176,
-    BTN_W = 48,
-    BTN_Y = 208,
+    LIST_W = 208, // two columns and two rows of Kirbys
+    LIST_COL = LIST_W / 2,
+    LIST_ROW = BAR_H / 2,
+    BTN_W = 41, // WORLD and ZOOM; the rest is for the own Kirby, who needs less
+    BTN_Y = WIN_Y + WIN_H,
+    HAT_H = 16, // a head with the highest hat above its origin, 16 wide
+    TAG_H = 11,
 
     DRAG_FROM = 6, // pixels a finger may slip and still tap
     GRACE = 2, // frames a finger may be lost
@@ -253,13 +257,13 @@ enum { HIT_NONE, HIT_MAP, HIT_LEFT, HIT_RIGHT, HIT_LIST, HIT_WORLD = HIT_LIST + 
 static int hit(Point p) {
     if (m.shown.kind == VIEW_IDLE || p.x < 0 || p.x >= 320 || p.y < 0 || p.y >= 240) return HIT_NONE;
     if (p.y >= WIN_Y && p.y < WIN_Y + WIN_H) return HIT_MAP;
-    if (p.y < BAR_H) {
+    if (p.y < WIN_Y) {
         if (m.shown.kind != VIEW_AREA || areas_known() < 2) return HIT_NONE;
         return p.x < 48 ? HIT_LEFT : p.x >= 272 ? HIT_RIGHT : HIT_NONE;
     }
-    if (p.x < LIST_W) return HIT_LIST + (p.y >= BTN_Y + 16) * 2 + (p.x >= LIST_W / 2);
-    int b = HIT_WORLD + (p.x - LIST_W) / BTN_W;
-    return b == HIT_ZOOM && m.shown.kind != VIEW_AREA ? HIT_NONE : b;
+    if (p.x < LIST_W) return HIT_LIST + (p.y >= BTN_Y + LIST_ROW) * 2 + (p.x >= LIST_COL);
+    int b = p.x >= LIST_W + 2 * BTN_W ? HIT_FIND : HIT_WORLD + (p.x - LIST_W) / BTN_W;
+    return b == HIT_ZOOM && m.shown.kind != VIEW_AREA ? HIT_WORLD : b; // the button is wider there
 }
 
 static void look_at(View v, int follow) {
@@ -451,6 +455,33 @@ static void draw_room(int i) {
     }
 }
 
+static bool overlap(Box a, Box b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
+
+static Box label_box(int i) { // in map pixels. At the small scale only the number of an area fits
+    int w = m.label[i].what < 2 ? 32 : m.far ? 11 : 40;
+    return (Box){scale(m.label[i].x) - w / 2, scale(m.label[i].y) - 4, w, 8};
+}
+
+static void draw_label(int i) {
+    Box b = label_box(i), c = cell_label(m.label[i].what);
+    Point p = to_screen(b.x, b.y);
+    if (!in_window((Point){p.x + b.w / 2, p.y + 4}, 24)) return;
+    if (m.far && m.label[i].what >= 2) cell(cell_badge(m.label[i].what - 1), p.x, p.y);
+    else cell_part(c, (c.w - b.w) / 2, 0, b.w, b.h, p.x, p.y, 0);
+}
+
+// The room with the sign that lies on its lower edge.
+static Box framed(int room) {
+    Box b = room_box(&rooms[room]);
+    for (int i = 0; i < m.labels && mapped(m.shown.area); i++) {
+        Box l = label_box(i);
+        if (m.label[i].what > 1 || !overlap(b, l)) continue;
+        int right = b.x + b.w > l.x + l.w ? b.x + b.w : l.x + l.w, x = b.x < l.x ? b.x : l.x;
+        b = (Box){x, b.y, right - x, l.y + l.h - b.y};
+    }
+    return b;
+}
+
 static void draw_frame(Box b, bool chosen, int out) {
     Point p = to_screen(b.x, b.y);
     Box c = cell_corner(chosen);
@@ -483,6 +514,29 @@ static unsigned exit_ways(int from) {
     return ways;
 }
 
+// What is on the screen already and must stay free: heads, arrows, names, then the signs.
+static Box busy[40];
+static int busy_count, busy_signs; // signs come last and may be left out
+static void keep_free(Box b) {
+    if (busy_count < 40) busy[busy_count++] = b;
+}
+
+static const Box *in_the_way(Box b, int count) {
+    for (int i = 0; i < count; i++)
+        if (overlap(b, busy[i])) return &busy[i];
+    return NULL;
+}
+
+static const Box arrow_size[2] = {{-7, -4, 14, 8}, {-5, -5, 11, 11}}; // around the middle: up or down, slanting
+static Box arrow_box(int d, Point mid) {
+    Box b = arrow_size[d % 2];
+    if (d % 4 == 2) b = (Box){-4, -7, 8, 14};
+    return (Box){mid.x + b.x, mid.y + b.y, b.w, b.h};
+}
+
+static void draw_arrow(int d, bool fresh, Point mid) { cell(cell_exit(d, fresh), mid.x - 8, mid.y - 8); }
+
+// Arrows give way to a head: first along the wall of the room, then away from it.
 static void draw_exits(int room, unsigned ways) {
     Box b = room_box(&rooms[room]);
     Point mid = to_screen(b.x + b.w / 2, b.y + b.h / 2);
@@ -490,112 +544,213 @@ static void draw_exits(int room, unsigned ways) {
     for (int d = 0; d < 8; d++) {
         bool fresh = ways >> (d + 8) & 1;
         if (!fresh && !(ways >> d & 1)) continue;
-        int off = b.w / 2 + (d % 2 ? 6 : 8) + (fresh ? (beat == 3 ? 1 : beat) : 0);
-        cell(cell_exit(d, fresh), mid.x + way[d].x * off - 8, mid.y + way[d].y * off - 8);
+        Point at, best = {0, 0};
+        int off = b.w / 2 + (d % 2 ? 6 : 8);
+        int along = d % 2 ? 0 : b.w + 4; // tries along the wall
+        for (int k = 0; k < along + 30; k++) {
+            int side = k > along ? 0 : (k + 1) / 2 * (k % 2 ? 1 : -1), out = off + (k > along ? k - along : 0);
+            at = (Point){mid.x + way[d].x * out + (d % 4 ? 0 : side), mid.y + way[d].y * out + (d % 4 == 2 ? side : 0)};
+            Box all = arrow_box(d, at); // with the way it moves
+            if (way[d].x < 0) all.x -= 2;
+            if (way[d].y < 0) all.y -= 2;
+            all.w += way[d].x ? 2 : 0, all.h += way[d].y ? 2 : 0;
+            if (!k) best = at;
+            if (in_the_way(all, busy_count)) continue;
+            best = at;
+            keep_free(all);
+            break;
+        }
+        int step = fresh ? (beat == 3 ? 1 : beat) : 0;
+        draw_arrow(d, fresh, (Point){best.x + way[d].x * step, best.y + way[d].y * step});
     }
+}
+
+// The game's four places in a room. Online, players in one room stand a whole head apart instead.
+static bool shares_room(int slot) {
+    if (!(m.people & (m.people - 1))) return false;
+    for (int o = 0; o < MAP_PLAYERS; o++)
+        if (o != slot && known.kirby[o].index == known.kirby[slot].index) return true;
+    return false;
 }
 
 static Point head_spot(int slot) {
     const Room *r = &rooms[known.kirby[slot].index];
+    if (shares_room(slot)) {
+        Box b = room_box(r);
+        Point p = to_screen(b.x + b.w / 2, b.y + b.h / 2);
+        return (Point){p.x + (slot % 2 ? 8 : -8), p.y + (slot / 2 ? HAT_H + 1 : 0)};
+    }
     uint32_t at = (r->type == ROOM_NORMAL ? HEADS_NORMAL : HEADS_BIG) + 2u * (unsigned)slot;
     return to_screen(scale(r->col * 8 + rd8(at)), scale(r->row * 8 + rd8(at + 1)));
 }
 
-static void draw_tag(int slot, int mid, int y) {
+static Box head_box(int slot, Point p) { // its visible pixels
+    Box b = tex_head_box(slot);
+    return (Box){p.x - HEAD_X + b.x, p.y - HEAD_Y + b.y, b.w, b.h};
+}
+
+// Moves a name up (or down) until nothing is in its way.
+static bool find_place(Box *b, int by, int count, int far) {
+    int from = b->y;
+    for (int n = 0; n < 60; n++) {
+        const Box *o = in_the_way(*b, count);
+        if (!o) return b->y > WIN_Y && b->y + b->h < WIN_Y + WIN_H && b->y - from < far && from - b->y < far;
+        b->y = by < 0 ? o->y - b->h : o->y + o->h;
+    }
+    return false;
+}
+
+static void draw_tag(int slot, int mid, int above, int below) { // rows just above and below of what it names
     int w = m.tag_w[slot], x = mid - w / 2;
     if (!w) return;
-    x = x < 1 ? 1 : x > 319 - w ? 319 - w : x;
-    cell_part(cell_tag(slot), 0, 0, w, 11, x, y, 0);
+    x = x < 2 ? 2 : x > 318 - w ? 318 - w : x;
+    Box b = {x, 0, w, TAG_H};
+    for (int k = 0; k < 4; k++) {
+        b.y = k % 2 ? below : above - TAG_H;
+        if (find_place(&b, k % 2 ? 1 : -1, k < 2 ? busy_count : busy_signs, k < 2 ? 48 : WIN_H)) break;
+    }
+    if (b.y <= WIN_Y) b.y = WIN_Y + 1;
+    if (b.y + b.h > WIN_Y + WIN_H) b.y = WIN_Y + WIN_H - b.h;
+    cell_part(cell_tag(slot), 0, 0, w, TAG_H, b.x, b.y, 0);
+    if (busy_count < 40) { // before the signs
+        busy[busy_count++] = busy[busy_signs];
+        busy[busy_signs++] = b;
+    }
 }
 
 static bool is_person(int slot) { return m.people >> slot & 1; }
+
+typedef struct {
+    bool on, arrow;
+    int dir;
+    Point at;
+} Shown;
+
+// Where a head goes. That of a player outside of the window waits at its edge, with an arrow.
+static Shown show_head(int slot, const Shown *others) {
+    const KirbyView *k = &known.kirby[slot];
+    Shown s = {0};
+    if (k->index < 0 || k->area != m.shown.area) return s;
+    Point p = head_spot(slot), e = p;
+    bool group = shares_room(slot); // these move together
+    int right = group && slot % 2 ? 16 : 0, left = group && !(slot % 2) ? 16 : 0;
+    int low = group && slot / 2 ? HAT_H + 1 : 0, high = group && slot < 2 ? HAT_H + 1 : 0;
+    for (int arrow = 0; arrow < 2; arrow++) {
+        int x = arrow ? 20 : 9, up = arrow ? HAT_H + 11 : HAT_H + 1, down = arrow ? 11 : 1;
+        int x0 = x + right, x1 = 319 - x - left, y0 = WIN_Y + up + low, y1 = WIN_Y + WIN_H - down - high;
+        e.x = p.x < x0 ? x0 : p.x > x1 ? x1 : p.x;
+        e.y = p.y < y0 ? y0 : p.y > y1 ? y1 : p.y;
+        int dx = p.x - e.x, dy = p.y - e.y;
+        if (!arrow && dx <= 12 && dx >= -12 && dy <= 12 && dy >= -12) break; // a little cut off: just moved in
+        s.arrow = arrow;
+        s.dir = direction(dx, dy);
+    }
+    s.on = is_person(slot) || !s.arrow;
+    if (!s.on) s.arrow = false;
+    int across = e.x > MID_X ? -20 : 20, along = e.y > MID_Y ? -26 : 26; // towards the middle, always the same way
+    for (int o = 0; s.arrow && o < MAP_PLAYERS; o++) { // side by side, not on each other
+        int dx = e.x - others[o].at.x, dy = e.y - others[o].at.y;
+        if (!others[o].arrow || dx > 19 || dx < -19 || dy > 25 || dy < -25) continue;
+        if (s.dir % 4 == 2) e.y = others[o].at.y + along;
+        else e.x = others[o].at.x + across;
+        o = -1; // each round moves it on, so this ends
+    }
+    s.at = e;
+    return s;
+}
+
+static void draw_head_arrow(const Shown *s) {
+    Point d = way[s->dir], mid = {s->at.x + d.x * 14, s->at.y - 8 + (d.y < 0 ? -14 : d.y > 0 ? 14 : 0)};
+    if (!s->dir) mid.y = s->at.y - HAT_H - 6;
+    draw_arrow(s->dir, false, mid);
+}
 
 static void draw_area(void) {
     const KirbyView *me = &known.kirby[m.local];
     bool here = me->index >= 0 && me->area == m.shown.area;
     int first = area_first[m.shown.area], end = first + area_count[m.shown.area];
+    Shown show[MAP_PLAYERS] = {{0}};
+    for (int s = 0; s < MAP_PLAYERS; s++) show[s] = show_head(s, show);
+    busy_count = 0;
+    for (int s = 0; s < MAP_PLAYERS; s++) {
+        if (!show[s].on) continue;
+        keep_free(head_box(s, show[s].at));
+        if (show[s].arrow) keep_free((Box){show[s].at.x - 18, show[s].at.y - HAT_H - 10, 36, HAT_H + 20});
+    }
+    busy_signs = busy_count;
     draw_paths();
     for (int i = first; i < end; i++) draw_room(i);
-    if (mapped(m.shown.area)) {
-        for (int i = 0; i < m.labels; i++) {
-            Point p = to_screen(scale(m.label[i].x), scale(m.label[i].y));
-            if (in_window(p, 24)) cell(cell_label(m.label[i].what), p.x - 24, p.y - 4);
-        }
+    for (int i = 0; i < m.labels && mapped(m.shown.area); i++) {
+        Box b = label_box(i);
+        Point p = to_screen(b.x, b.y);
+        draw_label(i);
+        if (in_window(p, 48)) keep_free((Box){p.x, p.y, b.w, b.h});
     }
-    unsigned ways = here && !m.far ? exit_ways(me->index) : 0; // no room for arrows at the small scale
     if (here) {
-        draw_exits(me->index, ways);
-        draw_frame(room_box(&rooms[me->index]), false, 3 + (int)(m.clock >> 4 & 1));
+        int signs = busy_count - busy_signs;
+        if (!m.far) draw_exits(me->index, exit_ways(me->index)); // no room for arrows at the small scale
+        for (; busy_count - busy_signs > signs; busy_signs++) { // the new arrows go before the signs
+            Box last = busy[busy_signs + signs];
+            for (int k = busy_signs + signs; k > busy_signs; k--) busy[k] = busy[k - 1];
+            busy[busy_signs] = last;
+        }
+        draw_frame(framed(me->index), false, 3 + (int)(m.clock >> 4 & 1));
     }
-    if (m.chosen >= 0) draw_frame(room_box(&rooms[m.chosen]), true, 3);
+    if (m.chosen >= 0) draw_frame(framed(m.chosen), true, 3);
 
     for (int n = 0; n <= MAP_PLAYERS; n++) { // slot 0 above slot 3, and the own Kirby above all
         int s = n == MAP_PLAYERS ? m.local : MAP_PLAYERS - 1 - n;
-        const KirbyView *k = &known.kirby[s];
-        if ((s == m.local) != (n == MAP_PLAYERS) || k->index < 0 || k->area != m.shown.area) continue;
-        Point p = head_spot(s);
-        if (in_window(p, 0) || !is_person(s)) {
-            if (in_window(p, 16)) head(s, p.x, p.y);
-            continue;
-        }
-        Point e = p; // out of the window: at its edge, with an arrow
-        e.x = e.x < 24 ? 24 : e.x > 296 ? 296 : e.x;
-        e.y = e.y < WIN_Y + 28 ? WIN_Y + 28 : e.y > WIN_Y + WIN_H - 22 ? WIN_Y + WIN_H - 22 : e.y;
-        int d = direction(p.x - e.x, p.y - e.y);
-        head(s, e.x, e.y);
-        cell(cell_exit(d, false), e.x + way[d].x * 15 - 8, e.y - 1 + way[d].y * 15 - 8);
+        if ((s == m.local) != (n == MAP_PLAYERS) || !show[s].on) continue;
+        head(s, show[s].at.x, show[s].at.y);
+        if (show[s].arrow) draw_head_arrow(&show[s]);
     }
-    for (int s = 0; s < MAP_PLAYERS; s++) { // names above the room, one per line, or below it at the top edge
-        const KirbyView *k = &known.kirby[s];
-        if (!is_person(s) || k->index < 0 || k->area != m.shown.area) continue;
-        Box b = room_box(&rooms[k->index]);
+    for (int s = 0; s < MAP_PLAYERS; s++) {
+        if (!is_person(s) || !show[s].on || show[s].arrow) continue;
+        Box b = framed(known.kirby[s].index);
         Point p = to_screen(b.x + b.w / 2, b.y);
-        int line = 0, lines = 0, arrow_up = 0, arrow_down = 0;
-        for (int o = 0; o < MAP_PLAYERS; o++) {
-            bool with = is_person(o) && known.kirby[o].index == k->index;
-            line += with && o < s, lines += with;
-        }
-        if (here && k->index == me->index) arrow_up = ways & 0x101 ? 14 : 0, arrow_down = ways & 0x1010 ? 14 : 0;
-        if (!in_window((Point){p.x, p.y + b.h / 2}, 0)) continue;
-        if (p.y - 4 - arrow_up - 11 * lines > WIN_Y) draw_tag(s, p.x, p.y - 15 - arrow_up - 11 * line);
-        else draw_tag(s, p.x, p.y + b.h + 5 + arrow_down + 11 * line);
+        draw_tag(s, p.x, p.y - 4, p.y + b.h + 4);
     }
+}
+
+// Online, players in the same area stand a whole head apart, around the middle of their places.
+static bool world_head(int slot, Point *p) {
+    if (!world_spot(slot, p)) return false;
+    if (!(m.people & (m.people - 1))) return true;
+    int n = 0, x = 0, y = 0;
+    for (int o = 0; o < MAP_PLAYERS; o++) {
+        Point q;
+        if (known.kirby[o].area == known.kirby[slot].area && world_spot(o, &q)) n++, x += q.x, y += q.y;
+    }
+    if (n > 1) *p = (Point){x / n + (slot % 2 ? 8 : -8), y / n + (slot / 2 ? HAT_H / 2 + 1 : -HAT_H / 2)};
+    return true;
 }
 
 static void draw_world(void) {
     Point p;
     for (int n = 0; n <= MAP_PLAYERS; n++) {
         int s = n == MAP_PLAYERS ? m.local : MAP_PLAYERS - 1 - n;
-        if ((s == m.local) == (n == MAP_PLAYERS) && world_spot(s, &p)) head(s, p.x, p.y);
+        if ((s == m.local) == (n == MAP_PLAYERS) && world_head(s, &p)) head(s, p.x, p.y);
     }
-    Point at[MAP_PLAYERS];
-    for (int s = 0; s < MAP_PLAYERS; s++) { // names go up line by line until they are free
-        at[s] = (Point){-999, 0};
-        if (!is_person(s) || !world_spot(s, &p)) continue;
-        for (int up = 1; up >= -1; up -= 2) { // or down, if there is no room at the top
-            at[s] = (Point){p.x, up > 0 ? p.y - 28 : p.y + 8};
-            for (int o = 0; o < s; o++) {
-                int dx = at[o].x - at[s].x, dy = at[o].y - at[s].y, room = (m.tag_w[o] + m.tag_w[s]) / 2 + 2;
-                if (dx < room && dx > -room && dy < 11 && dy > -11) at[s].y = at[o].y - 11 * up, o = -1;
-            }
-            if (at[s].y > WIN_Y) break;
-        }
-        draw_tag(s, p.x, at[s].y);
-    }
+    busy_count = 0;
+    for (int s = 0; s < MAP_PLAYERS; s++)
+        if (world_head(s, &p)) keep_free(head_box(s, p));
+    busy_signs = busy_count;
+    for (int s = 0; s < MAP_PLAYERS; s++)
+        if (is_person(s) && world_head(s, &p)) draw_tag(s, p.x, p.y - HAT_H, p.y + 1);
 }
 
+// Every head stands on the same line of its row, whatever it wears; text is level with the body.
 static void draw_list(void) {
     for (int s = 0; s < MAP_PLAYERS; s++) {
-        int x = s % 2 * (LIST_W / 2), y = BTN_Y + s / 2 * 16;
+        int x = s % 2 * LIST_COL, y = BTN_Y + s / 2 * LIST_ROW;
         uint8_t area = known.kirby[s].area;
         bool sign = area >= 1 && area <= 9;
-        cell_part(cell_head(s), 6, 8, 22, 16, x, y, 0);
+        head(s, x + 10, y + LIST_ROW - 2);
         if (is_person(s) && m.tag_w[s]) {
-            int w = m.tag_w[s] < 68 ? m.tag_w[s] : 68;
-            cell_part(cell_tag(s), 0, 0, w, 11, x + 19, y + 3, 0);
-            if (sign && !(m.shown.kind == VIEW_AREA && m.shown.area == area)) cell(cell_badge(area), x + 10, y + 8);
+            cell_part(cell_tag(s), 0, 0, m.tag_w[s], TAG_H, x + 19, y + 8, 0);
+            if (sign && !(m.shown.kind == VIEW_AREA && m.shown.area == area)) cell(cell_badge(area), x + LIST_COL - 11, y + 8);
         } else if (sign) {
-            cell(cell_label(area + 1), x + 20, y + 4);
+            cell_part(cell_label(area + 1), 4, 0, 40, 8, x + 22, y + 8, 0);
         }
     }
 }
@@ -604,23 +759,24 @@ static void draw_note(void) {
     int c = room_cell(m.chosen);
     if (c < 0) return;
     Box b = cell_room(c);
-    cell(b, 2 + (32 - b.w) / 2, BTN_Y + (32 - b.h) / 2);
+    cell(b, 4 + (32 - b.w) / 2, BTN_Y + (BAR_H - b.h) / 2);
     for (int i = 0; i < 2; i++)
-        if (!(m.note_new >> i & 1)) cell_part(cell_note(i), 0, 0, m.note_w[i], 11, 38, BTN_Y + 4 + i * 13, 0);
+        if (!(m.note_new >> i & 1)) cell_part(cell_note(i), 0, 0, m.note_w[i], TAG_H, 42, BTN_Y + 9 + i * 13, 0);
 }
 
 static void draw_opening(void) {
     int x = MID_X - (m.note_w[0] + 3 + m.note_w[1]) / 2;
     plain(0, WIN_Y + WIN_H, 320, BAR_H, 0x70FFFFFF);
     if (m.note_new) return;
-    cell_part(cell_note(0), 0, 0, m.note_w[0], 11, x, BTN_Y + 11, 0);
-    cell_part(cell_note(1), 0, 0, m.note_w[1], 11, x + m.note_w[0] + 3, BTN_Y + 11, 0);
+    cell_part(cell_note(0), 0, 0, m.note_w[0], 11, x, BTN_Y + (BAR_H - 9) / 2, 0);
+    cell_part(cell_note(1), 0, 0, m.note_w[1], 11, x + m.note_w[0] + 3, BTN_Y + (BAR_H - 9) / 2, 0);
 }
 
 static void draw_button(int what, int b, int x) {
-    int down = m.press_time && m.pressed == what;
-    cell(cell_button(b), x, BTN_Y + down);
-    if (b == BTN_FIND) head(m.local, x + BTN_W / 2, BTN_Y + 19 + down);
+    int down = m.press_time && m.pressed == what, y = BTN_Y + 4 + down;
+    Box c = cell_button(b), h = tex_head_box(m.local);
+    cell(c, x, y);
+    if (b == BTN_FIND) cell_part(cell_head(m.local), h.x, h.y, h.w, h.h, x + (c.w - h.w) / 2, y + (c.h - h.h) / 2, 0);
 }
 
 static void draw_all(void) {
@@ -630,16 +786,16 @@ static void draw_all(void) {
         back_band(WIN_Y, 0, WIN_H, 0);
         if (m.shown.kind == VIEW_AREA) draw_area();
         if (m.shown.kind == VIEW_WORLD) draw_world();
-        back_band(0, 0, BAR_H, MAP_FLIP_Y);
+        back_band(0, 0, WIN_Y, MAP_FLIP_Y);
         back_band(WIN_Y + WIN_H, WIN_H - BAR_H, BAR_H, MAP_FLIP_Y);
         if (level) {
-            plain(0, 0, 320, BAR_H, 0x70FFFFFF);
+            plain(0, 0, 320, WIN_Y, 0x70FFFFFF);
             plain(0, WIN_Y + WIN_H, 320, BAR_H, 0x70FFFFFF);
-            Box title = cell_title(m.shown.kind == VIEW_WORLD);
-            cell(title, MID_X - title.w / 2, 8);
+            Box title = cell_title(m.shown.kind == VIEW_WORLD), v = tex_title_box(m.shown.kind == VIEW_WORLD);
+            cell_part(title, v.x, v.y, v.w, v.h, MID_X - v.w / 2, (WIN_Y - v.h + 1) / 2, 0);
             if (m.shown.kind == VIEW_AREA && areas_known() > 1) {
-                cell(cell_side(false), 4 - (m.press_time && m.pressed == HIT_LEFT), 8);
-                cell(cell_side(true), 284 + (m.press_time && m.pressed == HIT_RIGHT), 8);
+                cell(cell_side(false), 4 - (m.press_time && m.pressed == HIT_LEFT), 2);
+                cell(cell_side(true), 284 + (m.press_time && m.pressed == HIT_RIGHT), 2);
             }
             if (m.chosen >= 0) draw_note();
             else draw_list();

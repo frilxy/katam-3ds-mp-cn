@@ -3,12 +3,14 @@
 40 A
 41 wait lobby
 42 wait players 2
+45 route online_a.txt
 50 START
 60 wait game
-100 cardfull 1
-110 START
+61 cardfull 1
 700 shot game online_full
-710 touch 238 210
+705 hold ZL+ZR+START+SELECT
+709 hold -
+720 touch 175 225
 750 touch 82 210
 830 shot page online_not_saved
 840 A

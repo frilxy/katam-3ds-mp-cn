@@ -68,7 +68,7 @@ static AppPicture made(bool wide, AppWideReason why) {
 
 static void test_place(void) {
     PicturePlace p = {0};
-    AppPicture w = made(true, APP_WIDE_OK), c = made(false, APP_WIDE_ROOM), off = made(false, APP_WIDE_OFF);
+    AppPicture w = made(true, APP_WIDE_OK), off = made(false, APP_WIDE_OFF);
     for (int want = 0; want < PICTURE_SIZES; want++) { // a wide frame is never scaled, whatever is wanted next
         p = picture_place(&w, (PictureSize)want, &p);
         CHECK(same(p.drawn, 0, 0, 400, 240) && same(p.view, 80, 40, 240, 160) && !p.enlarged);
@@ -76,26 +76,14 @@ static void test_place(void) {
     w.left = 13, w.top = 71;
     p = picture_place(&w, PICTURE_WIDE, &p);
     CHECK(same(p.view, 13, 71, 240, 160));
-    p = picture_place(&c, PICTURE_WIDE, &p);
-    CHECK(same(p.drawn, 20, 0, 360, 240) && same(p.view, 20, 0, 360, 240) && p.enlarged);
     p = picture_place(&off, PICTURE_BIG, &p);
-    CHECK(same(p.drawn, 20, 0, 360, 240) && p.enlarged);
+    CHECK(same(p.drawn, 20, 0, 360, 240) && same(p.view, 20, 0, 360, 240) && p.enlarged);
     p = picture_place(&off, PICTURE_WIDE, &p); // not one step smaller on the way
     CHECK(same(p.drawn, 20, 0, 360, 240));
     p = picture_place(&off, PICTURE_SMALL, &p);
     CHECK(same(p.drawn, 80, 40, 240, 160) && !p.enlarged);
     p = picture_place(&off, PICTURE_WIDE, &p); // the last classic frame after the switch is not enlarged
     CHECK(same(p.drawn, 80, 40, 240, 160));
-    p = picture_place(&c, PICTURE_WIDE, &p); // but a room without a wide view is
-    CHECK(same(p.drawn, 20, 0, 360, 240));
-    AppPicture mid = {NULL, 268, 160, 272, 14, 0, APP_WIDE_OK}; // fills the screen, with one pixel over on each side
-    for (int want = 0; want < PICTURE_SIZES; want++) {
-        p = picture_place(&mid, (PictureSize)want, &p);
-        CHECK(same(p.drawn, -1, 0, 402, 240) && same(p.seen, 0, 0, 400, 240) && same(p.view, 20, 0, 360, 240) && p.enlarged);
-    }
-    CHECK(!strcmp(picture_label(&mid, PICTURE_WIDE), "Wide 1.5x (small room)") && !strcmp(picture_label(&w, PICTURE_WIDE), "Wide"));
-    CHECK(!strcmp(picture_label(&c, PICTURE_WIDE), "Classic 1.5x (small room)") && !strcmp(picture_label(&c, PICTURE_SMALL), "Classic 1x"));
-    CHECK(!strcmp(picture_label(&off, PICTURE_WIDE), "Wide") && !strcmp(picture_label(&w, PICTURE_BIG), "Classic 1.5x"));
     PicturePlace start = {0};
     CHECK(same(picture_place(&off, PICTURE_WIDE, &start).drawn, 20, 0, 360, 240));
 }

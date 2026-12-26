@@ -12,6 +12,7 @@
 #include "../source/menu.h"
 #include "../source/pacing.h"
 #include "../source/romread.h"
+#include "../source/savegames.h"
 #include "../source/saveinfo.h"
 #include "../source/savetrack.h"
 #include "../source/sha1.h"
@@ -19,6 +20,8 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
+#include <dirent.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -204,52 +207,187 @@ static void test_nametag(void) {
     }
 }
 
+// The ROM is read in two parts that go first, then the rest. The reads go through the functions below, which
+// note them, fail when told to, and stop the reading at a given place.
+#define PIECES 80
 static uint64_t fake_us;
 static RomRead *reading;
-static int naps, wake_after, cancel_after;
-static uint64_t fake_clock(void) { return fake_us += 10; }
+static int naps, wake_after, reads, bad_read, bad_for, cancel_at, pause_at;
+static bool threaded;
+static struct { size_t at, n; } read_list[PIECES];
+static uint64_t fake_clock(void) { return __atomic_add_fetch(&fake_us, 10, __ATOMIC_RELAXED); }
+static void flag(bool *f, bool v) { __atomic_store_n(f, v, __ATOMIC_RELEASE); }
 static void fake_nap(unsigned ms) {
+    if (threaded) {
+        usleep(ms > 20 ? 20 : ms);
+        return;
+    }
     fake_us += ms * 1000;
-    if (++naps == wake_after) reading->paused = false;
-    if (naps == cancel_after) reading->cancelled = true;
+    if (++naps == wake_after) flag(&reading->paused, false);
+}
+static ssize_t test_read(int fd, void *to, size_t n) {
+    int i = reads++;
+    if (i == cancel_at) flag(&reading->cancelled, true);
+    if (i == pause_at) flag(&reading->paused, true), wake_after = naps + 7;
+    if (i >= bad_read && i < bad_read + bad_for) return -1;
+    size_t at = (size_t)lseek(fd, 0, SEEK_CUR);
+    ssize_t got = read(fd, to, n);
+    if (got > 0 && i < PIECES) read_list[i].at = at, read_list[i].n = (size_t)got;
+    return got;
+}
+
+static void *hash_thread(void *r) {
+    rom_hash(r);
+    return NULL;
+}
+
+// What the menu sees of it meanwhile: a stage never goes back, and its bytes are right and stay so.
+static const uint8_t *right;
+static bool watch_ok;
+static void *watch_thread(void *arg) {
+    RomRead *r = arg;
+    RomStage was = ROM_AT_NOTHING;
+    watch_ok = true;
+    while (!__atomic_load_n(&r->over, __ATOMIC_ACQUIRE)) {
+        RomStage now = __atomic_load_n(&r->stage, __ATOMIC_ACQUIRE);
+        watch_ok &= now >= was;
+        was = now;
+        for (int p = 0; p < (int)now; p++)
+            for (int i = 0; i < r->plan->part[p].count; i++) {
+                RomRange x = r->plan->part[p].range[i];
+                watch_ok &= !memcmp(r->to + x.at, right + x.at, x.size);
+            }
+        usleep(50);
+    }
+    return NULL;
+}
+
+static void read_it(const char *path, RomRead *r, bool threads) {
+    reading = r, threaded = threads, naps = reads = 0;
+    memset(read_list, 0, sizeof read_list);
+    CHECK(rom_open(path, r) == ROM_OK);
+    memset(r->to, 0, r->size);
+    if (!threads) {
+        rom_read(r);
+        rom_hash(r);
+    } else {
+        pthread_t a, b;
+        CHECK(!pthread_create(&a, NULL, hash_thread, r) && !pthread_create(&b, NULL, watch_thread, r));
+        rom_read(r);
+        CHECK(!pthread_join(a, NULL) && !pthread_join(b, NULL) && watch_ok);
+    }
+    CHECK(r->fd == -1 && (r->info != NULL) == (r->status == ROM_WRONG_SIZE));
+}
+
+static void put_rom(const char *path, const uint8_t *data, size_t size) {
+    FILE *f = fopen(path, "wb");
+    CHECK(f && fwrite(data, 1, size, f) == size && !fclose(f));
 }
 
 static void test_romread(const char *dir) {
     char path[600];
     const size_t size = 3 * ROM_PIECE + 12345;
     uint8_t *data = malloc(size), *to = malloc(size), want[20];
+    static const RomRange art[] = {{0, 0x1000}, {0x5000, 0x3000}, {0x180000, 0x1000}},
+                          sound[] = {{0x8000, 0x120000}, {0x300000, 0x3039}};          // begins where art ends, longer than a piece; at the end of the file
+    RomPlan plan = {(uint32_t)size, {{art, 3, {0}}, {sound, 2, {0}}}};
     snprintf(path, sizeof path, "%s/rom.bin", dir);
     for (size_t i = 0; i < size; i++) data[i] = (uint8_t)rnd(256);
+    memcpy(data + 0xAC, "B8KE", 4);
     Sha1 sha;
     sha1_init(&sha), sha1_update(&sha, data, size), sha1_final(&sha, want);
+    for (int p = 0; p < 2; p++) {
+        sha1_init(&sha);
+        for (int i = 0; i < plan.part[p].count; i++) sha1_update(&sha, data + plan.part[p].range[i].at, plan.part[p].range[i].size);
+        sha1_final(&sha, plan.part[p].sha1);
+    }
+    right = data;
     RomRead r = {.fd = -1};
     remove(path);
     CHECK(rom_open(path, &r) == ROM_MISSING && r.fd == -1);
     CHECK(rom_open(dir, &r) != ROM_OK && r.fd == -1);
-    FILE *f = fopen(path, "wb");
-    CHECK(f && fwrite(data, 1, 10, f) == 10 && !fclose(f));
+    put_rom(path, data, 10);
     CHECK(rom_open(path, &r) == ROM_UNKNOWN && r.fd == -1); // far too small
-    f = fopen(path, "wb");
-    CHECK(f && fwrite(data, 1, size, f) == size && !fclose(f));
-    for (int mode = 0; mode < 6; mode++) {
-        r = (RomRead){.to = to, .clock_us = fake_clock, .nap = fake_nap};
-        memset(to, 0, size);
-        reading = &r, naps = wake_after = cancel_after = 0;
-        CHECK(rom_open(path, &r) == ROM_OK && r.size == size);
-        if (mode == 1) r.paused = true, wake_after = 7;               // HOME and back
-        if (mode == 2) r.slow_ms = 50, cancel_after = 2;              // closed while loading
-        if (mode == 3) CHECK(truncate(path, 2 * ROM_PIECE + 5) == 0); // ends early
-        if (mode == 4) close(r.fd), r.fd = open("/dev/null", O_WRONLY); // every read fails
-        if (mode == 5) r.paused = r.cancelled = true;                 // closed while paused
-        rom_read(&r);
-        CHECK(r.fd == -1 && r.status != ROM_OK && !r.info); // random data is never a game
-        if (mode < 2) CHECK(r.status == ROM_UNKNOWN && !memcmp(to, data, size) && !memcmp(r.sha1, want, 20));
-        else CHECK(r.status == ROM_UNREADABLE);
-        if (mode == 1) CHECK(naps == 7);
-        if (mode == 2) CHECK(naps == 2);
-        if (mode == 4) CHECK(r.retries == 4);
-        if (mode == 3) CHECK((f = fopen(path, "wb")) && fwrite(data, 1, size, f) == size && !fclose(f));
+    put_rom(path, data, size);
+    const RomRead fresh = {.to = to, .plan = &plan, .clock_us = fake_clock, .nap = fake_nap, .read = test_read};
+#define USUAL (r = fresh, bad_read = cancel_at = pause_at = -1, bad_for = wake_after = 0)
+
+    // The game has another size, so ROM_WRONG_SIZE is what a complete file gives.
+    int all = 0;
+    for (int threads = 0; threads < 2; threads++) {
+        USUAL;
+        if (threads) r.slow_ms = 5;
+        read_it(path, &r, threads);
+        CHECK(r.status == ROM_WRONG_SIZE && !memcmp(to, data, size) && !memcmp(r.sha1, want, 20));
+        CHECK(r.stage == ROM_AT_SOUND && !r.other && !r.retries && r.part_us[0] && r.part_us[1] > r.part_us[0] && r.all_us > r.part_us[1] && r.checked_us > 0);
+        size_t sum = 0;
+        for (int i = 0; i < reads; i++) {
+            sum += read_list[i].n;
+            for (int k = 0; k < i; k++) CHECK(read_list[k].at >= read_list[i].at + read_list[i].n || read_list[i].at >= read_list[k].at + read_list[k].n);
+        }
+        CHECK(sum == size && reads < PIECES); // nothing twice
+        for (int i = 0; i < 3; i++) CHECK(read_list[i].at == art[i].at && read_list[i].n == art[i].size);
+        CHECK(read_list[3].at == sound[0].at);
+        all = reads;
     }
+    // HOME or sleep, a read that is broken off, an error that stays, and the end of the program: at every read.
+    for (int i = 0; i < all; i++) {
+        USUAL, pause_at = i;
+        read_it(path, &r, false);
+        CHECK(r.status == ROM_WRONG_SIZE && !memcmp(to, data, size) && !memcmp(r.sha1, want, 20) && naps == (i + 1 < all ? 7 : naps));
+        for (int threads = 0; threads < 2; threads++) {
+            USUAL, bad_read = i, bad_for = 4;
+            read_it(path, &r, threads);
+            CHECK(r.status == ROM_WRONG_SIZE && r.retries == 4 && !memcmp(r.sha1, want, 20) && !memcmp(to, data, size) && r.stage == ROM_AT_SOUND);
+            USUAL, bad_read = i, bad_for = 5;
+            read_it(path, &r, threads);
+            CHECK(r.status == ROM_UNREADABLE && r.retries == 4 && r.other && reads == i + 5);
+            CHECK(r.stage == (i < 3 ? ROM_AT_NOTHING : i < 6 ? ROM_AT_ART : ROM_AT_SOUND));
+            USUAL, cancel_at = i;
+            read_it(path, &r, threads);
+            CHECK(r.status == ROM_UNREADABLE && reads == i + 1);
+        }
+    }
+    USUAL, r.paused = r.cancelled = true; // before it has begun
+    read_it(path, &r, false);
+    CHECK(r.status == ROM_UNREADABLE && !reads);
+    // The file ends early: in the art, in the sound, in the rest.
+    static const size_t ends[] = {0x5100, 0x17FFFF, 0x180800, 0x300100};
+    for (int i = 0; i < 4; i++) {
+        USUAL;
+        reading = &r, threaded = false, reads = 0;
+        CHECK(rom_open(path, &r) == ROM_OK && truncate(path, (off_t)ends[i]) == 0);
+        rom_read(&r), rom_hash(&r);
+        CHECK(r.status == ROM_UNREADABLE && r.other && r.fd == -1 && r.stage == (i < 3 ? ROM_AT_NOTHING : ROM_AT_ART));
+        put_rom(path, data, size);
+    }
+    // One wrong byte: a part with it is never reported, nor anything after it.
+    static const struct { size_t at; RomStage stage; } wrong[] = {{0x6000, ROM_AT_NOTHING}, {0x9000, ROM_AT_ART}, {0x2000, ROM_AT_SOUND}, {0x300000 - 1, ROM_AT_SOUND}};
+    for (int i = 0; i < 4; i++) {
+        data[wrong[i].at] ^= 1;
+        put_rom(path, data, size);
+        for (int threads = 0; threads < 2; threads++) {
+            USUAL;
+            read_it(path, &r, threads);
+            CHECK(r.status == ROM_WRONG_SIZE && r.stage == wrong[i].stage && r.other == (wrong[i].stage != ROM_AT_SOUND) && memcmp(r.sha1, want, 20));
+        }
+        data[wrong[i].at] ^= 1;
+    }
+    // Known to be of no use after the first bytes: another game, a wrong size.
+    memcpy(data + 0xAC, "ABCD", 4);
+    put_rom(path, data, size);
+    USUAL;
+    read_it(path, &r, false);
+    CHECK(r.status == ROM_UNKNOWN && r.other && reads == 3);
+    plan.rom_size++;
+    for (int known = 0; known < 2; known++) {
+        if (known) memcpy(data + 0xAC, "B8KE", 4), put_rom(path, data, size);
+        USUAL;
+        read_it(path, &r, known);
+        CHECK(r.status == (known ? ROM_WRONG_SIZE : ROM_UNKNOWN) && r.other && reads == 1 && r.stage == ROM_AT_NOTHING);
+    }
+#undef USUAL
+    CHECK(rom_plan.rom_size == ROM_SIZE_MAX && rom_plan.part[0].range[0].at == 0 && rom_plan.part[0].range[0].size >= 0x100);
     remove(path);
     free(data);
     free(to);
@@ -804,6 +942,44 @@ static void test_files(const char *dir) {
         }
     CHECK(seen_old && seen_new);
 
+    // The very first save: complete, or not there. Never a part of it, and a complete one is not forgotten.
+    bool aside;
+    int found = 0;
+    for (int cut = 0; cut <= 6; cut++) {
+        WIPE();
+        files_fault_after = cut;
+        bool ok = file_save(path, "AAAA", 4);
+        files_fault_after = 0;
+        FileResult r = file_load_exact(path, buf, 4, &aside);
+        CHECK(!aside && (r == FILE_MISSING || (r == FILE_OK && !memcmp(buf, "AAAA", 4))) && (!ok || r == FILE_OK));
+        found += r == FILE_OK;
+        if (cut == 3) CHECK(r == FILE_OK); // everything written, only the last step missing
+    }
+    CHECK(found >= 4);
+
+    // A save of the wrong size next to a good older one: the older one counts, wherever the power is cut meanwhile.
+    for (int cut = 0; cut <= 3; cut++)
+        for (int both = 0; both < 2; both++) {
+            WIPE();
+            CHECK(file_save(path, "GOOD", 4));
+            snprintf(other, sizeof other, "%s.bak", path);
+            CHECK(rename(path, other) == 0 && access(path, F_OK) != 0);
+            FILE *f = fopen(path, "wb");
+            CHECK(f && fwrite("xx", 1, 2, f) == 2 && fclose(f) == 0);
+            snprintf(other, sizeof other, "%s.new", path);
+            if (both) CHECK((f = fopen(other, "wb")) != NULL && fwrite("y", 1, 1, f) == 1 && fclose(f) == 0);
+            files_fault_after = cut;
+            FileResult r = file_load_exact(path, buf, 4, &aside);
+            CHECK(r == (cut == 1 || cut == 2 ? FILE_IO_ERROR : FILE_OK));
+            files_fault_after = 0;
+            CHECK(file_load_exact(path, buf, 4, NULL) == FILE_OK && !memcmp(buf, "GOOD", 4));
+            snprintf(other, sizeof other, "%s.bad", path);
+            CHECK(file_load(other, buf, sizeof buf, &n) == FILE_OK && n == 2);
+        }
+    WIPE();
+    CHECK(file_save(path, "xx", 2) && file_load_exact(path, buf, 4, &aside) == FILE_BAD_SIZE && !aside && file_load(path, buf, 4, &n) == FILE_OK && n == 2);
+    CHECK(file_load_exact("/nonexistent-dir/x", buf, 4, &aside) == FILE_IO_ERROR);
+
     // A full card: the system refuses to write more than 1000 bytes of a file.
     static uint8_t old[4000], new[4000], back[4001];
     memset(old, 1, sizeof old), memset(new, 2, sizeof new);
@@ -958,6 +1134,205 @@ static void test_saveinfo(const char *dir) {
     for (int f = 0; f < 6; f++) for (int e = 0; e < 3; e++) snprintf(path, sizeof path, "%s/%s%s", dir, files[f], ends[e]), remove(path);
 }
 
+// --- Saves of the game -------------------------------------------------------------------
+
+// Fills a file of an image with progress: so many rooms, both copies. 0: empty.
+static void put_file(uint8_t *im, int file, int rooms) {
+    enum { PART = 8 + 0x30C };
+    uint8_t *at = im + 24 + file * 2 * PART, *data = at + 8;
+    unsigned sum = 0;
+    memset(at, 0, PART);
+    for (int i = 0; i < rooms; i++) data[0xA0 + 2 * (8 + i) + 1] = 0x80;
+    for (int i = 0; i < 0x30C; i += 2) sum += data[i] | (unsigned)data[i + 1] << 8;
+    const unsigned head[4] = {sum & 0xFFFF, ~sum & 0xFFFF, (~sum + 1) & 0xFFFF, 0};
+    for (int i = 0; i < 4; i++) at[2 * i] = (uint8_t)head[i], at[2 * i + 1] = (uint8_t)(head[i] >> 8);
+    memcpy(at + PART, at, PART);
+}
+
+static void make_save(uint8_t *im, int a, int b, int c) {
+    memset(im, 0xFF, KATAM_SAVE_SIZE);
+    katam_save_repair(im);
+    put_file(im, 0, a), put_file(im, 1, b), put_file(im, 2, c);
+}
+
+static void spoil_file(uint8_t *im, int file) { im[24 + file * 2 * 788 + 300] ^= 0x55, im[24 + (file * 2 + 1) * 788 + 300] ^= 0x55; }
+
+static char save_dir[160];
+static void wipe_saves(void) {
+    DIR *d = opendir(save_dir);
+    char path[420];
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;)
+        if (e->d_name[0] != '.') snprintf(path, sizeof path, "%s/%s", save_dir, e->d_name), remove(path);
+    if (d) closedir(d);
+}
+
+static int count_saves(const char *part) {
+    DIR *d = opendir(save_dir);
+    int n = 0;
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) n += strstr(e->d_name, part) != NULL && !strstr(e->d_name, ".new");
+    if (d) closedir(d);
+    return n;
+}
+
+static bool same_file(const char *path, const uint8_t *want) {
+    static uint8_t have[KATAM_SAVE_SIZE];
+    size_t n;
+    return file_load(path, have, sizeof have, &n) == FILE_OK && n == sizeof have && !memcmp(have, want, n);
+}
+
+static void test_savegames(const char *dir) {
+    static uint8_t own[KATAM_SAVE_SIZE], group[KATAM_SAVE_SIZE], single[KATAM_SAVE_SIZE], old[KATAM_SAVE_SIZE], out[KATAM_SAVE_SIZE], blank[KATAM_SAVE_SIZE];
+    char po[200], pg[200], ps[200], kept[SAVEINFO_PATH], path[220], news[160];
+    KatamSaveFile f[3];
+    int last;
+    snprintf(save_dir, sizeof save_dir, "%s/s", dir);
+    mkdir(save_dir, 0777);
+    snprintf(po, sizeof po, "%s/online.sav", save_dir), snprintf(pg, sizeof pg, "%s/online-guest.sav", save_dir), snprintf(ps, sizeof ps, "%s/single.sav", save_dir);
+    const SavePaths at = {po, pg, ps};
+    Saves s;
+    uint32_t refused;
+    make_save(own, 100, 0, 0), make_save(group, 150, 0, 0), make_save(single, 30, 200, 0);
+    CHECK(katam_save_finish_tutorial(own) && katam_save_finish_tutorial(group)); // as every online game begins
+    CHECK(katam_save_files(single, f, &last) == KATAM_SAVE_OK && f[0].used && f[1].percent == 27 && !f[2].used && f[2].valid);
+
+    // Nothing at all, then a console that only knows single play. Looking and hosting never change that save.
+    wipe_saves();
+    savegames_look(&at, &s);
+    CHECK(!s.own.there && !s.group.there && !s.single.there && s.last == -1 && !s.own.unreadable && !s.single.damaged);
+    CHECK(!savegames_host(&at, GAME_NEW, 0, out, &refused) && !refused && katam_save_files(out, f, &last) == KATAM_SAVE_OK && f[0].used && !f[0].percent && !f[1].used);
+    CHECK(file_save(ps, single, sizeof single));
+    savegames_look(&at, &s);
+    CHECK(s.single.there && s.last == -1);
+    CHECK(!savegames_host(&at, GAME_SINGLE, 1, out, &refused));
+    CHECK(katam_save_files(out, f, &last) == KATAM_SAVE_OK && last == 0 && f[0].percent == 27 && !f[1].used && !f[2].used); // the others get no other file
+    memcpy(blank, out, sizeof blank);
+    CHECK(katam_save_finish_tutorial(blank) && !memcmp(blank, out, sizeof blank)); // it is finished in the copy, and only there
+    CHECK(savegames_host(&at, GAME_SINGLE, 2, out, &refused) != NULL); // empty
+    CHECK(savegames_host(&at, GAME_OWN, 0, out, &refused) != NULL && savegames_host(&at, GAME_GROUP, 0, out, &refused) != NULL);
+    CHECK(same_file(ps, single) && count_saves("") == 3); // with . and ..
+
+    // Which online save was played last, by the sessions and not by a clock. Player 1 first, then as a guest.
+    SaveSession one = {.base = 1, .game = 7, .names = "Ann and Ben", .other = pg}, two = {.base = 2, .game = 8, .names = "Cleo and Ann", .other = po};
+    CHECK(saveinfo_write(&one, po, own, sizeof own, 100));
+    savegames_look(&at, &s);
+    CHECK(s.last == GAME_OWN && s.own.info.played == 1 && s.own.file[0].percent == 13);
+    CHECK(saveinfo_write(&two, pg, group, sizeof group, 50));
+    savegames_look(&at, &s);
+    CHECK(s.last == GAME_GROUP && s.group.info.played == 2 && s.order == SAVE_UNKNOWN && !s.refused);
+    SaveSession three = {.base = s.own.crc, .game = 9, .names = "Ann and Dan", .other = pg, .refused = s.group.crc};
+    own[0x7000] ^= 1;
+    CHECK(saveinfo_write(&three, po, own, sizeof own, 10));
+    savegames_look(&at, &s);
+    CHECK(s.last == GAME_OWN && s.own.info.played == 3 && s.refused);
+    // The power went between the save and its .info: that one is the last, also after the next look.
+    group[0x7000] ^= 1;
+    CHECK(file_save(pg, group, sizeof group));
+    savegames_look(&at, &s);
+    CHECK(s.last == GAME_GROUP && s.group.info.ok && s.group.info.played == 4 && !s.refused);
+    savegames_look(&at, &s);
+    CHECK(s.last == GAME_GROUP && s.group.info.played == 4);
+
+    // An own save from before that, and the group's game that began with it: it still counts as the one that goes on.
+    make_save(old, 100, 0, 0);
+    CHECK(file_save(po, old, sizeof old) && !savegames_host(&at, GAME_OWN, 0, out, &refused) && memcmp(out, old, sizeof out) != 0);
+    SaveSession on = {.base = saveinfo_crc(out, sizeof out), .game = 11, .names = "Ben and Ann", .other = po};
+    out[0x7000] ^= 1;
+    CHECK(saveinfo_write(&on, pg, out, sizeof out, 100));
+    savegames_look(&at, &s);
+    CHECK(s.order == SAVE_SHARED_NEWER && s.last == GAME_GROUP);
+    wipe_saves();
+    CHECK(file_save(ps, single, sizeof single) && file_save(po, own, sizeof own) && file_save(pg, group, sizeof group));
+    savegames_look(&at, &s);
+
+    // Going on with the group's game keeps the own one. Choosing the own one is remembered.
+    CHECK(!savegames_host(&at, GAME_OWN, 0, out, &refused) && refused == s.group.crc && !memcmp(out, own, sizeof own));
+    savegames_look(&at, &s);
+    CHECK(s.refused && count_saves("kept") == 0);
+    CHECK(!savegames_host(&at, GAME_GROUP, 0, out, &refused) && !refused && !memcmp(out, group, sizeof group) && same_file(po, group));
+    snprintf(path, sizeof path, "%s/online-kept-1.sav", save_dir);
+    CHECK(same_file(path, own));
+    CHECK(!savegames_host(&at, GAME_GROUP, 0, out, &refused) && count_saves("kept-2") == 0); // the same again keeps nothing new
+
+    // A damaged file in single play: kept first, then emptied, and the player is told which.
+    memcpy(old, single, sizeof old);
+    CHECK(savegames_repair(ps, old, news, sizeof news) && !memcmp(old, single, sizeof old) && count_saves("single-kept") == 0);
+    spoil_file(old, 1);
+    memcpy(out, old, sizeof out);
+    CHECK(savegames_repair(ps, old, news, sizeof news) && strstr(news, "File 2 of") && katam_save_files(old, f, &last) == KATAM_SAVE_OK && f[0].used && !f[1].used);
+    snprintf(path, sizeof path, "%s/single-kept-1.sav", save_dir);
+    CHECK(same_file(path, out));
+    CHECK(!savegames_repair("/nonexistent-dir/single.sav", out, news, sizeof news));
+
+    // The copy: into each file, with the power cut at every step. single.sav is always whole, the old one or the new
+    // one, and once it is the new one the old one is under its other name.
+    int done = 0;
+    for (int from = 0; from < 2; from++)
+        for (int file = 0; file < 3; file++)
+            for (int cut = 0; cut < 16; cut++) {
+                wipe_saves();
+                CHECK(file_save(po, own, sizeof own) && file_save(pg, group, sizeof group) && file_save(ps, single, sizeof single));
+                uint32_t crc = saveinfo_crc(from ? group : own, sizeof own);
+                files_fault_after = cut;
+                CopyResult res = savegames_copy(&at, from ? GAME_GROUP : GAME_OWN, crc, file, kept);
+                bool finished = cut == 0 || files_fault_after > 0;
+                files_fault_after = 0;
+                CHECK(finished == (res == COPY_DONE) || (res == COPY_DONE && !finished));
+                CHECK(file_load_exact(ps, out, sizeof out, NULL) == FILE_OK);
+                bool changed = memcmp(out, single, sizeof out) != 0;
+                CHECK(changed || res != COPY_DONE);
+                if (changed) {
+                    KatamSaveFile now[3], was[3];
+                    CHECK(katam_save_files(out, now, &last) == KATAM_SAVE_OK && last == file && now[file].percent == (from ? 20 : 13));
+                    katam_save_files(single, was, &last);
+                    for (int i = 0; i < 3; i++)
+                        if (i != file) CHECK(!memcmp(&now[i], &was[i], sizeof was[i]) && !memcmp(out + 24 + i * 1576, single + 24 + i * 1576, 1576));
+                    CHECK(!memcmp(out + 4752, single + 4752, sizeof out - 4752));
+                    snprintf(path, sizeof path, "%s/single-kept-1.sav", save_dir);
+                    CHECK(same_file(path, single));
+                }
+                if (res == COPY_DONE) CHECK(strstr(kept, "single-kept-1.sav") && count_saves("single-kept") == 1);
+                CHECK(same_file(po, own) && same_file(pg, group));
+                done += finished;
+            }
+    CHECK(done >= 12);
+
+    // What must change nothing: a damaged or replaced source, a damaged target, a card that is full at either step.
+    wipe_saves();
+    uint32_t crc = saveinfo_crc(own, sizeof own);
+    CHECK(file_save(po, own, sizeof own) && savegames_copy(&at, GAME_OWN, crc, 1, kept) == COPY_DONE && !kept[0]); // there was no save of single play
+    CHECK(file_load_exact(ps, out, sizeof out, NULL) == FILE_OK && katam_save_files(out, f, &last) == KATAM_SAVE_OK && !f[0].used && f[1].percent == 13 && !f[2].used);
+    CHECK(file_save(ps, single, sizeof single) && savegames_copy(&at, GAME_OWN, crc + 1, 1, kept) == COPY_NO_SOURCE);
+    memcpy(old, own, sizeof old), spoil_file(old, 0);
+    CHECK(file_save(po, old, sizeof old) && savegames_copy(&at, GAME_OWN, saveinfo_crc(old, sizeof old), 1, kept) == COPY_NO_SOURCE);
+    savegames_look(&at, &s);
+    CHECK(!s.own.there && s.own.damaged && s.last == -1 && same_file(ps, single) && count_saves("kept") == 0);
+    CHECK(file_save(po, own, sizeof own));
+    memset(old, 0x5A, sizeof old);
+    CHECK(file_save(ps, old, sizeof old) && savegames_copy(&at, GAME_OWN, crc, 1, kept) == COPY_DAMAGED && same_file(ps, old));
+    CHECK(file_save(ps, old, 100) && savegames_copy(&at, GAME_OWN, crc, 1, kept) == COPY_DAMAGED && count_saves("kept") == 0);
+    CHECK(file_save(ps, single, sizeof single));
+    struct rlimit before, full;
+    getrlimit(RLIMIT_FSIZE, &before);
+    full = before, full.rlim_cur = 1000;
+    setrlimit(RLIMIT_FSIZE, &full);
+    CopyResult r1 = savegames_copy(&at, GAME_OWN, crc, 1, kept);
+    setrlimit(RLIMIT_FSIZE, &before);
+    CHECK(r1 == COPY_NOT_KEPT && same_file(ps, single) && count_saves("kept") == 0);
+    // Only the second step fails, because single.sav.new cannot be made. An older kept save stays, this one goes.
+    CHECK(saveinfo_keep(ps, old, sizeof old, NULL, kept));
+    snprintf(path, sizeof path, "%s.new", ps);
+    CHECK(mkdir(path, 0777) == 0);
+    CHECK(savegames_copy(&at, GAME_OWN, crc, 1, kept) == COPY_NOT_WRITTEN && !kept[0] && same_file(ps, single) && count_saves("kept") == 1);
+    rmdir(path);
+    wipe_saves();
+
+    // An online save of the wrong size is not overwritten, but set aside.
+    SaveSession four = {.base = 5, .game = 10, .names = "Ann"};
+    CHECK(file_save(pg, "short", 5) && saveinfo_write(&four, pg, group, sizeof group, 1) && same_file(pg, group) && count_saves("guest.sav.bad") == 1);
+    wipe_saves();
+    rmdir(save_dir);
+}
+
 static NifState poll_until(uint64_t *now, NifState want) {
     for (int i = 0; i < 1000 && nif_state() != want; i++) nif_poll(*now += 16);
     return nif_state();
@@ -1020,6 +1395,41 @@ static void test_stub_and_net(void) {
     nif_leave();
 }
 
+// Screen and row, then the keys, and what is heard.
+static void test_menu_sound(void) {
+    static const struct { Screen on; int row; unsigned keys; NifState net; bool can; int heard; } t[] = {
+        {SCR_MAIN, 0, MK_DOWN, NIF_OFF, false, MENU_CURSOR}, {SCR_MAIN, 0, 0, NIF_OFF, false, -1},
+        {SCR_MAIN, 0, MK_A, NIF_OFF, false, MENU_START},     {SCR_MAIN, 1, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_MAIN, 2, MK_A, NIF_OFF, false, MENU_OK},        {SCR_MAIN, 0, MK_START, NIF_OFF, false, MENU_BACK},
+        {SCR_MAIN, 0, MK_B, NIF_OFF, false, -1},             {SCR_SETTINGS, 1, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_SETTINGS, 5, MK_A, NIF_OFF, false, MENU_BACK},  {SCR_SETTINGS, 2, MK_B, NIF_OFF, false, MENU_BACK},
+        {SCR_SETTINGS, 4, MK_UP, NIF_OFF, false, MENU_CURSOR}, {SCR_LINK, 0, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_LINK, 1, MK_A, NIF_OFF, false, MENU_BACK},      {SCR_FORGET, 0, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_FORGET, 0, MK_B, NIF_OFF, false, MENU_BACK},    {SCR_ONLINE, 0, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_ONLINE, 2, MK_A, NIF_OFF, false, MENU_BACK},    {SCR_CONNECTING, 0, MK_B, NIF_CONNECTING, false, MENU_BACK},
+        {SCR_CONNECTING, 0, 0, NIF_LOBBY, false, -1},        {SCR_CONNECTING, 0, 0, NIF_ERROR, false, -1}, // the message has its own
+        {SCR_LOBBY, 0, MK_START, NIF_LOBBY, true, MENU_OK},  {SCR_LOBBY, 0, MK_START, NIF_LOBBY, false, MENU_ERROR},
+        {SCR_LOBBY, 0, 0, NIF_PLAYING, false, MENU_START},   {SCR_LOBBY, 0, MK_A, NIF_LOBBY, true, -1},
+        {SCR_LOBBY, 0, MK_DOWN, NIF_LOBBY, true, MENU_CURSOR}, {SCR_LOBBY, 0, MK_TAP, NIF_LOBBY, true, MENU_CURSOR},
+        {SCR_COPY, 2, MK_A, NIF_OFF, false, MENU_OK},        {SCR_COPY, 0, MK_B, NIF_OFF, false, MENU_BACK},
+        {SCR_COPY_SURE, 0, MK_A, NIF_OFF, false, MENU_BACK}, {SCR_COPY_SURE, 1, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_COPY_SURE, 1, MK_B, NIF_OFF, false, MENU_BACK}, {SCR_COPYING, 0, MK_A | MK_B, NIF_OFF, false, -1},
+        {SCR_MESSAGE, 0, MK_A, NIF_OFF, false, MENU_OK},     {SCR_MESSAGE, 0, MK_B, NIF_OFF, false, MENU_BACK}};
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        Menu m;
+        Config c;
+        config_defaults(&c);
+        menu_init(&m);
+        m.screen = t[i].on, m.cursor = t[i].row;
+        m.host = true, m.games = 2;
+        const Menu was = m;
+        unsigned a = menu_update(&m, &c, t[i].keys, t[i].net, t[i].can, "Bad news.");
+        int heard = menu_sound(&was, &m, &c, t[i].keys, a);
+        if (heard != t[i].heard) printf("menu sound, line %zu: %d instead of %d\n", i, heard, t[i].heard);
+        CHECK(heard == t[i].heard);
+    }
+}
+
 static void test_menu(void) {
     Menu m;
     Config c;
@@ -1040,25 +1450,31 @@ static void test_menu(void) {
     menu_row_text(&m, &c, 0, row, sizeof row);
     CHECK(!strcmp(row, "Connect to 9.8.7.6"));
     CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_TAG); // first time: a tag is needed
-    CHECK(menu_text(&m, &c, TEXT_TAG, "Me") == (ACT_SAVE_CONFIG | ACT_CONNECT) && m.screen == SCR_CONNECTING);
+    CHECK(menu_text(&m, &c, TEXT_TAG, "Me") == (ACT_SAVE_CONFIG | ACT_CONNECT | ACT_LOOK) && m.screen == SCR_CONNECTING);
     CHECK(UP(0, NIF_CONNECTING) == 0 && UP(MK_START, NIF_CONNECTING) == 0);
     CHECK(UP(0, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
     CHECK(menu_update(&m, &c, MK_START, NIF_LOBBY, false, "") == 0);
-    CHECK(UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START && UP(MK_START, NIF_STARTING) == 0);
+    CHECK(UP(MK_START, NIF_LOBBY) == 0); // the saves are not known yet
+    Saves none = {.last = -1};
+    m.host = true;
+    menu_saves(&m, &none);
+    CHECK(m.games == 1 && m.game[0].from == GAME_NEW && UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START && UP(MK_START, NIF_STARTING) == 0);
     CHECK(UP(0, NIF_PLAYING) == ACT_PLAY_ONLINE && m.screen == SCR_GAME);
     menu_game_over(&m, true, "Lost.");
     CHECK(m.screen == SCR_MESSAGE && !strcmp(m.message, "Lost.") && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
-    CHECK(UP(MK_A, NIF_OFF) == ACT_CONNECT && UP(0, NIF_ERROR) == ACT_LEAVE && !strcmp(m.message, "Bad news."));
-    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_CONNECT && UP(MK_B, NIF_LOBBY) == ACT_LEAVE);
+    CHECK(UP(MK_A, NIF_OFF) == (ACT_CONNECT | ACT_LOOK) && UP(0, NIF_ERROR) == ACT_LEAVE && !strcmp(m.message, "Bad news."));
+    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == (ACT_CONNECT | ACT_LOOK) && UP(MK_B, NIF_LOBBY) == ACT_LEAVE);
     CHECK(m.screen == SCR_ONLINE);
 
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN && m.cursor == 1); // on the row it came from
+
     menu_init(&m);
-    m.screen = SCR_SETTINGS, m.cursor = 3;
-    menu_row_text(&m, &c, 3, row, sizeof row);
-    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 5);
-    CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 3);
+    m.screen = SCR_SETTINGS, m.cursor = 4;
+    menu_row_text(&m, &c, 4, row, sizeof row);
+    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 6);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 4);
     CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN); // "Back" is still the last
-    m.screen = SCR_SETTINGS, m.cursor = 2;
+    m.screen = SCR_SETTINGS, m.cursor = 3;
     CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link && menu_rows(&m, &c) == 2);
     menu_row_text(&m, &c, 1, row, sizeof row);
     CHECK(!strcmp(row, "Back")); // nothing to forget while it is off
@@ -1068,23 +1484,94 @@ static void test_menu(void) {
     CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_LINK);
     m.cursor = 1;
     CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_FORGET && m.screen == SCR_LINK && c.mac_link);
-    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && !c.mac_link && m.cursor < menu_rows(&m, &c));
+    CHECK(UP(MK_UP, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && !c.mac_link && m.cursor < menu_rows(&m, &c));
     CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN);
 
-    // Which game to continue: only in the lobby, and it goes away with the lobby.
+    // Which game the lobby starts with.
+    Saves have = {.last = GAME_OWN, .own = {.there = true, .file = {{true, true, 34}}}, .single = {.there = true, .file = {{true, true, 12}, {true, false, 0}, {true, true, 43}}}};
+    strcpy(have.own.info.names, "Ann and Ben");
+    char text[256];
     menu_init(&m);
     m.screen = SCR_LOBBY;
-    strcpy(m.choice[0].label, "SHARED GAME"), strcpy(m.choice[0].value, "+12 min"), strcpy(m.choice[1].label, "YOUR OWN GAME");
-    menu_ask_continue(&m);
+    CHECK(UP(MK_START | MK_DOWN, NIF_LOBBY) == 0 && menu_rows(&m, &c) == 0); // a guest
+    m.host = true;
+    menu_saves(&m, &have);
+    CHECK(m.games == 4 && m.game_now == 0 && m.game[1].from == GAME_SINGLE && m.game[1].file == 0 && m.game[2].file == 2 && m.game[3].from == GAME_NEW); // no damaged one
+    menu_row_text(&m, &c, 2, row, sizeof row);
+    menu_game_text(&m, text, sizeof text);
+    CHECK(!strcmp(row, "My file 3") && !strcmp(text, "Played with Ann and Ben."));
+    CHECK(UP(MK_UP, NIF_LOBBY) == 0 && m.game_now == 3 && UP(MK_DOWN, NIF_LOBBY) == 0 && m.game_now == 0 && m.cursor == 0);
+    have.own.there = false, have.last = -1;
+    menu_saves(&m, &have);
+    CHECK(m.games == 3 && m.game_now == 1 && m.game[1].file == 2); // the one that got furthest
+    have.own.there = have.group.there = true, have.last = GAME_GROUP, have.order = SAVE_SHARED_NEWER;
+    menu_saves(&m, &have);
+    CHECK(m.games == 4 && m.game_now == 0 && m.game[0].from == GAME_GROUP);
     menu_row_text(&m, &c, 0, row, sizeof row);
-    CHECK(!strcmp(row, "SHARED GAME: +12 min") && UP(0, NIF_LOBBY) == 0 && m.screen == SCR_CONTINUE);
-    CHECK(UP(MK_START, NIF_LOBBY) == 0 && UP(MK_DOWN, NIF_LOBBY) == 0 && UP(MK_A, NIF_LOBBY) == ACT_CONTINUE && m.chosen == 1 && m.screen == SCR_LOBBY);
-    menu_ask_continue(&m);
-    CHECK(UP(MK_B, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY); // back, still in the session
-    menu_ask_continue(&m);
-    CHECK(menu_update(&m, &c, MK_A, NIF_LOBBY, false, "") == 0 && m.screen == SCR_LOBBY);
-    menu_ask_continue(&m);
-    CHECK(UP(MK_A, NIF_ERROR) == ACT_LEAVE && m.screen == SCR_MESSAGE);
+    CHECK(!strcmp(row, "Multiplayer"));
+    have.order = SAVE_UNKNOWN; // now the player has to say it, on the same page
+    menu_saves(&m, &have);
+    menu_row_text(&m, &c, 1, row, sizeof row);
+    CHECK(m.games == 5 && m.game_now == -1 && !strcmp(row, "You joined") && UP(MK_START, NIF_LOBBY) == 0);
+    CHECK(UP(MK_DOWN, NIF_LOBBY) == 0 && m.game_now == 0 && UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START);
+    have.refused = true;
+    menu_saves(&m, &have);
+    CHECK(m.games == 5 && m.game_now == 0 && m.game[0].from == GAME_OWN);
+    m.game_failed = true; // nothing is chosen in place of a game that could not be started
+    menu_saves(&m, &have);
+    CHECK(m.game_now == -1 && UP(MK_START, NIF_LOBBY) == 0 && UP(MK_DOWN, NIF_LOBBY) == 0 && UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START);
+    m.game_failed = false;
+    have.own = have.group = (SaveLook){.unreadable = true}, have.last = -1;
+    menu_saves(&m, &have);
+    menu_game_text(&m, text, sizeof text);
+    CHECK(m.game_now == -1 && strstr(text, "could not be read"));
+
+    // Copying to a file of the single player save: two pages, the second one starts on "Cancel".
+    have = (Saves){.last = GAME_GROUP, .group = {.there = true, .file = {{true, true, 34}}}, .single = {.there = true, .file = {{true, true, 12}, {true, true, 43}, {true, false, 0}}}};
+    menu_init(&m);
+    m.cursor = 2;
+    CHECK(UP(MK_A, NIF_OFF) == ACT_LOOK && m.screen == SCR_SETTINGS && UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_DOWN, NIF_OFF) == 0 && m.cursor == 2);
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_SETTINGS); // still looking
+    menu_saves(&m, &have);
+    CHECK(m.screen == SCR_COPY && m.cursor == 0 && menu_rows(&m, &c) == 3); // no empty one: the first
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY_SURE && m.cursor == 0 && m.copy_file == 1);
+    menu_copy_text(&m, text, sizeof text);
+    menu_row_text(&m, &c, 1, row, sizeof row);
+    CHECK(strstr(text, "file 2 (43%) will be replaced") && strstr(text, "game (34%)") && !strcmp(row, "Replace file 2"));
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY && m.cursor == 1); // "Cancel"
+    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_COPY && UP(MK_A, NIF_OFF) == 0);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_COPY && m.screen == SCR_COPYING);
+    CHECK(UP(MK_A | MK_B | MK_START | MK_UP, NIF_OFF) == 0 && m.screen == SCR_COPYING); // nothing until it is done
+    menu_copied(&m, COPY_DONE, "sdmc:/3ds/katam/single-kept-1.sav");
+    CHECK(m.screen == SCR_MESSAGE && m.done && strstr(m.message, "\nsingle-kept-1.sav"));
+    CHECK(UP(MK_A, NIF_OFF) == ACT_LOOK && m.screen == SCR_SETTINGS && m.cursor == 2 && !m.saves_known);
+    have.single.file[1] = (KatamSaveFile){0};
+    menu_saves(&m, &have);
+    CHECK(m.screen == SCR_SETTINGS && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY && m.cursor == 1); // the empty one
+    CHECK(UP(MK_A, NIF_OFF) == 0);
+    menu_copy_text(&m, text, sizeof text);
+    menu_row_text(&m, &c, 1, row, sizeof row);
+    CHECK(strstr(text, "nothing will be overwritten") && !strcmp(row, "Copy to file 2"));
+    have.single.file[2] = (KatamSaveFile){.used = true}; // damaged
+    for (int k = 0; k < 6; k++) { // "Cancel" is chosen for used, empty and damaged files, also if it was the other one the last time
+        menu_saves(&m, &have);
+        m.screen = SCR_COPY, m.cursor = k % 3;
+        CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY_SURE && m.copy_file == k % 3 && m.cursor == 0);
+        CHECK(UP(MK_DOWN, NIF_OFF) == 0 && m.cursor == 1 && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_COPY);
+    }
+    for (int k = 0; k <= COPY_NOT_WRITTEN; k++) {
+        menu_copied(&m, (CopyResult)k, "");
+        CHECK(m.message[0] && m.done == (k == COPY_DONE));
+    }
+    for (int k = 0; k < 5; k++) { // nothing to copy, or nowhere to put it
+        Saves bad = have;
+        if (k < 3) bad.last = -1, bad.group = (SaveLook){.unreadable = k == 1, .damaged = k == 2};
+        else bad.single = (SaveLook){.unreadable = k == 3, .damaged = k == 4};
+        menu_init(&m);
+        m.screen = SCR_SETTINGS, m.cursor = 2;
+        menu_saves(&m, &bad);
+        CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MESSAGE && !m.done && UP(MK_B, NIF_OFF) == ACT_LOOK && m.cursor == 2);
+    }
 
     bool session = false; // random use: the session never outlives its screens
     for (int i = 0; i < 1000000; i++) {
@@ -1106,9 +1593,22 @@ static void test_menu(void) {
             menu_game_over(&m, session, rnd(2) ? "Over." : NULL);
             session = false;
         }
-        if (m.screen == SCR_LOBBY && rnd(4) == 0) menu_ask_continue(&m);
-        CHECK(!(act & ACT_CONTINUE) || (session && m.chosen >= 0 && m.chosen < 2));
-        CHECK(session == (m.screen == SCR_CONNECTING || m.screen == SCR_LOBBY || m.screen == SCR_CONTINUE));
+        CHECK(!(act & ACT_REQUEST_START) || (session && m.host && m.game_now >= 0 && m.game_now < m.games));
+        CHECK(!(act & ACT_COPY) || (m.saves.last >= 0 && m.copy_file >= 0 && m.copy_file < 3 && m.screen == SCR_COPYING));
+        if (m.screen == SCR_COPYING && rnd(4) == 0) menu_copied(&m, (CopyResult)rnd(COPY_NOT_WRITTEN + 1), "a/b.sav");
+        CHECK(session == (m.screen == SCR_CONNECTING || m.screen == SCR_LOBBY));
+        if (!m.saves_known && rnd(4) == 0) { // the answer to ACT_LOOK
+            Saves any = {.order = (SaveOrder)rnd(4), .refused = rnd(2)};
+            SaveLook *const looks[3] = {&any.own, &any.group, &any.single};
+            for (int l = 0; l < 3; l++) {
+                looks[l]->there = rnd(2), looks[l]->unreadable = !looks[l]->there && rnd(2), looks[l]->damaged = !looks[l]->there && rnd(2);
+                for (int f = 0; f < 3; f++) looks[l]->file[f] = (KatamSaveFile){rnd(2), rnd(2), (uint8_t)rnd(101)};
+            }
+            any.last = any.own.there ? GAME_OWN : any.group.there ? GAME_GROUP : -1;
+            menu_saves(&m, &any);
+        }
+        m.host = rnd(3) != 0;
+        CHECK(m.game_now >= -1 && (m.game_now <= 0 || m.game_now < MENU_GAMES));
         CHECK(m.cursor >= 0 && (m.cursor == 0 || m.cursor < menu_rows(&m, &c)));
         CHECK(!(act & ACT_FORGET) || c.mac_link);
         CHECK(m.screen != SCR_MESSAGE || m.message[0]);
@@ -1164,8 +1664,10 @@ int main(int argc, char **argv) {
     RUN(test_files)(argv[1]);
     RUN(test_over)();
     RUN(test_saveinfo)(argv[1]);
+    RUN(test_savegames)(argv[1]);
     RUN(test_stub_and_net)();
     RUN(test_menu)();
+    RUN(test_menu_sound)();
     test_link_question();
     printf("all passed, %lu checks\n", checks);
     return 0;

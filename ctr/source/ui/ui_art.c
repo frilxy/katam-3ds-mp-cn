@@ -1,12 +1,14 @@
 // The pieces that the menu is made of: from the title and game select screens in the player's ROM,
 // or simple shapes of the same size when there is no ROM yet.
 #include "ui_int.h"
+#include "ui_sky.h"
 #include <string.h>
 
 enum {
     BACKS = 0x082D7850,      // full screen pictures
     ROOM_BACKS = 0x08D64A24, // the same for rooms; the tiles have no index offset
-    LAKE = 0x1C,             // of ROOM_BACKS: the landscape of the title, 360 pixels wide
+    LAKE = 0x1C,             // of ROOM_BACKS: the landscape of the title
+    LAKE_W = 360, LAKE_H = 160,
     TITLE_CLOUDS = 0xE2,     // of BACKS
     TITLE_LOGO = 0xCF,
     TITLE_CHAIN = 0xE1,
@@ -18,7 +20,9 @@ enum {
     GREY = 0x084BE12C,
     FILLED_COLOURS = 0x084BE18C,
     ICON_W = 24,
-    CLOUD_ROW = 128, CLOUD_ROWS = 32, CLOUD_SKY = 0x87, // the colour above the clouds
+    CLOUD_ROW = 128, CLOUD_EDGE = 8, // of TITLE_CLOUDS: the clouds' upper edge, below it only stars
+    CLOUD_LINE = 0x86, CLOUD_WHITE = 0x81,
+    STAR_W = 14, STAR_H = 12, STARS_MAX = 32,
     ANIMS = 0x083B909C,
 };
 
@@ -28,6 +32,8 @@ static size_t used;
 static bool from_rom;
 static uint8_t tiles[0x7080];
 static uint8_t picture[240 * 160];
+static uint8_t lake[LAKE_H][LAKE_W]; // the landscape, for both screens
+static bool have_lake;
 
 static Pic pic(int w, int h) {
     Pic p = {(int16_t)w, (int16_t)h, pool + used};
@@ -48,23 +54,44 @@ static bool unpack(uint32_t at) {
     return lz_begin(&z, at, tiles, sizeof tiles) && lz_step(&z, sizeof tiles);
 }
 
-// Pixel (x, y) of a tilemap over `tiles`: colour number, palette in the high half.
-static uint8_t pixel(uint32_t map, int wide, int x, int y) {
-    unsigned e = rd16(map + 2u * (unsigned)(y / 8 * wide + x / 8)), fx = (unsigned)x & 7, fy = (unsigned)y & 7;
-    if (e & 0x400) fx ^= 7;
-    if (e & 0x800) fy ^= 7;
-    unsigned at = (e & 0x3FF) * 32 + fy * 4 + fx / 2;
-    unsigned v = at < sizeof tiles ? tiles[at] >> (fx % 2 * 4) & 15 : 0;
-    return (uint8_t)(v ? v | (e >> 12) << 4 : 0);
+// A part of a tilemap over `tiles`: colour numbers, palette in the high half. A piece of a tile at a time, since
+// the player looks at a black screen meanwhile.
+static void untile(uint32_t map, int wide, Box b, uint8_t *to) {
+    for (int y = b.y; y < b.y + b.h; y++)
+        for (int x = b.x; x < b.x + b.w;) {
+            unsigned e = rd16(map + 2u * (unsigned)(y / 8 * wide + x / 8)), flip = e & 0x400 ? 7 : 0, high = e >> 12 << 4;
+            unsigned at = (e & 0x3FF) * 32 + (((unsigned)y & 7) ^ (e & 0x800 ? 7 : 0)) * 4;
+            const uint8_t *t = at < sizeof tiles ? tiles + at : NULL;
+            do {
+                unsigned k = ((unsigned)x & 7) ^ flip, v = t ? t[k / 2] >> (k % 2 * 4) & 15 : 0;
+                *to++ = (uint8_t)(v ? v | high : 0);
+            } while (++x & 7 && x < b.x + b.w);
+        }
 }
 
-bool art_page(unsigned index, uint8_t *px, int rows) {
-    uint32_t b = rd32(BACKS + 4 * index), map = rd32(b + 0x18);
-    int w = rd16(b), h = rd16(b + 2) * 8;
-    if (w != 30 || !unpack(rd32(b + 8))) return false;
-    for (int y = 0; y < rows; y++)
-        for (int x = 0; x < 240; x++) px[y * 240 + x] = y < h ? pixel(map, w, x, y) : 0;
-    return true;
+static uint32_t page_map;
+static int page_h;
+
+bool art_page_open(unsigned index) {
+    uint32_t b = rd32(BACKS + 4 * index);
+    page_map = rd32(b + 0x18), page_h = rd16(b + 2) * 8;
+    return rd16(b) == 30 && unpack(rd32(b + 8));
+}
+
+void art_page_part(Box b, uint8_t *px) {
+    int right = b.x + b.w - 240, low = b.y + b.h - page_h;
+    if (right <= 0 && low <= 0) {
+        untile(page_map, 30, b, px);
+        return;
+    }
+    for (int y = b.y; y < b.y + b.h; y++, px += b.w) { // beyond the screen there is nothing
+        memset(px, 0, (size_t)b.w);
+        if (y < page_h && b.x < 240) untile(page_map, 30, (Box){b.x, y, right > 0 ? b.w - right : b.w, 1}, px);
+    }
+}
+
+static void page(unsigned index, uint8_t *px, int rows) {
+    if (art_page_open(index)) art_page_part((Box){0, 0, 240, rows}, px);
 }
 
 typedef struct {
@@ -106,9 +133,10 @@ void art_sprite(Pic *to, unsigned anim, unsigned variant, int frame, int x, int 
         if (a0 >> 14 == 3) continue;
         const uint8_t *wh = size[a0 >> 14][a1 >> 14];
         int left = x - ox + ((int)(a1 & 0x1FF) ^ 0x100) - 0x100, top = y - oy + ((int)(a0 & 0xFF) ^ 0x80) - 0x80;
+        const uint8_t *px = NULL;
         for (int i = 0; i < wh[0] * wh[1] * 64; i++) {
             unsigned t = (a2 & 0x3FF) + (unsigned)i / 64;
-            const uint8_t *px = t < s.tiles ? rom_span(rd32(ANIMS + 16) + 32 * (s.tile + t), 32) : NULL;
+            if (i % 64 == 0) px = t < s.tiles ? rom_span(rd32(ANIMS + 16) + 32 * (s.tile + t), 32) : NULL;
             if (!px) break;
             int v = px[i % 64 / 2] >> (i % 2 * 4) & 15, dx = i / 64 % wh[0] * 8 + i % 8, dy = i / 64 / wh[0] * 8 + i % 64 / 8;
             if (a1 & 0x1000) dx = wh[0] * 8 - 1 - dx;
@@ -161,7 +189,7 @@ static void rom_heads(void) {
 static void rom_windows(void) {
     art_sprite(&art.frame, ANIM_MENU_BARS, 5, 0, 93, 32);
     for (int i = 0; i < 10; i++) art_sprite(&art.filled[i], ANIM_CURSOR, 0x0D + (unsigned)i, 0, 0, 9);
-    art_page(LINK_TEXT, picture, 56);
+    page(LINK_TEXT, picture, 56);
     int right = 239, low = 55;
     while (right > 100 && !picture[24 * 240 + right]) right--;
     while (low > 24 && !picture[low * 240 + 120]) low--;
@@ -182,9 +210,9 @@ static uint8_t logo[240 * 128], chain[240 * 16];
 static uint16_t logo_pal[256];
 
 static void rom_logo(void) {
-    art_page(TITLE_LOGO, logo, 128);
+    page(TITLE_LOGO, logo, 128);
     colours(logo_pal, rd32(rd32(BACKS + 4 * TITLE_LOGO) + 0x10), 256);
-    art_page(TITLE_CHAIN, chain, 16);
+    page(TITLE_CHAIN, chain, 16);
 }
 
 // --- Without a ROM ----------------------------------------------------------------
@@ -243,16 +271,45 @@ static void simple_pieces(void) {
     for (int i = 0; i < 16; i++) art.progress_pal[i] = RGB5(31, 19, 23);
 }
 
+// Where the stars on the clouds are: far from each other, farthest from those of the same kind, and in no pattern.
+// None is cut off, neither by the lower edge nor by the bar for the help. The same list for each call.
+typedef struct { int16_t x, y, kind; } Star;
+
+static int stars(Star *to, int width, int ground, int kinds) {
+    uint32_t seed = (uint32_t)width * 2654435761u;
+    int n = width * (240 - ground) / 880;
+    for (int i = 0; i < n && i < STARS_MAX; i++) {
+        int most = -1;
+        for (int t = 0; t < 40; t++) {
+            Star s = {.kind = (int16_t)(i % kinds)};
+            seed = seed * 1664525u + 1013904223u, s.x = (int16_t)((int)(seed >> 16) % (width - STAR_W - 4) + 2);
+            seed = seed * 1664525u + 1013904223u, s.y = (int16_t)(ground + 10 + (int)(seed >> 16) % (240 - STAR_H - 1 - ground - 10));
+            if (width > 320 && s.y > 216 - STAR_H - 1 && s.y < 218) continue;
+            int near = 1 << 20;
+            for (int k = 0; k < i; k++) {
+                int dx = s.x - to[k].x, dy = s.y - to[k].y, d = dx * dx + dy * dy * 2;
+                if (to[k].kind == s.kind) d /= 3;
+                if (d < near) near = d;
+            }
+            if (near > most) most = near, to[i] = s;
+        }
+    }
+    return n < STARS_MAX ? n : STARS_MAX;
+}
+
 static void clouds_simple(int tex, int width, int ground) {
     static const char star[7][8] = {"...#...", "...#...", "#######", ".#####.", "..###..", ".##.##.", ".#...#."};
     static const uint16_t tint[3] = {RGB5(31, 20, 28), RGB5(31, 22, 8), RGB5(15, 31, 4)};
-    for (int x = 0; x < width; x++) {
-        int d = x % 40 - 20, top = ground + d * d / 56;
+    static const uint8_t half[] = {20, 16, 23, 18, 26, 15, 21, 24, 17, 22, 19}; // of each cloud
+    Star list[STARS_MAX];
+    for (int x = 0, i = 0, d = -20; x < width; x++) {
+        int top = ground + d * d * 7 / (half[i] * half[i]);
         for (int y = top; y < 240; y++) put(tex, x, y, y == top ? RGB5(4, 12, 29) : y < top + 3 ? RGB5(22, 29, 31) : WHITE_);
+        if (++d >= half[i]) i = (i + 1) % (int)sizeof half, d = -half[i];
     }
-    for (int i = 0; i * 34 < width; i++)
+    for (int i = stars(list, width, ground, 3); i--;)
         for (int k = 0; k < 49; k++)
-            if (star[k / 7][k % 7] == '#') put(tex, 14 + i * 34 + k % 7, ground + 15 + i * 13 % 22 + k / 7, tint[i % 3]);
+            if (star[k / 7][k % 7] == '#') put(tex, list[i].x + 3 + k % 7, list[i].y + 2 + k / 7, tint[list[i].kind]);
 }
 
 // --- Both ---------------------------------------------------------------------------
@@ -282,51 +339,80 @@ void art_simple(void) {
 
 bool art_from_rom(const MapMemory *mem) {
     rom_use(mem);
-    if (rom_fits()) from_rom = true;
+    if (rom_fits()) from_rom = true, have_lake = false;
     return from_rom;
 }
 
-bool art_step(int step) {
-    static void (*const part[])(void) = {sizes, rom_bars, rom_heads, rom_windows, rom_logo};
-    part[step]();
-    return step + 1 < (int)(sizeof part / sizeof *part);
+void art_rom(void) { sizes(), rom_bars(), rom_heads(), rom_windows(), rom_logo(); }
+
+// Row `ground` shows the picture's row 128, as in the title. See tools/sky.js for the table.
+static void landscape(int tex, int width, int ground, int from, int to) {
+    static uint16_t piece[SKY_W], line[SKY_W]; // piece: of the pixel above
+    uint16_t pal[256];
+    uint32_t b = rd32(ROOM_BACKS + 4 * LAKE), map = rd32(b + 0x18);
+    int first = rd16(b + 0x14), left = (SKY_W - width) / 2, top = ground - 128 - SKY_UP, x = 0, y = 0;
+    if (!have_lake) unpack(rd32(b + 8)), untile(map, LAKE_W / 8, (Box){0, 0, LAKE_W, LAKE_H}, lake[0]), have_lake = true;
+    for (int v = 0; v < 256; v++) colours(&pal[v], rd32(b + 0x10) + 2u * (unsigned)(v > first && v < first + 128 ? v - first : 0), 1);
+    for (const uint16_t *run = sky_run; y < SKY_H && (!y || top + y < to); run++)
+        for (int n = *run & 0x8000 ? *run & 0x7FFF : (*run & 31) + 1; n--;) {
+            if (!(*run & 0x8000)) piece[x] = *run >> 5;
+            const int16_t *p = sky_piece[piece[x]];
+            int u = x - p[1], v = y - p[2];
+            bool in = (unsigned)u < LAKE_W && (unsigned)v < LAKE_H;
+            line[x] = pal[p[0] == 2 ? (first + p[1]) & 255 : in ? lake[v][p[0] ? LAKE_W - 1 - u : u] : 0];
+            if (++x < SKY_W) continue;
+            for (int row = y ? top + y : from; row <= top + y; row++) // the first row's blue goes on upwards
+                if (row >= from && row < to) put_row(tex, 0, row, line + left, width);
+            x = 0, y++;
+        }
 }
 
-static int fold(int v, int size) { // there and back again, so that an edge meets itself
-    v %= 2 * size;
-    if (v < 0) v += 2 * size;
-    return v < size ? v : 2 * size - 1 - v;
+// The upper edge has five clouds, each 32 pixels wide; they stand in an order that does not repeat. Those that
+// meet have the same height there.
+static void clouds(int tex, int width, int ground, int from, int to) {
+    static const uint8_t cloud[] = {154, 58, 90, 154, 26, 58, 122, 90, 122, 154, 58, 90, 122};
+    static const uint8_t from_x[4] = {50, 3, 88, 67}, from_y[4] = {10, 16, 20, 16}; // the stars that nothing covers
+    static const uint8_t star_w[4] = {12, 14, 14, 14}, star_h[4] = {11, 10, 12, 7};
+    uint32_t b = rd32(BACKS + 4 * TITLE_CLOUDS), map = rd32(b + 0x18);
+    uint16_t pal[144];
+    Star list[STARS_MAX];
+    uint8_t *px = picture; // the rows from CLOUD_ROW on
+    unpack(rd32(b + 8));
+    untile(map, 30, (Box){0, CLOUD_ROW, 240, 160 - CLOUD_ROW}, px);
+    colours(pal, TITLE_COLOURS, 144);
+    uint16_t white[SKY_W];
+    for (int x = 0; x < width; x++) white[x] = pal[CLOUD_WHITE];
+    for (int y = ground + CLOUD_EDGE > from ? ground + CLOUD_EDGE : from; y < to; y++) put_row(tex, 0, y, white, width);
+    for (int x = 0; x < width; x++) {
+        int at = x + (width == 320 ? 48 : 7), sx = cloud[at / 32] + at % 32;
+        bool on = false; // what is above the line belongs to another landscape
+        for (int y = 0; y < CLOUD_EDGE && ground + y < to; y++) {
+            int v = px[y * 240 + sx];
+            if (v == CLOUD_LINE) on = true;
+            if (on && ground + y >= from && v < 144) put(tex, x, ground + y, pal[v]);
+        }
+    }
+    for (int i = stars(list, width, ground, 3); i--;) {
+        int k = list[i].kind == 1 && i % 2 ? 3 : list[i].kind;
+        for (int y = 0; y < star_h[k]; y++)
+            for (int x = 0; x < star_w[k] && list[i].y + y >= from && list[i].y + y < to; x++) {
+                int v = px[(from_y[k] + y) * 240 + from_x[k] + x];
+                if (v != CLOUD_WHITE && v < 144) put(tex, list[i].x + x, list[i].y + y, pal[v]);
+            }
+    }
 }
 
 void art_scene(int tex, int width, int ground, int from, int to) {
-    if (!from_rom) {
-        for (int y = from; y < to; y++) {
-            int k = y / 12;
-            fill(tex, (Box){0, y, width, 1}, RGB5(16 + k / 2 > 24 ? 24 : 16 + k / 2, 22 + k / 2 > 29 ? 29 : 22 + k / 2, 31));
-        }
-        if (to == 240) clouds_simple(tex, width, ground);
+    if (from_rom) {
+        if (from < ground + CLOUD_EDGE) landscape(tex, width, ground, from, to);
+        if (to > ground) clouds(tex, width, ground, from, to);
         return;
     }
-    uint16_t pal[144];
-    uint32_t b = rd32(ROOM_BACKS + 4 * LAKE), map = rd32(b + 0x18);
-    int first = rd16(b + 0x14), sky = ground + 8 - 160;
-    if (from < ground + 8) unpack(rd32(b + 8));
-    colours(pal, rd32(b + 0x10), 128);
-    for (int y = from; y < ground + 8 && y < to; y++)
-        for (int x = 0; x < width; x++) {
-            int v = pixel(map, 45, fold(x - (width > 360 ? width - 360 : 0), 360), fold(y - sky, 160)) - first;
-            put(tex, x, y, pal[v > 0 && v < 128 ? v : 0]);
-        }
-    if (to <= ground) return;
-    b = rd32(BACKS + 4 * TITLE_CLOUDS), map = rd32(b + 0x18);
-    unpack(rd32(b + 8));
-    colours(pal, TITLE_COLOURS, 144);
-    for (int y = from > ground ? from : ground; y < to; y++)
-        for (int x = 0; x < width; x++) {
-            int row = y - ground < CLOUD_ROWS ? y - ground : 12 + (y - ground - 12) % 20;
-            uint8_t v = pixel(map, 30, fold(x - (width - 240) / 2, 240), CLOUD_ROW + row);
-            if (v && v != CLOUD_SKY && v < 144) put(tex, x, y, pal[v]);
-        }
+    for (int y = from; y < to; y++) {
+        int k = y / 12;
+        fill(tex, (Box){0, y, width, 1}, RGB5(16 + k / 2 > 24 ? 24 : 16 + k / 2, 22 + k / 2 > 29 ? 29 : 22 + k / 2, 31));
+    }
+    if (to == 240) clouds_simple(tex, width, ground);
 }
 
 // The golden edge along the top of the game select screen.

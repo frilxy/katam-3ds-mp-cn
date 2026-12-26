@@ -88,14 +88,18 @@ void diag_link_start(void)
     if (port_start_thread(1, link_main, G.core)) { ASTORE(&running, 0); RSTORE(&link_status, DIAG_LINK_OFF); }
 }
 
-void diag_link_stop(void)
+static int stop_within(int ms)
 {
-    if (!RLOAD(&running)) return;
+    if (!RLOAD(&running)) return 1;
     ASTORE(&G.stop_link, 1);
-    port_join_thread(1);
+    if (!port_join_thread(1, ms)) return 0;
     ASTORE(&running, 0);
     RSTORE(&link_status, DIAG_LINK_OFF);
+    return 1;
 }
+
+void diag_link_stop(void) { stop_within(FOREVER); }
+int diag_link_stop_within(uint32_t ms) { return stop_within(ms > 60000 ? 60000 : (int)ms); }
 
 /* ---- everything below runs on the link thread */
 

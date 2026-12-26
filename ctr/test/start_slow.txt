@@ -1,0 +1,19 @@
+0 black
+0 trace 1500
+1 wait main
+20 A
+30 wait black
+40 event home
+60 event back
+80 event lid
+110 event open
+150 shot black dots
+151 wait game
+300 shot game first
+320 hold ZL+ZR+START+SELECT
+324 hold -
+340 touch 175 225
+380 touch 82 210
+390 wait main
+450 shot main back
+460 START
