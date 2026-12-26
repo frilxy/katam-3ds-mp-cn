@@ -1,0 +1,44 @@
+// Game core: starting, advancing, saving and hashing one simulation. Shared by the node
+// build and the console.
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define KATAM_PLAYERS 4
+#define KATAM_KEYS 0x3FF // A B Select Start R L U D RB LB, 1 = pressed
+
+enum {
+    KATAM_NO_VIDEO = 1,
+    KATAM_REPLAY = 2, // this frame has run before: report no events
+};
+
+// Once, after the ROM is in place and PortMemInit() has run. sram may be NULL.
+void KatamBoot(const uint8_t *sram, uint32_t sram_len);
+
+// After KatamBoot(). Starts play for up to four people without the link-cable lobby.
+// player_mask: bit s = slot s is a person. The other slots are CPU from frame 0.
+void KatamStartSession(uint8_t player_mask, uint8_t local_slot, uint32_t seed);
+
+// One GBA frame. Outside a session only keys[0] counts and cpu_mask is ignored.
+void KatamFrame(const uint16_t keys[KATAM_PLAYERS], uint8_t cpu_mask, uint32_t flags);
+
+// Play has ended for good: the game is at its title screen or in the file menu, after the ending for example.
+// No button works there, so the host has to end the session. Part of the snapshot, so ask in confirmed frames.
+uint8_t KatamSessionOver(void);
+
+// Snapshot of everything a later frame can depend on.
+uint32_t KatamStateSize(void);
+void KatamStateSave(void *dst);
+void KatamStateLoad(const void *src);
+
+// Desync check, for sessions only. Equal on every console whatever its local slot, and equal in
+// the node build and on the console. regions may be NULL; they name the part that differs.
+#define KATAM_HASH_REGIONS 12
+extern const char *const gKatamHashRegionNames[KATAM_HASH_REGIONS];
+uint64_t KatamStateHash(uint32_t regions[KATAM_HASH_REGIONS]);
+
+#ifdef __cplusplus
+}
+#endif

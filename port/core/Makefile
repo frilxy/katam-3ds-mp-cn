@@ -1,0 +1,61 @@
+# The game core under node.
+#   make -C port/core           build/core/katam-core.js
+#   make -C port/core test      see tests/
+#   make -C port/core layout    compare every struct with the original GBA build
+R := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
+WEB := $(R)/build/web
+OBJ := $(WEB)/obj
+PORT := $(R)/third_party/katam-port
+O := $(R)/build/core
+MAKEFLAGS += -j4
+export TMPDIR := $(R)/tmp/core
+export TMP := $(TMPDIR)
+export TEMP := $(TMPDIR)
+export EM_CACHE := $(R)/build/emcache
+export PYTHONDONTWRITEBYTECODE := 1
+$(shell mkdir -p $(TMPDIR) $(O))
+
+CC := emcc
+MEM := -DPORT_GLOBAL_BASE=167772160u
+CFLAGS := -O2 -g0 -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fwrapv -funsigned-char \
+    -Wno-everything -Werror=implicit-function-declaration -DPORTABLE -DNONMATCHING -DMODERN=1 $(MEM) \
+    -I$(WEB)/port-src/include -I$(WEB)/generated -I$(WEB)/port-src -I$(PORT)/platform -I$(PORT) -I$(R)/port \
+    -include port/prelude.h -include port/ram_symbols.h -include port/rom_data.h -MMD -MP
+
+# port-src/src/main.c and platform/main.c are included by katam_loop.c and katam_frame.c.
+SHARED := $(filter-out %/port-src/src/main.o %/platform/main.o %/platform/web/host_web.o \
+    %/platform/web/audio_out_web.o %/platform/web/sram_web.o, \
+    $(shell find $(OBJ) -name '*.o'))
+# bios_math.c is included by platform/bios.c.
+OWN := $(patsubst %.c,$(O)/%.o,$(filter-out bios_math.c,$(wildcard *.c)))
+EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer NodeVBlankBudget NodeOriginalSearch NodeSearchesStopped KatamStartSession KatamFrame KatamStateSize KatamStateSave \
+    KatamStateLoad malloc free
+comma := ,
+space := $(subst ,, )
+
+all: $(O)/katam-core.js
+$(O)/%.o: %.c
+	@$(CC) $(CFLAGS) -c $< -o $@
+$(O)/katam-core.js: $(OWN) $(SHARED) Makefile
+	@$(CC) -O2 --profiling-funcs -Wl,--fatal-warnings -Wl,-Map=$(O)/katam-core.map -sGLOBAL_BASE=167772160 -sINITIAL_MEMORY=201326592 \
+	    -sSTACK_SIZE=1048576 -sENVIRONMENT=node -sMODULARIZE=1 -sEXPORT_NAME=createCore --no-entry \
+	    -sEXPORTED_FUNCTIONS=$(subst $(space),$(comma),$(addprefix _,$(EXPORTS))) \
+	    -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU16,HEAPU32,UTF8ToString -sNODEJS_CATCH_EXIT=0 $(OWN) $(SHARED) -o $@
+	@python3 $(PORT)/tools/resolve_fnptr.py $(O)/katam-core.wasm $$(seq 1 4000) > $(O)/table.txt
+# The same program with a hook on every memory access, copies included, for tests/memory.js and leaks.js.
+BINARYEN ?= $(dir $(realpath $(shell command -v $(CC))))../libexec/binaryen/bin
+$(O)/katam-scan.wasm: $(O)/katam-core.js
+	@$(BINARYEN)/wasm-opt --llvm-memory-copy-fill-lowering --instrument-memory --enable-bulk-memory --enable-nontrapping-float-to-int \
+	    --enable-sign-ext --enable-mutable-globals -g $(O)/katam-core.wasm -o $@
+-include $(OWN:.o=.d)
+test: layout $(O)/katam-core.js $(O)/katam-scan.wasm
+	@$(MAKE) -s -C tests O=$(O)
+# Not linked: only the debug information counts.
+LAYOUT := $(patsubst $(WEB)/port-src/src/%.c,$(O)/layout/%.o,$(shell find $(WEB)/port-src/src -name '*.c' ! -name port_asm.c))
+$(O)/layout/%.o: $(WEB)/port-src/src/%.c
+	@mkdir -p $(@D)
+	@$(CC) $(CFLAGS) -O0 -gdwarf-2 -fno-eliminate-unused-debug-types -c $< -o $@
+layout: $(LAYOUT)
+	@python3 $(R)/port/ctr/check_layout.py $(KATAM_DECOMP)/katam.elf $^
+	@rm -rf $(O)/layout
+.PHONY: all test layout
