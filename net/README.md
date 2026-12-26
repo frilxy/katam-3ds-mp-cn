@@ -8,4 +8,4 @@ How it works is at the top of `session.h` and `rollback.h`; the protocol is in [
 | `make -C net test` | the code with a small stand-in game over simulated links |
 | `make -C net mutants` | that those tests catch planted bugs |
 | `make -C net test-server` | headless clients against the real server on loopback |
-| `make -C net test-core` | the real game: 2 to 4 cores online, compared frame by frame with a run without a network, and how far things jump on the screen after a correction (needs `build/core`; `PLAY=300` seconds per case, `SEED=2`) |
+| `make -C net test-core` | the real game: 2 to 4 cores online, compared frame by frame with a run without a network, and how far things jump on the screen after a correction (also the last fights; needs `build/core`; `PLAY=300` seconds per case, `SEED=2`) |

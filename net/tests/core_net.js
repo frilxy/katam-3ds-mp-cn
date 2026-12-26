@@ -15,7 +15,7 @@ const WORDS = 14; // of a hash: the total, then 12 parts
 const [STATE, SLOT, PRESENT, CAN_START, FRAME, CONFIRMED, PACE, ROLLBACKS, REPLAYED, DEEPEST, , CHECKSUMS, BAD, FLUSHED, DESYNC] = Array(15).keys();
 const PLAYING = 6, ADVANCED = 1, STALLED = 2, TR_CPU = 1, INPUT = 12;
 const X = 0x40, Y = 0x44, FLAGS = 8, ROOM = 0x60, OBJ_HP = 0x80, TYPE = 0x82, HP = 0x100;
-const ENEMIES_END = 0x5E, BOSSES = [0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4E];
+const ENEMIES_END = 0x5E, BOSSES = [0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4E, 0x4F, 0x50, 0x51, 0x52], LAST_FORM = 0x51;
 const kirby = (i) => 0x02020EE0 + i * 0x1A8, s8 = (v) => v << 24 >> 24;
 
 // --- Cases ------------------------------------------------------------------
@@ -28,6 +28,9 @@ CASES.push(
     { name: 'different rooms', players: 4, ms: 100, plan: 'apart' },
     { name: 'doors all the time', players: 4, ms: 100, plan: 'doors' },
     { name: 'bosses', players: 4, ms: 100, plan: 'bosses' },
+    { name: 'last fights', players: 4, ms: 100, plan: 'last' },
+    { name: 'last fights, 3 players', players: 3, ms: 150, plan: 'last' },
+    { name: 'leave in last fights', players: 4, ms: 100, plan: 'last', faults: [{ who: 1, kind: 'bye', after: 2500 }, { who: 3, kind: 'silent', after: 4500 }] },
     { name: 'deaths', players: 4, ms: 100, plan: 'deaths' },
     { name: 'with picture', players: 2, ms: 100, plan: 'together', draw: true },
     { name: 'leave in a door', players: 4, ms: 100, plan: 'doors', faults: [{ who: 3, kind: 'bye', after: 900, when: 'door' }, { who: 0, kind: 'silent', after: 2400, when: 'door' }] },
@@ -54,13 +57,18 @@ function rooms(c) {
         }
         if (big) boss.push(d); else if (enemies > 2) live.push([...d, enemies]);
     }
-    return { live, boss, crowded: [...live].sort((a, b) => b[3] - a[3]).slice(0, 12) };
+    const last = []; // Dark Meta Knight and Dark Mind; no door leads there
+    for (let q = 909; q <= 919; q++) {
+        const a = c.u32(LISTS + c.u16(PROPS + q * 0x28 + 0x20) * 4) >>> 0, o = inRom(a) ? c.u32(a) >>> 0 : 0;
+        if (inRom(o) && BOSSES.includes(c.u8(o + 12))) last.push([q, c.u16(o + 6) >> 4, c.u16(o + 8) >> 4]);
+    }
+    return { live, boss, last, crowded: [...live].sort((a, b) => b[3] - a[3]).slice(0, 12) };
 }
 class Script {
     constructor(k, seed, frames, c) {
-        const { live, boss, crowded } = rooms(c);
-        this.k = k; this.list = k.plan === 'bosses' ? boss : k.plan === 'deaths' ? crowded : live; this.seed = seed;
-        this.every = { together: 900, apart: 900, doors: 200, bosses: 1500, deaths: 900 }[k.plan];
+        const { live, boss, crowded, last } = rooms(c);
+        this.k = k; this.list = k.plan === 'bosses' ? boss : k.plan === 'deaths' ? crowded : k.plan === 'last' ? last : live; this.seed = seed;
+        this.every = { together: 900, apart: 900, doors: 200, bosses: 1500, last: 700, deaths: 900 }[k.plan];
         this.keys = [0, 1, 2, 3].map((s) => {
             const next = player(seed * 16 + s + 1), out = new Uint16Array(frames + 1);
             for (let f = 0; f <= frames; f++) {
@@ -74,6 +82,7 @@ class Script {
     shift(s) { return this.k.plan === 'doors' ? s * 57 : 0; }
     place(s, f) {
         const n = Math.floor((f + this.shift(s)) / this.every), own = ['apart', 'doors'].includes(this.k.plan) ? s * 37 : 0;
+        if (this.k.plan === 'last') return this.list[n % this.list.length]; // one after the other
         return this.list[(Math.imul(n + own + this.seed * 101, 2654435761) >>> 8) % this.list.length];
     }
     run(c, f, keys, cpu, flags, note) {
@@ -88,6 +97,11 @@ class Script {
         }
         if (plan === 'bosses' && f % this.every === 1000)
             for (const o of objects(c)) if (BOSSES.includes(o.type) && c.u16(o.p + OBJ_HP) > 8 && c.u16(o.p + OBJ_HP) < 0x8000) c.m.HEAPU16[o.p + OBJ_HP >> 1] = 8;
+        if (plan === 'last') for (const o of objects(c)) if (BOSSES.includes(o.type)) {
+            const hp = c.u16(o.p + OBJ_HP), i = f / 60 % 4;
+            if (o.type !== LAST_FORM && f % this.every > 300 && f % 10 === 0 && hp > 1 && hp < 0x8000) c.m.HEAPU16[o.p + OBJ_HP >> 1] = 1;
+            if (Number.isInteger(i) && c.u16(kirby(i) + ROOM) === c.u16(o.p + ROOM)) for (const at of [X, Y]) c.m.HEAPU32[kirby(i) + at >> 2] = c.u32(o.p + at); // so that somebody hits it
+        }
         c.frame(keys.map((v) => v & ~MARK), cpu, flags);
     }
 }
@@ -292,11 +306,12 @@ async function runCase(k, number) {
     }
 
     // --- The same buttons without a network
-    const ref = await Core.open(save), seen = { rooms: new Set(), doors: 0, deaths: 0, boss: 0 }, dead = [0, 0, 0, 0], still = { at: '', since: 0, longest: 0 };
+    const ref = await Core.open(save), seen = { rooms: new Set(), last: new Set(), doors: 0, deaths: 0, boss: 0 }, dead = [0, 0, 0, 0], still = { at: '', since: 0, longest: 0 };
     ref.start(mask, 0, seed);
     const end = Math.max(...cl.map((g) => g.confirmed)), names = Array.from({ length: 12 }, (_, i) => ref.m.UTF8ToString(ref.m._NodeHashRegionName(i)));
     const hp = ref.m._malloc(4 * WORDS), found = cl.map(() => 0);
     for (let f = 0; f <= Math.min(end, frames); f++) {
+        if (ref.m._KatamSessionOver()) { seen.over = f; break; } // the game has been won
         ref.m._NodeHash(hp);
         const h = ref.m.HEAPU32.subarray(hp >> 2, (hp >> 2) + WORDS);
         cl.forEach((g, i) => {
@@ -313,14 +328,14 @@ async function runCase(k, number) {
             if (d && !dead[i]) seen.deaths++;
             dead[i] = d;
             seen.rooms.add(ref.u16(kirby(i) + ROOM));
+            if (ref.u16(kirby(i) + ROOM) >= 909 && ref.u16(kirby(i) + ROOM) <= 919) seen.last.add(ref.u16(kirby(i) + ROOM));
         }
         const at = [0, 1, 2, 3].map((i) => ref.u32(kirby(i) + X) + ',' + ref.u32(kirby(i) + Y)).join();
-        if (at !== still.at) { still.at = at; still.since = f; }
-        if (f < frames) still.longest = Math.max(still.longest, f - still.since);
+        if (at !== still.at || f === frames) { still.longest = Math.max(still.longest, f - still.since); still.at = at; still.since = f; } // the ending, which nothing follows, does not count
         if (f % 60 === 0 && objects(ref).some((o) => BOSSES.includes(o.type))) seen.boss++;
     }
     // People press buttons all the time, so somebody moves, unless a menu waits for one who has left.
-    if (still.longest > 1200) problem(`the game stands still for ${Math.round(still.longest / 60)} s, up to frame ${still.since + still.longest}`);
+    if (still.longest > 1200) problem(`the game stands still for ${Math.round(still.longest / 60)} s`);
     const reported = cl.some((g, i) => net._net_get(i, DESYNC)) || (!real && net._relay_get(0) > 0);
     if (k.plant) {
         const hit = problems.find((p) => /^DESYNC: player 2 /.test(p));
@@ -343,7 +358,7 @@ async function runCase(k, number) {
         name: k.name, problems, caught: k.caught, seconds: Math.round(frames / 60), rate: 100 * get(ROLLBACKS) / sum((g) => g.ticks), depth: get(REPLAYED) / Math.max(1, get(ROLLBACKS)),
         deepest: Math.max(...cl.map((_, i) => net._net_get(i, DEEPEST))), stalls: sum((g) => g.stalls) / minutes, longest: Math.max(...cl.map((g) => g.longest)) * TICK,
         delayed: sum((g) => g.delayed), speed: 100 * sum((g) => g.advanced) * TICK / (minutes * 60000), enemy: jumps('enemy'), kirby: jumps('kirby'), own: jumps('own'), inView: sum((g) => g.see.enemies) / Math.max(1, sum((g) => g.see.looks)),
-        rooms: seen.rooms.size, doors: seen.doors, deaths: seen.deaths, boss: seen.boss, faults: (k.faults || []).map((x) => x.frame + (x.when ? (x.missed ? ' not ' : ' ') + x.when : '')), still: still.longest, took: (performance.now() - t0) / 1000,
+        rooms: seen.rooms.size, over: seen.over, last: k.plan === 'last' ? [...seen.last].sort().join(' ') : '', doors: seen.doors, deaths: seen.deaths, boss: seen.boss, faults: (k.faults || []).map((x) => x.frame + (x.when ? (x.missed ? ' not ' : ' ') + x.when : '')), still: still.longest, took: (performance.now() - t0) / 1000,
     };
 }
 
@@ -390,6 +405,7 @@ async function main() {
     console.log('case                   | /min   avg   95%  worst in/out  | /min   avg   95%  worst in/out  | /min   avg  worst  | in view');
     const j = (x) => [p(x.perMin, 5, 1), p(x.avg, 5, 1), p(x.p95, 5), p(x.worst, 6), p(x.pops, 6, 1)].join(' ') + '  ';
     for (const r of full.filter((x) => !x.caught)) console.log(r.name.padEnd(22), '|' + j(r.enemy) + '|' + j(r.kirby) + '|' + p(r.own.perMin, 5, 1), p(r.own.avg, 5, 1), p(r.own.worst, 6), ' |', p(r.inView, 6, 1));
+    for (const r of full.filter((x) => x.last)) console.log(`${r.name}: rooms ${r.last}${r.over ? ', won at frame ' + r.over : ''}`);
     for (const r of full.filter((x) => x.faults.length)) console.log(`${r === full.find((x) => x.faults.length) ? '\n' : ''}${r.name}: at frames ${r.faults.join(', ')}`);
     for (const r of ok) { if (r.caught) console.log(`\n${r.name}: caught. ${r.caught}`); for (const x of r.problems) console.log(`FAIL ${r.name}: ${x}`); }
     const bad = ok.filter((r) => r.problems.length).length;
