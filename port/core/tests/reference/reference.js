@@ -96,12 +96,22 @@ class Ref {
     time() { return (this.m._gba_info(8) >>> 0) * 4294967296 + (this.m._gba_info(7) >>> 0); }
     // One game frame: one run of the tasks, and turns of the loop until the video queue is empty.
     // Returns the VBlanks it took and how much of one the program worked before it waited.
+    // Places where the original touches memory that the console does not have, with the first frame of each.
+    outside() {
+        return (this.first || []).map(([frame, room], i) => {
+            const e = [0, 1, 2, 3].map((j) => this.m._gba_info(0x1000 + i * 4 + j) >>> 0);
+            return (e[3] ? 'write ' : 'read ') + where(e[0] - 4) + ' at 0x' + e[1].toString(16) + ' x' + e[2] + ' from frame ' + frame + ' room ' + room;
+        });
+    }
     frame(k) {
         const from = this.m._gba_info(0), t = this.time();
         this.m._gba_keys(k[0]);
         this.executed = false;
         let turns = 0;
         do { this.run(LOOP); turns++; } while (!this.executed || this.u8(QUEUE) !== 0xFF);
+        this.frames = (this.frames || 0) + 1;
+        this.first = this.first || [];
+        while (this.first.length < this.m._gba_info(9)) this.first.push([this.frames - 1, this.u16(at('gKirbys') + 0x60)]);
         return { vblanks: this.m._gba_info(0) - from, turns, cycles: this.time() - t };
     }
 }
@@ -218,6 +228,14 @@ class Compare {
         this.loose.set(field, (this.loose.get(field) || 0) + 1);
         return true;
     }
+    // An effect whose parent is gone: the game looks into the freed block whether to forget it, so what it finds
+    // there depends on where the blocks lie. Only if no task of the original owns that block any more. Counted too.
+    freed(x, label) {
+        if (!inHeap(x) || tasks(this.r).some((t) => x === t.p)) return false;
+        const field = label.replace(/#\d+/, '') + '.parent of a freed block';
+        this.loose.set(field, (this.loose.get(field) || 0) + 1);
+        return true;
+    }
     // Words that differ between [a, a + n) there and [b, b + n) here.
     words(a, b, n, label, type, out, isTask) {
         const { r, c } = this, H = r.m.HEAPU32, O = c.m.HEAPU32, x0 = r.offset(a) >> 2, y0 = b >> 2;
@@ -231,7 +249,7 @@ class Compare {
                 const f = type ? fieldAt(type, i * 4 + k) : { name: '+0x' + (i * 4 + k).toString(16), size: 1 };
                 const w = f.size === 4 ? 4 : f.size === 2 ? 2 : 1, bits = w === 4 ? 0xFFFFFFFF : (1 << w * 8) - 1;
                 const p = (x >>> k * 8 & bits) >>> 0, q = (y >>> k * 8 & bits) >>> 0;
-                if (p !== q && !(w === 4 && this.loosePtr(p, q, (label + f.name).replace(/#\d+/, '').replace(/\[\d+\]/g, '[]')))) {
+                if (p !== q && !(w === 4 && q === 0 && f.name === '.parent' && this.freed(p, label)) && !(w === 4 && this.loosePtr(p, q, (label + f.name).replace(/#\d+/, '').replace(/\[\d+\]/g, '[]')))) {
                     const e = { label, field: f.name, ref: p, ours: q, at: a + i * 4 + k };
                     if (isTask && r.m._gba_is_unset(e.at)) { const s = label + ' ' + f.name; this.unset.set(s, (this.unset.get(s) || 0) + 1); }
                     else out.push(e);
@@ -241,7 +259,16 @@ class Compare {
         }
     }
     // Everything that differs now, as a list of { label, field, ref, ours }.
+    // A frame with more graphics than one VBlank can take costs the GBA another turn of its loop; ours takes them all
+    // at once (no slowdown). Each turn exchanges the two buffers for effects per line, so ours follow. Counted.
+    turn() {
+        const { r, c } = this, A = at('gUnk_03002484'), B = at('gUnk_03002EAC'), p = r.u32(A), q = r.u32(B);
+        if (p === q || c.u32(A) !== q || c.u32(B) !== p) return;
+        c.m.HEAPU32[A >> 2] = p; c.m.HEAPU32[B >> 2] = q;
+        this.loose.set('turns that only the GBA needed', (this.loose.get('turns that only the GBA needed') || 0) + 1);
+    }
     state() {
+        this.turn();
         const { r, c } = this, out = [], [A, ended] = running(r), [B, endedHere] = running(c);
         const before = this.map;
         this.map = [];

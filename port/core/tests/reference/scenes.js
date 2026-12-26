@@ -9,7 +9,7 @@
 // full      with every shard, chest and treasure, onto what reacts to them
 // fights2   whole boss fights without cutting any health, one boss per seed and the next ones after it
 // stages    big bosses a quarter of their health at a time, then the win, the mirror shard and its scene
-// partners  the computer's Kirbys with one ability after the other
+// partners  the computer's Kirbys with one ability after the other; above seed 10 in the last fights
 // chests    every room with a chest
 // gaps      things that need the right tool: fuse and cannon, big blocks, the telephone, thieves, a boss that holds Kirby
 // ground    the low passages that only Mini Kirby fits through
@@ -33,12 +33,13 @@ const fs = require('fs'), path = require('path');
 const { Core, ROOT, offline, doors, fn } = require('../core.js');
 const { Ref, Compare, ourFrame, tasks, codeAt, at } = require('./reference.js');
 const [scene, seed = 1, frames = 20000] = [process.argv[2], ...process.argv.slice(3, 5).map(Number)];
+const scan = process.env.SCAN ? require('./scan.js') : null; // every memory access of our side is checked too
 const K = at('gKirbys'), X = 0x40, Y = 0x44, ROOM = 0x60, OBJ_HP = 0x80, SPEED = 0x50, TYPE = 0x82, POSE = 0xD4, HP = 0x100, LIVES = 0x102;
 const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
 
 (async () => {
     const SAVE = path.join(ROOT, 'build/reference/save.bin'), old = ['load', 'files', 'items', 'endurance', 'collection', 'idle', 'filemenu'].includes(scene) ? fs.readFileSync(SAVE) : null;
-    const r = await Ref.open(old), c = await Core.open(old), cmp = new Compare(r, c), next = offline(seed), list = doors(c);
+    const r = await Ref.open(old), c = await Core.open(old, null, scan ? scan.options() : undefined), cmp = new Compare(r, c), next = offline(seed), list = doors(c);
     const entry = new Map(list.map((d) => [d[0], d]));
     const poke = (x, a, v, bytes) => { const o = x === r ? r.offset(a) : a; for (let i = 0; i < bytes; i++) x.m.HEAPU8[o + i] = v >> 8 * i; };
     const both = (o, v, bytes) => { poke(r, K + o, v, bytes); poke(c, K + o, v, bytes); };
@@ -299,7 +300,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         partners() {
             // The computer's Kirbys beside the player, each with one ability after the other, among enemies and bosses.
             const SIZE = at('gKirbys') && JSON.parse(fs.readFileSync(path.join(ROOT, 'build/reference/fields.json'))).structs['struct Kirby'].size;
-            const spots = survey([0x00, 0x12, 0x1A, 0x38, 0x3C, 0x74, 0x79, 0x02, 0x11, 0x86], true);
+            const spots = survey(seed > 10 ? [0x4F, 0x50, 0x51, 0x4E, 0x46] : [0x00, 0x12, 0x1A, 0x38, 0x3C, 0x74, 0x79, 0x02, 0x11, 0x86], true); // above 10: the last fights
             const field = (i, o, v, n) => { poke(r, K + i * SIZE + o, v, n); poke(c, K + i * SIZE + o, v, n); };
             let n = seed * 3 - 1, t = 1e9;
             return (f, k) => {
@@ -348,19 +349,44 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 if (a && t > 60 && t % 20 === 0 && r.u8(K + ABILITY) !== a) { gain(a); return; }
                 const u = t % 160, side = Math.floor(t / 160) & 1 ? 1 : -1;
                 if (what === 'fuse') {
-                    if (t % 480 > 240) { if (t % 480 === 250) { onto(0x8A); note('at the cannon'); } k[0] = 0; return; }
-                    if (u === 1) near(type, side * 20, 0);
-                    k[0] = u < 6 ? (side < 0 ? 0x10 : 0x20) : u < 70 ? 2 : 0;
+                    const v = t % 480, wait = Math.floor(t / 480) & 1 ? 45 : 25; // light it, then fall into the cannon
+                    if (v === 1) near(type, side * 20, 0);
+                    if (v === wait) { near(0x8A, 0, -36); note('above the cannon'); }
+                    k[0] = v < 6 ? (side < 0 ? 0x10 : 0x20) : v < wait ? 2 : 0;
                 } else if (what === 'block') {
-                    if (u === 1) near(type, side * 28, t % 640 < 320 ? 0 : -24);
-                    k[0] = (side < 0 ? 0x10 : 0x20) | (t % 640 >= 320 && u % 30 < 6 ? 2 : 0);
+                    const to = t < 750 ? 1 : -1; // push it one way for long, then the other
+                    if (t === 1000 && (type === 0x7E || type === 0x88)) for (const x of [r, c]) { const o = objects(x).find((e) => e.type === type); if (o) { poke(x, o.p + X, x.u8(o.p + 0xE8) << 12, 4); note('big block at its goal'); } } // takes several Kirbys to push
+                    if (u === 1) near(type, to * 28, t % 640 < 480 ? 8 : -24);
+                    k[0] = (to < 0 ? 0x10 : 0x20) | (t % 640 >= 480 && u % 30 < 6 ? 2 : 0);
                 } else if (what === 'steal') {
                     if (r.u8(K + ABILITY) === a && u % 80 === 1) onto(type);
                     k[0] = u > 100 ? k[0] : 0;
                 } else if (what === 'phone') {
                     if (t % 300 === 0) both(BATTERY, 3, 1);
-                    k[0] = t % 300 > 40 && t % 300 < 46 ? 0x200 : t % 900 > 600 ? k[0] : 0;
+                    k[0] = t % 300 > 40 && t % 300 < 46 ? 0x100 : t % 900 > 600 ? k[0] : 0;
                 } else if (what === 'magic') k[0] = t % 30 < 4 ? 2 : 0;
+            };
+        },
+        gone() { // an object ends while something that belongs to it still runs; the original then reads through NULL. Seed 1 to 3
+            const [type, effect, name] = [[0x78, 'sub_080949C8', 'spark of a fuse'], [0x32, 'sub_08097C74', 'ability on its way to Droppy'], [0x4E, 'sub_080FE76C', 'tornado of Dark Meta Knight']][(seed - 1) % 3];
+            const places = survey([type]);
+            console.log('gone', name, places.map((e) => e[1][0]).join(' '));
+            let n = Math.floor((seed - 1) / 3) - 1, t = 1e9, seen = 0;
+            const all = (fnc) => { for (const x of [r, c]) for (const o of objects(x)) if (o.type === type) fnc(x, o.p); };
+            return (f, k) => {
+                if (t > 3000 || seen > 400) { n++; t = 0; seen = 0; }
+                t++;
+                const d = places[n % places.length][1], runs = tasks(r).some((x) => codeAt.get(x.main - 1) === effect);
+                k[0] &= ~12;
+                if (seen) seen++;
+                if (!seen && room() !== d[0]) { if (t % 8 === 1) warp(d); k[0] = tap(f); return; }
+                heal();
+                if (!seen && t % 200 === 150 && type !== 0x78) onto(type);
+                if (!seen && type === 0x32 && r.u8(K + ABILITY) === 0) gain(1 + n % 8);
+                if (!seen && type === 0x78 && t > 60) all((x, o) => poke(x, o + 8, x.u32(o + 8) | 0x40000, 4));
+                if (runs && !seen) { seen = 1; note(name + ' runs'); }
+                if (runs && seen > 2) note(name + ' runs on alone or with its owner');
+                if (seen === 2) { note('owner ended'); all((x, o) => (type === 0x4E ? poke(x, o + OBJ_HP, 0, 2) : poke(x, o + 8, x.u32(o + 8) | 0x1000, 4))); }
             };
         },
         ground() {
@@ -393,13 +419,15 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             const next = (n) => (x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff, (x >> 16) % n);
             return (f, k) => {
                 if (f < 165) return;
+                if (seed > 10 && f > 300 * (seed - 10)) { k[0] = 0; return; } // above 10: stops, and waits until the title comes back
                 const t = tasks(r).find((e) => e.size > 0xB00 && e.size < 0xC40), s = t ? name(r, r.u32(t.p + 0x9CC)) : '';
                 if (s !== was) { if (s) note(s); was = s; }
                 k[0] = 0;
                 if (!t) { inside++; k[0] = inside % 900 > 895 ? 0xF : inside % 40 < 4 ? 1 : 0; return; }
                 inside = 0;
                 if (f >= until) {
-                    held = held ? 0 : [1, 1, 1, 0x80, 0x80, 0x80, 0x40, 0x40, 2, 0x10, 0x20, 8][next(12)];
+                    held = held ? 0 : /sub_0813E(3F4|4A4|554)/.test(s) ? [0x20, 0x10, 0x20, 0x10, 1, 1][next(6)] : [1, 1, 1, 0x80, 0x80, 0x80, 0x40, 0x40, 2, 0x10, 0x20, 8][next(12)]; // in the question whether to delete: mostly an answer
+                    if (held && seed > 6 && s === 'sub_0813D784') held = r.u8(t.p + 0x3A4) === 3 ? 1 : 0x80; // above 6: always to deleting
                     until = f + (held ? 4 : next(400) ? 12 + next(30) : 7400);
                 }
                 k[0] = held;
@@ -570,6 +598,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         if (raw || f > 2700) step(f, k);
         if ((k[0] & 15) === 15) k[0] &= ~8;
         try { r.frame(k); } catch (e) { console.log(String(e), 'at frame', f, 'room', room()); bad++; break; }
+        if (scan) { scan.watch(true); scan.frame = f; }
         ourFrame(c, k);
         rooms.add(room());
         const p = cmp.picture();
@@ -590,6 +619,8 @@ const finished = () => { // the world as after 100 percent: every room seen, che
     if (cmp.reached) console.log('note a task of the original lies in gCurLevelInfo[0xFF] in', cmp.reached, 'frames');
     if (r.unsetReads(1).length) console.log('the original reads memory it never set:', r.unsetReads(1).join(', '));
     console.log([...notes].map((e) => e.join(' x')).join(', '));
+    if (scan && scan.report()) bad++;
+    for (const s of r.outside()) console.log('original outside memory:', s);
     console.log(bad || pictures ? 'FAIL' : 'ok', scene, 'seed', seed, f, 'game frames,', rooms.size, 'rooms,', pictures, 'frames with another picture');
     process.exit(bad || pictures ? 1 : 0);
 })();

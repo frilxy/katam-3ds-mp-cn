@@ -169,6 +169,7 @@ static u32 read32(u32 a, int seq);
 static u32 read16(u32 a, int seq);
 static void write32(u32 a, u32 v, int seq);
 static void write16(u32 a, u32 v, int seq);
+static void note_outside(u32 a, u32 write);
 
 static void run_dma(int ch, int sound) {
     u16 h = IO(0xBA + ch * 12);
@@ -183,7 +184,7 @@ static void run_dma(int ch, int sound) {
     m.now += 2;
     for (u32 i = 0; i < n; i++) {
         u32 v;
-        if ((src >> 24) < 2) { v = wide ? m.dma_latch : m.dma_latch >> (dst & 2) * 8 & 0xFFFF; m.now++; } // cannot read the BIOS
+        if ((src >> 24) < 2) { note_outside(src, 0); v = wide ? m.dma_latch : m.dma_latch >> (dst & 2) * 8 & 0xFFFF; m.now++; } // cannot read the BIOS
         else if (wide) v = m.dma_latch = read32(src, i > 0);
         else { v = read16(src, i > 0); m.dma_latch = v | v << 16; }
         if (wide) write32(dst, v, i > 0); else write16(dst, v, i > 0);
@@ -282,10 +283,20 @@ static void events(void) {
 
 // --- memory ---
 
+// Every place that reads or writes where the console has no memory: address of the code,
+// first address touched, how often, 1 = write. Kept apart from the machine, it is not part of its state.
+static u32 outside[256][4], outside_n;
+static void note_outside(u32 a, u32 write) {
+    u32 pc = m.r[15], i = 0;
+    while (i < outside_n && (outside[i][0] != pc || outside[i][3] != write)) i++;
+    if (i == 256) return;
+    if (i == outside_n) { outside_n++; outside[i][0] = pc; outside[i][1] = a; outside[i][3] = write; }
+    outside[i][2]++;
+}
+static void bad_read(u32 a) { m.bad_reads++; m.bad_at = a; m.bad_pc = m.r[15]; note_outside(a, 0); }
+
 static u32 open_bus(u32 a) {
-    m.bad_reads++;
-    m.bad_at = a;
-    m.bad_pc = m.r[15];
+    bad_read(a);
     if (!m.thumb) return m.prefetch[1];
     u32 k = m.r[15] >> 24;
     if (k == 3) return m.r[15] & 2 ? m.prefetch[0] | m.prefetch[1] << 16 : m.prefetch[1] | m.prefetch[0] << 16;
@@ -354,7 +365,7 @@ static u32 raw32(u32 a) { // aligned
         memcpy(&v, rom + (a & 0x1FFFFFC), 4);
         return v;
     case 14: case 15: return m.sram[a & 0xFFFF] * 0x01010101u;
-    case 0: if (a < 0x4000) { m.bad_reads++; m.bad_at = a; m.bad_pc = m.r[15]; return m.bios_latch; }
+    case 0: if (a < 0x4000) { bad_read(a); return m.bios_latch; }
     }
     return open_bus(a);
 }
@@ -388,6 +399,7 @@ static void write16(u32 a, u32 v, int seq) {
     case 7: memcpy(m.oam + (a & 0x3FE), &h, 2); return;
     case 14: case 15: m.sram[a & 0xFFFF] = (u8)h; return;
     }
+    note_outside(a, 1);
 }
 static void write32(u32 a, u32 v, int seq) {
     watch(a, 4, v);
@@ -403,6 +415,7 @@ static void write32(u32 a, u32 v, int seq) {
     case 7: memcpy(m.oam + (a & 0x3FC), &v, 4); return;
     case 14: case 15: m.sram[a & 0xFFFF] = (u8)v; return;
     }
+    note_outside(a, 1);
 }
 static void write8(u32 a, u32 v) {
     watch(a, 1, v);
@@ -424,6 +437,7 @@ static void write8(u32 a, u32 v) {
     case 6: { u32 o = vram_at(a & ~1u); if (o < 0x10000) m.vram[o] = m.vram[o + 1] = (u8)v; return; }
     case 14: case 15: m.sram[a & 0xFFFF] = (u8)v; return;
     }
+    note_outside(a, 1);
 }
 
 // --- processor ---
@@ -956,7 +970,7 @@ static void bios_call(u32 n) {
     case 0x0B: {
         u32 c = r[2], k = c & 0x1FFFFF, fixed = c >> 24 & 1, w = c >> 26 & 1 ? 4 : 2;
         u32 s = r[0] & ~(w - 1), d = r[1] & ~(w - 1), v = 0;
-        if (s < 0x4000) { m.bad_reads++; m.bad_at = s; m.bad_pc = r[15]; break; } // refused by the BIOS
+        if (s < 0x4000) { bad_read(s); break; } // refused by the BIOS
         for (u32 i = 0; i < k; i++, d += w) {
             if (!i || !fixed) { v = w == 4 ? read32(s, 0) : read16(s, 0); s += w; idle(3); }
             if (w == 4) write32(d, v, 0); else write16(d, v, 0);
@@ -966,7 +980,7 @@ static void bios_call(u32 n) {
     }
     case 0x0C: {
         u32 c = r[2], k = ((c & 0x1FFFFF) + 7) & ~7u, fixed = c >> 24 & 1, s = r[0] & ~3u, d = r[1] & ~3u, v = 0;
-        if (s < 0x4000) { m.bad_reads++; m.bad_at = s; m.bad_pc = r[15]; break; }
+        if (s < 0x4000) { bad_read(s); break; }
         for (u32 i = 0; i < k; i++, d += 4) {
             if (!i || !fixed) { v = read32(s, i & 7); s += 4; }
             write32(d, v, i & 7);
@@ -1047,7 +1061,10 @@ API u32 gba_info(int i) {
     case 6: return m.bad_pc;
     case 7: return (u32)m.now;
     case 8: return (u32)(m.now >> 32);
-    default: return m.swi_count[i - 16];
+    case 9: return outside_n;
+    default:
+        if (i >= 0x1000) return outside[(i - 0x1000) >> 2 & 255][i & 3];
+        return m.swi_count[i - 16];
     }
 }
 

@@ -27,15 +27,15 @@ function subgame(f) {
 }
 
 (async () => {
-    const r = await Ref.open(), c = await Core.open(), cmp = new Compare(r, c), next = offline(seed), list = doors(c);
+    const scan = process.env.SCAN ? require('./scan.js') : null; // see scenes.js
+    const r = await Ref.open(), c = await Core.open(null, null, scan ? scan.options() : undefined), cmp = new Compare(r, c), next = offline(seed), list = doors(c);
     const slow = [], rooms = new Set(), kirby = at('gKirbys');
     // One door per room, in an order that depends on the seed.
     const tour = [...new Map(list.map((d) => [d[0], d])).values()], used = new Set();
     for (let i = tour.length - 1, x = seed; i > 0; i--) { x = Math.imul(x, 1103515245) + 12345 >>> 1; const j = x % (i + 1); [tour[i], tour[j]] = [tour[j], tour[i]]; }
     const both = (values) => { for (const [o, v] of values) r.m.HEAPU8[r.offset(kirby + o)] = c.m.HEAPU8[kirby + o] = v; };
     let due = 0, stop = 0, want = -1;
-    const names = new Set(), reads = new Map();
-    let outside = r.m._gba_info(4);
+    const names = new Set();
     let left = 0, pictures = 0, bad = 0, mirrored = 0;
     let f = 0;
     for (; f < frames; f++) {
@@ -63,9 +63,9 @@ function subgame(f) {
         }
         let t;
         try { t = r.frame(k); } catch (e) { console.log(String(e), 'at frame', f, 'room', r.u16(kirby + 0x60), 'ability', r.u8(kirby + ABILITY), 'animation', r.u16(kirby + ANIMATION)); bad++; break; }
+        if (scan) { scan.watch(true); scan.frame = f; }
         const mine = ourFrame(c, k);
         rooms.add(r.u16(kirby + 0x60));
-        if (r.m._gba_info(4) !== outside) { const n = where((r.m._gba_info(6) >>> 0) - 4) + ' (address ' + hex(r.m._gba_info(5) >>> 0) + ', room ' + r.u16(kirby + 0x60) + ')'; reads.set(n, (reads.get(n) || 0) + 1); outside = r.m._gba_info(4); }
         if (t.vblanks > 1) slow.push([f, t.vblanks, r.u16(kirby + 0x60), mine]);
         for (let i = 0; i < 0x668 && !mirrored; i += 4) if (r.u32(0x020096C8 + i)) { mirrored = f; console.log('frame', f, 'room', r.u16(kirby + 0x60), 'gCurLevelInfo[0xFF] is no longer zero, at +0x' + i.toString(16)); }
         const d = cmp.state();
@@ -79,6 +79,7 @@ function subgame(f) {
         const p = cmp.picture();
         if (p.length && pictures++ < 5) console.log('picture, frame', f, p.join('; '));
     }
+    if (scan && scan.report()) bad++;
     console.log(bad ? 'FAIL' : 'ok', 'seed', seed, f, 'game frames,', rooms.size, 'rooms,', pictures, 'frames with another picture,', slow.length, 'frames slower than one VBlank');
     if (cmp.reached) console.log('note a task of the original lies in gCurLevelInfo[0xFF] in', cmp.reached, 'frames');
     if (touring) console.log('note', stop, 'warps,', used.size, 'abilities');
@@ -89,6 +90,6 @@ function subgame(f) {
     for (const [kind, text] of [[1, 'the original reads allocated but unwritten memory:'], [2, 'the original reads freed memory:']])
         if (r.unsetReads(kind).length) console.log(text, r.unsetReads(kind).join(', '));
     if (cmp.loose.size) console.log('pointers to blocks that never were a pair:', [...cmp.loose].map((a) => a.join(' x')).join('; '));
-    if (reads.size) console.log('the original reads outside memory (last one of a frame), frames:', [...reads].map((e) => e.join(' x')).join(', '));
+    for (const s of r.outside()) console.log('original outside memory:', s);
     process.exit(bad ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });
