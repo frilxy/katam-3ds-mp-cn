@@ -9,7 +9,7 @@
 const path = require('path'), cp = require('child_process'), dgram = require('dgram');
 const { Core, doors, player, tasks, fn, ROOT } = require('../../port/core/tests/core.js');
 const createNet = require('../../build/net/core_net.js');
-const SECONDS = +process.env.PLAY || 90, JOBS = Math.min(4, +process.env.JOBS || 3), SEED = +process.env.SEED || 1;
+const SECONDS = +process.env.PLAY || 90, JOBS = Math.min(4, +process.env.JOBS || 3), RUN_SEED = +process.env.SEED || 1;
 const TICK = 1000 / 59.7275, MARK = 0x300; // MARK: L+R, which the game itself does not use here, ask for the next door
 const WORDS = 14; // of a hash: the total, then 12 parts
 const [STATE, SLOT, PRESENT, CAN_START, FRAME, CONFIRMED, PACE, ROLLBACKS, REPLAYED, DEEPEST, , CHECKSUMS, BAD, FLUSHED, DESYNC] = Array(15).keys();
@@ -40,6 +40,9 @@ CASES.push(
     { name: 'all but one leave', players: 4, ms: 100, plan: 'together', faults: [{ who: 0, kind: 'bye', after: 1000 }, { who: 1, kind: 'bye', after: 1003 }, { who: 3, kind: 'silent', after: 1500 }] },
     { name: 'frozen for 3 s', players: 4, ms: 100, plan: 'together', faults: [{ who: 2, kind: 'freeze', ms: 3000, after: 1500 }] },
     { name: 'real server', players: 4, ms: 100, plan: 'together', real: true, seconds: 30 },
+    // Always these buttons and links: near frame 4948 a player in room 918 holds the camera limits with an
+    // ability while a menu closes. The flag for that was once lost on that player's own console.
+    { name: 'ability in room 918', players: 4, ms: 100, plan: 'last', fixed: [9, 16], seconds: 90 },
     { name: 'planted desync', players: 3, ms: 100, plan: 'together', plant: { who: 1, frame: 1500 }, seconds: 40 });
 
 // --- What happens in the game ------------------------------------------------
@@ -148,6 +151,8 @@ function compareLooks(a, b, me, out) {
 function random(seed) { let a = seed * 0x9E3779B1 >>> 0; return () => { a = a + 0x6D2B79F5 >>> 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 
 async function runCase(k, number) {
+    let SEED = RUN_SEED;
+    if (k.fixed) [SEED, number] = k.fixed;
     const frames = Math.round((k.seconds || SECONDS) * 60), rnd = random(SEED * 1000 + number), real = k.real ? await realServer() : null;
     const net = await createNet(), io = net._net_io(), save = new Uint8Array(32768).fill(0xFF), problems = [];
     const problem = (s) => { if (problems.length < 5) problems.push(s); };
@@ -237,6 +242,7 @@ async function runCase(k, number) {
             || (x.when === 'dead' && s8(c.u8(kirby(g.slot) + HP)) <= 0) || (x.when === 'menu' && tasks(c).some((t) => fn(t.main) === 'PauseMenuMain'));
     });
     const tick = (g, i) => {
+        if (!g.joined && cl.slice(0, i).some((x, j) => net._net_get(j, SLOT) < 0)) { g.next += g.period; return; }
         if (!g.joined) { g.joined = true; if (net._net_join(i, 1000 + i * 17 + number, now())) problem('join failed'); }
         const was = net._net_get(i, STATE) === PLAYING;
         for (let n = 0; n < 64 && g.box.length && g.box[0].at <= T; n++) {

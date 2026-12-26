@@ -10,7 +10,8 @@ const LIST = `gone.1.9000 gone.2.14000 gone.3.14000 fights2.7.59000 fights2.11.4
     ground.1.12000 aim.9.18000 opening.1.30000 stars.1.20000 full.1.40000 demo.1.20000
     together.1.24000.4 together.5.24000.2.1 together.6.24000.3.2 together.7.24000.4.3 lost.1.32000.4 lost.2.32000.3.1
     stars.1.32000.4 stars.2.32000.2.1 stars.3.32000.3 gaps.1.42000.4 chests.1.30000.4 bosses.1.60000.4.1 stages.42.60000.4
-    dark.1.30000.4 dark.2.30000.2.1 ending.5.40000.4 fights2.7.59000.4 things.1.40000.4 enemies.2.62000.4 abilities.1.38000.4`;
+    dark.1.30000.4 dark.2.30000.2.1 ending.5.40000.4 fights2.7.59000.4 things.1.40000.4 enemies.2.62000.4 abilities.1.38000.4
+    rare.1.19000.4 mirrors.1.12000.4 stages.10.14000.3`;
 const jobs = process.argv.length > 2 ? process.argv.slice(2) : LIST.split(/\s+/);
 const places = new Map(); // where the original itself goes outside memory
 let next = 0, bad = 0, left = jobs.length;

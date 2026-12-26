@@ -19,6 +19,8 @@
 // idle      stops pressing buttons in one of the menus
 // abilities every copy ability with all its moves, among enemies, at blocks and in water
 // enemies   every enemy with each of its subtypes, from all sides
+// mirrors   the second form of Dark Mind, with its mirrors hit hard
+// rare      enemies that show all they do only when left alone
 // endurance, collection   from that save, through the file menu into boss endurance and the collection room
 // aim       Kirby on the borders between two directions of enemies that aim with ArcTan2
 // maps      the pause menu with all its pages, all areas on the map
@@ -35,11 +37,13 @@
 //   hash and tasks, and each but the first goes back up to 12 frames every 8 frames after wrong buttons.
 //   VIEWS=0 leaves the session out, VIEWS=1 has one view only. MODE=6 is boss endurance, which no session of ours starts.
 // The steering is written into both, and so is what the original finds in memory it does not clear. COVER=file collects which parts of the program ran.
+// RECORD=file keeps the session for ../four.js and for the console, from its first frame on (frame 200 here).
 'use strict';
 const fs = require('fs'), path = require('path');
 const { Core, ROOT, offline, players, doors, fn } = require('../core.js');
 const { Ref, Compare, ourFrame, tasks, codeAt, at } = require('./reference.js');
 const [scene, seed = 1, frames = 20000] = [process.argv[2], ...process.argv.slice(3, 5).map(Number)];
+const Recorder = require('./recorder.js');
 const scan = process.env.SCAN ? require('./scan.js') : null; // every memory access of our side is checked too
 const K = at('gKirbys'), X = 0x40, Y = 0x44, ROOM = 0x60, OBJ_HP = 0x80, SPEED = 0x50, TYPE = 0x82, POSE = 0xD4, HP = 0x100, LIVES = 0x102;
 const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
@@ -52,7 +56,8 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
     while (views.length < VIEWS) views.push(await Core.open(old, null, scan ? scan.options() : undefined));
     const machines = [r, c, ...views], wrong = players(seed + 1000), next = (f) => PLAYERS > 1 && f > START + 60 ? many() : single();
     const entry = new Map(list.map((d) => [d[0], d]));
-    const poke = (x, a, v, bytes) => { const o = x === r ? r.offset(a) : a; for (let i = 0; i < bytes; i++) x.m.HEAPU8[o + i] = v >> 8 * i; };
+    const tape = process.env.RECORD && VIEWS ? new Recorder(views[0]) : null;
+    const poke = (x, a, v, bytes) => { const o = x === r ? r.offset(a) : a; for (let i = 0; i < bytes; i++) x.m.HEAPU8[o + i] = v >> 8 * i; if (tape && x === views[0]) tape.wrote(a, bytes); };
     const both = (o, v, bytes) => { for (const x of machines) poke(x, K + o, v, bytes); };
     const of = (i, o) => r.u8(K + i * 0x1A8 + o), set = (i, o, v, bytes) => both(i * 0x1A8 + o, v, bytes); // fields of slot i
     const name = (x, main) => x === r ? codeAt.get(main - 1) : fn(main);
@@ -100,7 +105,7 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
         }
         return [...out.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     };
-    const near = (type, dx, dy) => { for (const x of machines) { const o = objects(x).find((e) => e.type === type); if (o) { poke(x, K + X, x.u32(o.p + X) + dx * 256, 4); poke(x, K + Y, x.u32(o.p + Y) + dy * 256, 4); } } };
+    const near = (type, dx, dy, i = 0) => { for (const x of machines) { const o = objects(x).find((e) => e.type === type), k = K + i * 0x1A8; if (o) { poke(x, k + X, x.u32(o.p + X) + dx * 256, 4); poke(x, k + Y, x.u32(o.p + Y) + dy * 256, 4); } } };
     const notes = new Map(), note = (s) => notes.set(s, (notes.get(s) || 0) + 1);
     const tap = (f) => f % 50 < 4 ? 1 : f % 50 > 24 && f % 50 < 28 ? 8 : 0;
 
@@ -278,7 +283,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 const [type, d] = places[n % places.length], all = objects(r), boss = all.find((o) => o.type === type);
                 k[0] &= ~12;
                 if (!met && t < 900 && room() !== d[0]) { if (t % 8 === 1) warp(d); k[0] = tap(f); return; }
-                for (const o of machines) if (o.type >= 0x38 && o.type < 0x5E || o.type > 0x9F) others.add(o.type);
+                for (const o of all) if (o.type >= 0x38 && o.type < 0x5E || o.type > 0x9F) others.add(o.type);
                 if (!boss && met) { gone++; k[0] = tap(f); heal(); return; }
                 if (!boss) return;
                 met = 1; gone = 0;
@@ -497,7 +502,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             // Every enemy with each of its subtypes: seen from afar, near, from above, touched, inhaled, swallowed, spat out, hit.
             const places = kinds(Array.from({ length: 0x38 }, (_, i) => i)), LONG = 1500, off = [[-70, 0], [70, 0], [-30, 0], [30, 0], [0, -50], [-110, -20], [110, -20], [0, 40], [16, 0], [-16, 0]];
             console.log('enemies', places.length, places.map((p) => p[0].toString(16) + '.' + p[1]).join(' '));
-            let n = (seed - 1) * 40 - 1, t = 1e9, met = 0, lost = 0;
+            let n = Math.round((seed - 1) * 40) - 1, t = 1e9, met = 0, lost = 0; // seed 1.1 starts with the fifth
             return (f, k) => {
                 if (t > LONG || lost > 500 || t > 300 && !met) { n++; t = 0; met = 0; lost = 0; }
                 t++;
@@ -514,6 +519,52 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 if (t < 600) k[0] = phase > 120 ? to : 0; // only watch first
                 else if (t < 1000) k[0] = phase < 6 ? to : phase < 80 ? 2 : phase < 110 ? 0 : phase < 116 ? (t % 300 < 150 ? 2 : 0x80) : 0;
                 else { if (t % 100 === 0 && !r.u8(K + ABILITY)) gain([18, 1, 9, 2][n % 4]); k[0] = to * (phase % 40 < 5 ? 1 : 0) | (phase % 20 < 10 ? 2 : 0); }
+            };
+        },
+        rare() {
+            // Enemies that play their part only when left alone at the right distance: the shadow Kirbys, and Squishy out of the water.
+            const places = [...kinds([0x36]), ...survey([4], true).map(([t, d]) => [t, 0, ...d])], LONG = 3000, everyone = [0, 1, 2, 3].slice(0, PLAYERS);
+            console.log('rare', places.map((p) => p.join('.')).join(' '));
+            let n = seed - 2, t = 1e9, met = 0;
+            return (f, k) => {
+                if (t > LONG) { n++; t = met = 0; }
+                if (!met) for (const x of machines) poke(x, at('gShadowKirbyEncounters'), 0, 4); // each comes once only
+                t++;
+                k.fill(0);
+                const [type, sub, q, x0, y0] = places[n % places.length], here = objects(r).find((e) => e.type === type);
+                everyone.forEach((i) => { if ((of(i, HP) << 24 >> 24) > 0) { set(i, HP, of(i, HP + 1), 1); set(i, LIVES, 5, 1); } });
+                if (!met && t < 400 && room() !== q) { if (t % 8 === 1) warp([q, x0, y0]) || warp(entry.get(q) || [q, x0, y0]); return; }
+                if (!here) return;
+                if (!met) { met = 1; note('met ' + hex(type) + '.' + sub); everyone.forEach((i) => near(type, (sub === 2 || sub === 3 ? 1 : -1) * (56 + i * 8), -4, i)); } // not into it
+                const dry = entry.get(q);
+                if (type === 4 && dry && t % 500 === 100) for (const x of machines) { const o = objects(x).find((e) => e.type === type); if (o) { poke(x, o.p + X, dry[1] * 4096 + 0x800, 4); poke(x, o.p + Y, dry[2] * 4096 - 0x800, 4); } }
+                // Watch from afar, then close by, then fight. The other players watch too, then walk about.
+                const far = t < 1200 ? 60 : t < 2000 ? 36 : 20, side = (Math.floor(t / 240) & 1) === (sub === 2 || sub === 3 ? 1 : 0) ? -1 : 1;
+                if (t % 120 === 0) near(type, side * far, -4);
+                if (t % 120 === 0 && t < 1200) everyone.slice(1).forEach((i) => near(type, side * (far + i * 8), -4, i));
+                if (sub === 3 && t < 2000 && t % 20 === 0) everyone.forEach((i) => near(type, 40 + i * 6, -16, i)); // there is a pit
+                if (process.env.WATCH && t % 40 === 0 && type === 0x36) console.log(f, sub, name(r, r.u32(here.p + STATE)), everyone.map((i) => [((r.u32(K + i * 0x1A8 + X) - r.u32(here.p + X)) | 0) >> 8, ((r.u32(K + i * 0x1A8 + Y) - r.u32(here.p + Y)) | 0) >> 8, r.u32(K + i * 0x1A8 + 12).toString(16), of(i, HP)].join()).join(" "));
+                if (t >= 2000) k[0] = (t % 60 < 4 ? side < 0 ? 0x10 : 0x20 : 0) | (t % 30 < 12 ? 2 : 0);
+                if (t > 1200) everyone.slice(1).forEach((i) => { k[i] = (t >> 6) + i & 1 ? 0x10 : 0x20; if (t % 90 < 10) k[i] |= 1; });
+            };
+        },
+        mirrors() {
+            // Dark Mind's second form: whoever hits its two mirrors hard enough at the right time gets cutters back.
+            const d = survey([0x50])[0][1], everyone = [0, 1, 2, 3].slice(0, PLAYERS);
+            let t = 0, full = 0, was = 0;
+            return (f, k) => {
+                if (room() !== d[0] && t < 900) { if (++t % 8 === 1) warp(d); k.fill(0); k[0] = tap(f); return; }
+                everyone.forEach((i) => { k[i] &= ~12; if ((of(i, HP) << 24 >> 24) > 0) { set(i, HP, 6, 1); set(i, LIVES, 3, 1); } });
+                const all = objects(r), boss = all.find((o) => o.type === 0x50), cutters = all.filter((o) => o.type === 0xD3).length;
+                if (cutters && !was) note('cutters');
+                was = cutters;
+                if (!boss) return;
+                full = full || r.u16(boss.p + OBJ_HP);
+                const left = Math.max(1, full >> Math.floor(f / 6000) % 4); // the attack changes with the health
+                for (const x of machines) for (const o of objects(x)) {
+                    if (o.type === 0x50) poke(x, o.p + OBJ_HP, left, 2);
+                    if (o.type === 0xD0 && f % 20 === 0 && r.u8(boss.p + 0x83) === 2) poke(x, o.p + OBJ_HP, 9999 - 1 - (f / 20 & 7), 2);
+                }
             };
         },
         endurance: () => plans.file(1, 3),
@@ -753,6 +804,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
     let bad = 0, pictures = 0, f = 0, lost = 0, alone = false;
     for (; f < frames; f++) {
         const k = next(f);
+        if (tape) tape.next();
         if (PLAYERS > 1 && f === START) link();
         if (PLAYERS > 1 ? f > START + 100 : raw || f > 2700) step(f, k);
         k.forEach((v, i) => { if ((v & 15) === 15 || PLAYERS > 1 && f < START + 120) k[i] &= ~12; });
@@ -761,7 +813,9 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         if (scan) { scan.watch(true); scan.frame = f; }
         ourFrame(c, k);
         const no = f % 8 || f <= START ? [] : Array.from({ length: 1 + (f >> 3) * 7 % 12 }, () => wrong());
+        if (tape) tape.before();
         views.forEach((v, i) => { if (i && no.length) { quiet(() => v.save(v.at)); for (const w of no) v.frame(w, 0, 3); quiet(() => v.load(v.at)); } v.frame(k, 0, 1); });
+        if (tape && f >= START) tape.frame(k);
         if (VIEWS && f > START && !lost) { const d = apart(f), odd = d.length && objects(c).some((e) => { const q = c.u32(e.p + 0x6C); return (e.type === 7 || e.type === 0x0E) && q > 0x02000000 && c.u8(q) > 1; });
             // A Snooter that touches a hitbox takes a byte behind it for a type; a session has another heap there and leaves it alone. From here on only the views are compared.
             // In a session anyone skips the credits, and they are the same for all. The original leaves that to each console.
@@ -780,6 +834,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
             if (++bad >= 3) break;
         }
     }
+    if (tape) tape.close(process.env.RECORD, seed, (1 << PLAYERS) - 1);
     const saved = [r.m.HEAPU8.slice(r.base[6], r.base[6] + 0x10000), c.m.HEAPU8.slice(0x09000000, 0x09010000)], other = saved[0].findIndex((v, i) => v !== saved[1][i]);
     console.log('save memory', other < 0 ? 'equal' : 'differs from 0x' + other.toString(16) + ', ' + saved[0].filter((v, i) => v !== saved[1][i]).length + ' bytes', 'used', saved[0].filter((v) => v !== 0xFF && v).length);
     if (scene === 'saves' || process.env.KEEP) fs.writeFileSync(SAVE, saved[0]);
