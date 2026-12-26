@@ -22,7 +22,7 @@ game() {
     pids=; files=; i=1
     while [ $i -le "$2" ]; do
         extra=; [ $i = "$2" ] && extra=$4
-        "$BOT" 127.0.0.1 "$PORT" "Bot$i" --players "$2" --frames "$FRAMES" $(echo "$3" | sed "s/NEAR_FAR/$([ $i -le $(($2 / 2)) ] && echo near || echo far)/") $extra > "$OUT/$i" 2>&1 &
+        "$BOT" 127.0.0.1 "$PORT" "Bot$i" --players "$2" --frames "$FRAMES" $(echo "$3" | sed "s/NEAR_FAR/$([ $i -le $(($2 / 2)) ] && echo near || echo far)/; s/BOT_NO/$i/") $extra > "$OUT/$i" 2>&1 &
         pids="$pids $!"; files="$files $OUT/$i"; i=$((i + 1)); sleep 0.1
     done
     codes=; for p in $pids; do wait $p; codes="$codes $?"; done
@@ -51,6 +51,10 @@ game "2 bots, home links with bursts"    2 "--link home-NEAR_FAR"    "" "0 0"
 game "4 bots, home links with bursts"    4 "--link home-NEAR_FAR"    "" "0 0 0 0"
 game "2 bots, console links with bursts" 2 "--link console-NEAR_FAR" "" "0 0"
 game "4 bots, console links with bursts" 4 "--link console-NEAR_FAR" "" "0 0 0 0"
+game "4 bots, save intervals 1 to 4"     4 "$NET --every BOT_NO" "" "0 0 0 0"
+game "4 bots, the same, 200 ms: stalls"  4 "--delay 200 --jitter 20 --loss 5 --every BOT_NO" "" "0 0 0 0"
+game "4 bots, the same, one vanishes"    4 "$NET --every BOT_NO" "--die-at 500" "0 0 0 0"
+game "3 bots, the same, one corrupted: DESYNC" 3 "$NET --every BOT_NO" "--corrupt-at 700" "4 4 4"
 game "3 bots, one says BYE"              3 "$NET" "--quit-at 500"   "0 0 0"
 game "4 bots, one vanishes"              4 "$NET" "--die-at 500"    "0 0 0 0"
 game "2 bots, one leaves, other goes on" 2 "$NET" "--quit-at 300"   "0 0"

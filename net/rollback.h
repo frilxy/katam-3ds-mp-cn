@@ -11,18 +11,42 @@
  *                        kn_rb_run()        -> roll back, replay, then run F
  * The local input always goes into frame F itself: there is no input delay.
  *
- * Cost of one kn_rb_run() with R = max_rollback, K = save_interval:
- *                                 load   advance        save        checksum
- *   nothing predicted              0      1              0 (1)        0 (1)
- *   predicted, no correction       0      1              1            0 (1)
- *   worst case, K = 1              1      R replay + 1   R            1
- *   worst case, any K              1      R+K-1 + 1      about R/K+2  1
- *   stalled                       <=1     <=R+K-1        <=R          <=1
- * (1) = on one frame in 60, for the desync check. With R = 12, K = 1 the worst
- * case is 1 load, 13 advances, 12 saves, 1 checksum, in 12 snapshot slots.
+ * Only frames simulated with a guessed input are saved, plus every 60th frame:
+ * a frame whose inputs were all known can never be a rollback target. Of the
+ * guessed ones, every K-th is enough (K = save_interval). A correction then
+ * starts up to K-1 frames early, which pays off when a save costs more than a
+ * frame without picture and sound.
  *
- * Only frames simulated with a guessed input are saved, plus every 60th frame.
- * A frame whose inputs were all known can never be a rollback target.
+ * Most calls in one kn_rb_run(), R = max_rollback = 12:
+ *                         load  replay    save       new frame  checksum
+ *   nothing predicted      0     0         0 (1)      1          0 (1)
+ *   predicted, all right   0     0         1          1          0 (1)
+ *   deepest correction     1     R+K-1     see below  1          0 (1)
+ *   the same when stalled  1     R+K-1     one less   0          0 (1)
+ *                                          at most
+ * (1) = on one frame in 60, for the desync check.
+ *
+ *   deepest correction   K = 1   K = 2   K = 3   K = 4
+ *     replays              12      13      14      15
+ *     saves                12       6       4       3
+ *     slots                12      13      14      15
+ * With K > 2 one more save is possible, but only if guessing began off the
+ * multiples of K and the next multiple has run again with known inputs since.
+ *
+ * The calls of the deepest correction with the defaults, R = 12 and K = 3, in
+ * order. This is what a speed test should time:
+ *     load(slot A)
+ *     3 x  advance(is_replay = 1)
+ *     3 x  { save(next slot), 3 x advance(is_replay = 1) }
+ *     save(next slot), 2 x advance(is_replay = 1)
+ *     checksum(slot)                    in one tick of 60
+ *     advance(is_replay = 0)            the new frame, with picture and sound
+ * That is 1 load, 14 replays, 4 saves and the new frame. The 14 slots are used
+ * in turn: a save goes 3 slots after the one before, modulo 14. A game that
+ * hashes the live state while saving does so in one of these saves when it is
+ * for a 60th frame, at most once per tick.
+ * In general: load, K replays, then a save before every K-th frame up to the
+ * new one. With K = 1: load, replay, 11 x { save, replay }, save, new frame.
  */
 #ifndef KN_ROLLBACK_H
 #define KN_ROLLBACK_H
@@ -32,6 +56,7 @@
 enum {
     KN_RB_DEFAULT_ROLLBACK = 12,
     KN_RB_MAX_ROLLBACK = 24,        /* keeps unacked inputs below 64 */
+    KN_RB_DEFAULT_INTERVAL = 3,
     KN_RB_MAX_INTERVAL = 8,
     KN_RB_MAX_SLOTS = 32,
     KN_RB_HISTORY = 256,
@@ -89,7 +114,7 @@ typedef enum {
 typedef struct {
     uint8_t local_slot, player_mask;    /* slots not in player_mask are CPU from frame 0 */
     uint8_t max_rollback;               /* 0 = default 12 */
-    uint8_t save_interval;              /* 0 = 1. K > 1 trades fewer saves for up to K-1 extra replays */
+    uint8_t save_interval;              /* K, 0 = default 3. Players may use different values */
     uint8_t sync_test;                  /* N > 0: offline sync test, see kn_rb_sync_test_tick */
     kn_pace_mode pace;
     kn_rb_callbacks cb;
@@ -100,7 +125,7 @@ typedef struct {
 typedef struct {
     uint32_t frames;            /* frames simulated for the first time */
     uint32_t stalls;            /* ticks that could not advance */
-    uint32_t rollbacks, replayed_frames, max_depth;     /* average = replayed / rollbacks */
+    uint32_t rollbacks, replayed_frames, max_depth;     /* up to max_rollback + save_interval - 1 */
     uint32_t saves, loads, checksums;
     uint32_t worst_advances, worst_saves;   /* in a single kn_rb_run */
     uint32_t sync_mismatches, sync_first_mismatch;

@@ -30,7 +30,7 @@ int kn_rb_slots_needed(const kn_rb_config *cfg)
     if (cfg->sync_test)
         return cfg->sync_test + 1;
     int r = cfg->max_rollback ? cfg->max_rollback : KN_RB_DEFAULT_ROLLBACK;
-    int k = cfg->save_interval ? cfg->save_interval : 1;
+    int k = cfg->save_interval ? cfg->save_interval : KN_RB_DEFAULT_INTERVAL;
     return r + k - 1;
 }
 
@@ -41,7 +41,7 @@ int kn_rb_init(kn_rollback *rb, const kn_rb_config *cfg)
     if (!rb->cfg.max_rollback)
         rb->cfg.max_rollback = KN_RB_DEFAULT_ROLLBACK;
     if (!rb->cfg.save_interval)
-        rb->cfg.save_interval = 1;
+        rb->cfg.save_interval = KN_RB_DEFAULT_INTERVAL;
     if (cfg->local_slot >= KN_SLOTS || cfg->player_mask > 15 ||
         !(cfg->player_mask >> cfg->local_slot & 1) ||
         rb->cfg.max_rollback > KN_RB_MAX_ROLLBACK || rb->cfg.save_interval > KN_RB_MAX_INTERVAL ||
@@ -117,8 +117,9 @@ static void simulate(kn_rollback *rb, uint32_t f, int is_replay)
 
     int wanted = f > 0 && f % KN_RB_CHECK_INTERVAL == 0;
     if (guessed) {
-        uint32_t s = snapshot_before(rb, f);
-        wanted |= s == NONE || f - s >= rb->cfg.save_interval;
+        /* On multiples of the interval, so that the 60th frames add no saves. */
+        uint32_t s = snapshot_before(rb, f), k = rb->cfg.save_interval;
+        wanted |= f % k == 0 || s == NONE || f - s >= k;
     }
     if (wanted && !has_snapshot(rb, f))
         take_snapshot(rb, f);

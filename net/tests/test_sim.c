@@ -22,6 +22,7 @@ typedef struct {
     const char *profile[KN_SLOTS];  /* if set: from link.h, instead of all of the above */
     double drift[KN_SLOTS];         /* clock speed error, 0.01 = 1% fast */
     int max_rollback, save_interval, slow_only, app_limits, record;
+    int every[KN_SLOTS];            /* if set: each player's own save interval */
     kn_pace_mode pace;
     fault faults[3];
     uint32_t frames;
@@ -29,6 +30,7 @@ typedef struct {
 } sim_case;
 
 typedef struct { kn_trace *ev; size_t n, cap; } recording;
+typedef struct { uint8_t load, replay, save, hash, live; } tick_work;    /* calls in one tick */
 
 typedef struct {
     int id, used, alive;
@@ -43,6 +45,8 @@ typedef struct {
     uint32_t confirmed_done;
     uint64_t *log, *confirmed;      /* hash of the state at each frame */
     recording rec;
+    tick_work now, *work;
+    uint32_t work_n;
     link_state link;
     double pace_sum, pace_max, pace_net, started_at, finished_at;
     uint32_t play_ticks, pace_swings;
@@ -138,8 +142,15 @@ static void relay_send(void *u, uint64_t addr, const uint8_t *d, size_t n) { (vo
 
 /* ---- game ---- */
 
-static void g_save(void *u, int s) { client_t *c = u; c->snap[s] = c->live; }
-static void g_load(void *u, int s) { client_t *c = u; c->live = c->snap[s]; }
+static void g_save(void *u, int s)
+{
+    client_t *c = u;
+    CHECK(s >= 0 && s < c->s.rb.slots);
+    c->snap[s] = c->live;
+    c->now.save++;
+    c->now.hash += c->live.frame % KN_RB_CHECK_INTERVAL == 0;     /* the app hashes these at once */
+}
+static void g_load(void *u, int s) { client_t *c = u; c->live = c->snap[s]; c->now.load++; }
 static uint64_t g_sum(void *u, int s) { client_t *c = u; return toy_hash(&c->snap[s]); }
 
 static void g_advance(void *u, const uint16_t in[4], uint8_t cpu, int replay)
@@ -152,6 +163,7 @@ static void g_advance(void *u, const uint16_t in[4], uint8_t cpu, int replay)
         CHECK(in[c->s.client.slot] == c->expect_key, "local input is not applied at once");
         CHECK(c->sent_input, "input was not sent before simulating");
     }
+    if (replay) c->now.replay++; else c->now.live++;
     toy_advance(&c->live, in, cpu);
     CHECK(c->live.frame <= MAX_FRAMES);
     c->log[c->live.frame] = toy_hash(&c->live);
@@ -233,6 +245,21 @@ static void note_pace(client_t *c, int32_t ppm)
     if (size < 1000) c->swinging = 0;
 }
 
+/* The limits of rollback.h for every single tick, and the snapshot that the
+ * next correction, or whoever wants confirmed state, will rely on. */
+static void check_tick(const client_t *c)
+{
+    const kn_rollback *rb = &c->s.rb;
+    const tick_work *w = &c->now;
+    int r = rb->cfg.max_rollback, k = rb->cfg.save_interval;
+    CHECK(w->live <= 1 && w->load <= 1 && w->hash <= 1 && w->replay <= (w->load ? r + k - 1 : 0));
+    CHECK(w->save <= (w->load ? most_saves(r, k, !w->live) : w->live), "r %d k %d: %d saves", r, k, w->save);
+    uint32_t conf = kn_rb_confirmed_frame(rb), at = 0;
+    int slot = kn_rb_confirmed_snapshot(rb, &at);
+    if (conf < rb->frame) CHECK(slot >= 0 && conf - at < (uint32_t)k);
+    if (slot >= 0) CHECK(at <= conf && toy_hash(&c->snap[slot]) == c->confirmed[at]);
+}
+
 static void client_tick(client_t *c)
 {
     kn_session *s = &c->s;
@@ -249,6 +276,7 @@ static void client_tick(client_t *c)
     uint16_t key = playing && !hold ? truth[s->client.slot][f] : 0;
     c->expect_key = key;
     c->live_seen = c->sent_input = 0;
+    memset(&c->now, 0, sizeof c->now);
     kn_frame_result r = kn_session_frame(s, client_ms(c), hold ? NULL : &key);
 
     double period = c->period;
@@ -259,6 +287,8 @@ static void client_tick(client_t *c)
         CHECK(conf >= c->confirmed_done && conf <= s->rb.frame);
         for (uint32_t k = c->confirmed_done + 1; k <= conf; k++) c->confirmed[k] = c->log[k];
         c->confirmed_done = conf;
+        check_tick(c);
+        if (!hold && c->work_n < 2 * MAX_FRAMES) c->work[c->work_n++] = c->now;
         int32_t ppm = kn_rb_pace_ppm(&s->rb);
         if (K->slow_only && ppm < 0) ppm = 0;
         if (K->app_limits) ppm = ppm < -1700 ? -1700 : ppm > 20000 ? 20000 : ppm;  /* as in ctr/source/pacing.h */
@@ -272,7 +302,41 @@ static void client_tick(client_t *c)
 
 /* ---- one case ---- */
 
-enum { QUIET, TABLE, LINKS };
+enum { QUIET, TABLE, LINKS, COSTS };
+
+/* Average milliseconds of each call on a New 3DS, wide view. A save is what it
+ * takes within a rollback. The hash is not measured and not included. */
+static const double MS_LOAD = 1.61, MS_REPLAY = 0.41, MS_SAVE = 0.70, MS_LIVE = 3.87, MS_REFRESH = 16.74;
+
+static int ascending(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+static void print_costs(const sim_case *k)
+{
+    uint32_t n = 0, late = 0, most_a = 0, most_s = 0;
+    double sum = 0;
+    for (int i = 0; i < k->players; i++) n += C[i].work_n;
+    double *ms = malloc(n * sizeof *ms);
+    CHECK(ms && n);
+    n = 0;
+    for (int i = 0; i < k->players; i++)
+        for (uint32_t t = 0; t < C[i].work_n; t++, n++) {
+            const tick_work *w = &C[i].work[t];
+            ms[n] = w->load * MS_LOAD + w->replay * MS_REPLAY + w->save * MS_SAVE + w->live * MS_LIVE;
+            sum += ms[n];
+            late += ms[n] > MS_REFRESH;
+            if ((uint32_t)w->replay + w->live > most_a) most_a = (uint32_t)w->replay + w->live;
+            if (w->save > most_s) most_s = w->save;
+        }
+    qsort(ms, n, sizeof *ms, ascending);
+    printf("%-30s %d %d | %5.2f %6.2f %6.2f %6.2f | %6.3f%% | %3u %3u\n", k->name, k->players, k->save_interval, sum / n,
+           ms[(uint64_t)n * 99 / 100], ms[(uint64_t)n * 999 / 1000], ms[n - 1], 100.0 * late / n, most_a, most_s);
+    free(ms);
+}
+
 static void run_case(const sim_case *kase, uint64_t seed, int print)
 {
     static uint8_t save[3000];
@@ -300,10 +364,12 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
     for (int i = 0; i < K->players; i++) {
         client_t *c = &C[i];
         uint64_t *log = c->log, *confirmed = c->confirmed;
+        tick_work *work = c->work;
         recording rec = c->rec;
         memset(c, 0, sizeof *c);
         c->log = log;
         c->confirmed = confirmed;
+        c->work = work;
         c->rec = rec;
         c->rec.n = 0;
         c->id = i;
@@ -319,7 +385,7 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
         sc.game = (kn_rb_callbacks){ g_save, g_load, g_advance, g_sum, c };
         sc.start = g_start;
         sc.max_rollback = (uint8_t)K->max_rollback;
-        sc.save_interval = (uint8_t)K->save_interval;
+        sc.save_interval = (uint8_t)(K->every[i] ? K->every[i] : K->save_interval);
         sc.pace = K->pace;
         sc.trace = K->record ? on_trace : NULL;
         sc.trace_user = &c->rec;
@@ -412,18 +478,22 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
     }
     CHECK(Rl.desyncs == 0 && Rl.gaps == 0 && Rl.contradictions == 0 && Rl.overruns == 0 && Rl.bad_packets == 0,
           "desyncs %u gaps %u contradictions %u overruns %u bad %u", Rl.desyncs, Rl.gaps, Rl.contradictions, Rl.overruns, Rl.bad_packets);
-    CHECK(Rl.checks_compared >= K->frames / 60 / 2, "only %u checksums compared", Rl.checks_compared);
+    /* Each checksum is sent once, and compared if all players' copies arrive. */
+    CHECK(Rl.checks_compared >= K->frames / 60 / (K->every[0] && K->loss > 0.05 ? 8 : 2), "only %u checksums compared", Rl.checks_compared);
 
     double rollbacks = 0, replayed = 0, stalls = 0, ticks = 0, pace = 0, seconds = 0;
     uint32_t max_depth = 0, worst_a = 0, worst_s = 0, n = 0;
-    int r = K->max_rollback ? K->max_rollback : 12, k = K->save_interval ? K->save_interval : 1;
     for (int i = 0; i < K->players; i++) {
         const kn_rb_stats *st = &C[i].s.rb.stats;
+        int r = C[i].s.rb.cfg.max_rollback, k = C[i].s.rb.cfg.save_interval;
+        CHECK(k == (K->every[i] ? K->every[i] : K->save_interval ? K->save_interval : KN_RB_DEFAULT_INTERVAL));
         CHECK(C[i].s.bad_inputs == 0 && C[i].s.client.stats.rejected == 0);
         CHECK(st->max_depth <= (uint32_t)(r + k - 1) && st->worst_advances <= (uint32_t)(r + k));
-        CHECK(st->worst_saves <= (uint32_t)(k == 1 ? r : r / k + 3), "saves %u", st->worst_saves);
+        CHECK(st->worst_saves <= (uint32_t)most_saves(r, k, 0), "saves %u", st->worst_saves);
+        if (C[i].alive) CHECK(st->checksums == (K->frames - 1) / KN_RB_CHECK_INTERVAL, "%u checksums", st->checksums);
         check_replay(&C[i], save, sizeof save);
-        if (K->delay <= 100 && K->loss > 0.05 && C[i].alive && !K->faults[0].kind) {
+        /* An estimate: repeats sent while stalled, when overtaken, make it read low. */
+        if (K->delay <= 100 && K->jitter <= 20 && !K->every[0] && K->loss > 0.05 && C[i].alive && !K->faults[0].kind) {
             double lost = C[i].s.client.stats.input_lost / ((K->players - 1) * (double)K->frames);
             CHECK(lost > K->loss * 0.7 && lost < K->loss * 1.3, "loss counter says %.3f", lost);
         }
@@ -455,7 +525,9 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
             CHECK(60 * swings / seconds < (home ? 1 : 6), "%.1f swings per minute", 60 * swings / seconds);
             CHECK(fabs(net / ticks) < (home ? 500 : 2000) && (!home || stalls == 0));
         }
-    } else if (print)
+    } else if (print == COSTS)
+        print_costs(K);
+    else if (print)
         printf("%-26s %d %4.0f %3.0f %3.0f%% | %6.1f %5.2f %4u %6.2f | %6.0f %6.2f%% %6.2f | %5.2f %4.0f %6.2f%% | %3u %3u\n",
                K->name, K->players, K->delay, K->jitter, K->loss * 100,
                60 * rollbacks / seconds, rollbacks ? replayed / rollbacks : 0, max_depth, replayed / (n * (double)K->frames),
@@ -482,6 +554,7 @@ int main(int argc, char **argv)
         truth[i] = malloc(sizeof **truth * (MAX_FRAMES + 1));
         C[i].log = malloc(sizeof(uint64_t) * (MAX_FRAMES + 2));
         C[i].confirmed = malloc(sizeof(uint64_t) * (MAX_FRAMES + 2));
+        C[i].work = malloc(sizeof(tick_work) * 2 * MAX_FRAMES);
     }
 
     printf("Per client, %u frames per case. rb/min: rollbacks per minute. depth/max: frames replayed per\n"
@@ -565,6 +638,41 @@ int main(int argc, char **argv)
         run_case(&c, 4003, 1);
     }
 
+    printf("\nCost of one tick in ms for each save interval K, from times measured on a New 3DS, wide view, without\n"
+           "the hash of every 60th frame. over: ticks longer than one refresh. Each session is replayed from its trace.\n"
+           "%-30s P K | %5s %6s %6s %6s | %7s | %3s %3s\n", "case", "avg", "99%", "99.9%", "most", "over", "adv", "sav");
+    static const sim_case costs[] = {
+        { .name = "home", .players = 2, .profile = { "home-near", "home-far" }, .app_limits = 1 },
+        { .name = "console, 2 and 2", .players = 4, .profile = { "console-near", "console-near", "console-far", "console-far" }, .app_limits = 1 },
+        { .name = "100 ms, 2% loss", .players = 4, .delay = 100, .jitter = 10, .loss = 0.02 },
+        { .name = "150 ms +-30, 10% loss", .players = 4, .delay = 150, .jitter = 30, .loss = 0.10 },
+        { .name = "200 ms, 5% loss: stalls", .players = 3, .delay = 200, .jitter = 20, .loss = 0.05 },
+        { .name = "100 ms, clocks 1% apart", .players = 3, .delay = 100, .jitter = 10, .loss = 0.02, .drift = { 0.005, 0, -0.005 } },
+        { .name = "100 ms, 3 s outage", .players = 3, .delay = 100, .jitter = 10, .loss = 0.02, .faults = { { 1, OUTAGE, 900, 3000 } } },
+    };
+    for (unsigned i = 0; i < sizeof costs / sizeof *costs; i++)
+        for (int k = 1; k <= 4; k++) {
+            sim_case c = costs[i];
+            c.save_interval = k;
+            c.record = 1;
+            run_case(&c, 4200 + i, COSTS);
+        }
+
+    /* ---- every kind of link with every limit, each player with its own interval ---- */
+    int mixed = quick ? 150 : 1000;
+    for (int i = 0; i < mixed; i++) {
+        uint64_t q = 90000 + (uint64_t)i;
+        sim_case c = { .name = "mixed", .players = 2 + (int)rnd_below(&q, 3), .delay = 10 + rnd_below(&q, 200), .jitter = rnd_below(&q, 60),
+                       .loss = rnd_below(&q, 20) / 100.0, .frames = 1500, .record = 1 };
+        c.max_rollback = i % 2 ? 12 : 4 + (int)rnd_below(&q, KN_RB_MAX_ROLLBACK - 3);
+        for (int p = 0; p < c.players; p++) {
+            c.every[p] = 1 + (i % 3 ? (i + p) % 4 : (int)rnd_below(&q, KN_RB_MAX_INTERVAL));
+            c.drift[p] = (rnd_below(&q, 101) - 50.0) / 20000;
+        }
+        run_case(&c, 6000 + (uint64_t)i, QUIET);
+    }
+    printf("\n%d short games, each player with another save interval, limits 4 to %d: all converged\n", mixed, KN_RB_MAX_ROLLBACK);
+
     header("Recorded, then replayed from the trace alone: same rollbacks, stalls and hashes");
     {
         sim_case c = { .name = "record and replay", .players = 3, .delay = 200, .jitter = 20, .loss = 0.10, .record = 1 };
@@ -578,7 +686,8 @@ int main(int argc, char **argv)
         for (unsigned m = 0; m < sizeof moments / sizeof *moments; m++)
             for (int kind = 0; kind < 6; kind++) {
                 sim_case c = { .name = "leaver", .players = 2 + (seed + (int)m) % 3, .delay = 50.0 * (1 + seed % 4), .jitter = 20,
-                               .loss = 0.10, .frames = 1500, .save_interval = 1 + (seed / 2) % 3, .record = 1 };
+                               .loss = 0.10, .frames = 1500, .save_interval = 1 + (seed + (int)m + kind) % 4, .record = 1 };
+                if (seed % 3 == 2) for (int p = 0; p < 4; p++) c.every[p] = 1 + (p + kind) % 4;
                 if ((kind == 2 || kind == 3) && c.players < 3) c.players = 3;
                 c.faults[0].client = (seed + kind) % c.players;
                 c.faults[0].at_frame = moments[m];

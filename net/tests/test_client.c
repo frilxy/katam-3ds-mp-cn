@@ -608,8 +608,8 @@ static void fuzz(void)
             if (c->state == KN_PLAYING) {
                 const kn_rollback *rb = &P[0].s.rb;
                 CHECK(P[0].live.frame == rb->frame && rb->confirmed <= rb->frame);
-                CHECK(rb->frame - rb->confirmed <= 12 && rb->stats.max_depth <= 12);
-                CHECK(rb->stats.worst_advances <= 13 && rb->stats.worst_saves <= 12);
+                CHECK(rb->frame - rb->confirmed <= 12 && rb->stats.max_depth <= 14);
+                CHECK(rb->stats.worst_advances <= 15 && rb->stats.worst_saves <= 5);
                 played++;
             }
             reached[c->state]++;

@@ -35,6 +35,16 @@ static inline uint64_t rnd(uint64_t *s)
 
 static inline uint32_t rnd_below(uint64_t *s, uint32_t n) { return (uint32_t)(rnd(s) % n); }
 
+/* Most saves in one tick with rollback limit r and save interval k: every k-th
+ * of r guessed frames, or one more after an unlucky start (k > 2). 60th frames
+ * only add one if k does not divide 60. Stalled ticks run one guessed frame less. */
+static inline int most_saves(int r, int k, int stalled)
+{
+    r -= stalled;
+    if (r < 1) return 0;
+    return (k > 2 && r > 1 ? 1 + (r - 1 + k - 1) / k : (r + k - 1) / k) + (60 % k != 0);
+}
+
 static inline void toy_init(toy_state *t, const uint8_t *save, uint32_t len, uint32_t seed)
 {
     memset(t, 0, sizeof *t);

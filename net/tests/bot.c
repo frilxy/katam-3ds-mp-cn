@@ -11,6 +11,7 @@
  *     --link NAME    this bot's connection to the server, from link.h, instead
  *                    of the three above
  *     --rollback N   rollback limit (default 12)
+ *     --every K      save every K-th guessed frame (default 3)
  *     --save N       bytes of save data the leader uploads (default 5000)
  *     --quit-at F    leave with BYE at frame F
  *     --die-at F     vanish without a word at frame F
@@ -141,14 +142,14 @@ static void on_trace(void *u, const kn_trace *ev)
 static int usage(void)
 {
     fprintf(stderr, "usage: bot <ip> <port> <tag> [--players N] [--frames N] [--loss P] [--delay MS] [--jitter MS] [--link NAME]\n"
-                    "           [--rollback N] [--save N] [--quit-at F] [--die-at F] [--corrupt-at F]\n"
+                    "           [--rollback N] [--every K] [--save N] [--quit-at F] [--die-at F] [--corrupt-at F]\n"
                     "           [--rom N] [--build N] [--wait SEC]\n");
     return 1;
 }
 
 int main(int argc, char **argv)
 {
-    int players = 2, rom = 1, build = 1, limit = 0;
+    int players = 2, rom = 1, build = 1, limit = 0, every = 0;
     uint32_t frames = 3600, save_len = 5000, quit_at = UINT32_MAX, die_at = UINT32_MAX;
     double wait_s = 30;
     if (argc < 4) return usage();
@@ -168,6 +169,7 @@ int main(int argc, char **argv)
         else if (!strcmp(o, "--delay")) delay_ms = v;
         else if (!strcmp(o, "--jitter")) jitter_ms = v;
         else if (!strcmp(o, "--rollback")) limit = (int)v;
+        else if (!strcmp(o, "--every")) every = (int)v;
         else if (!strcmp(o, "--save")) save_len = (uint32_t)v;
         else if (!strcmp(o, "--quit-at")) quit_at = (uint32_t)v;
         else if (!strcmp(o, "--die-at")) die_at = (uint32_t)v;
@@ -177,7 +179,7 @@ int main(int argc, char **argv)
         else if (!strcmp(o, "--wait")) wait_s = v;
         else return usage();
     }
-    if (loss > 1 || save_len < 1 || save_len > KN_SAVE_MAX || limit > KN_RB_MAX_ROLLBACK || strlen(argv[3]) > KN_TAG_MAX)
+    if (loss > 1 || save_len < 1 || save_len > KN_SAVE_MAX || limit > KN_RB_MAX_ROLLBACK || every > KN_RB_MAX_INTERVAL || strlen(argv[3]) > KN_TAG_MAX)
         return usage();
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (kn_udp_open(&udp, argv[1], (uint16_t)strtoul(argv[2], NULL, 10)) != 0) {
@@ -193,6 +195,7 @@ int main(int argc, char **argv)
     sc.game = (kn_rb_callbacks){ g_save, g_load, g_advance, g_sum, NULL };
     sc.start = g_start;
     sc.max_rollback = (uint8_t)limit;
+    sc.save_interval = (uint8_t)every;
     sc.trace = on_trace;
     memset(cc.rom_sha1, rom, sizeof cc.rom_sha1);
     memset(cc.build_hash, build, sizeof cc.build_hash);
