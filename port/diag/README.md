@@ -104,13 +104,15 @@ showing what `diag_last_run_failed` says, and whether the folder can be used at 
 Memory: about 1.3 MB plus the state copy.
 
 Files: at most 64 MB for all logs together, and at least 8 MB of the card stay free for the game's saves. The
-writer thread looks at the free space when it opens a file, after each MB and once a minute. If space runs
-short, old logs without a report and sent ones go first; if that is not enough, logging stops until the next
-session and one line says so. If the card is full all the same, the log gives everything back: the oldest logs
-first, then the current one. It only deletes its own files.
+writer thread looks at the free space when it opens a file, after each MB and once a minute.
 
-In the menus old logs are removed one at a time until fewer than 30 are left, 10 of
-them without a report; sent ones go before unsent ones. Offline play slows this down, online play stops it.
+What is deleted, in this order: the oldest first, whether log or report; a report that was not sent counts as six
+files younger. The logs of the last three sessions stay, unless the 8 MB or the 64 MB cannot be kept in another
+way. If space runs short, logging stops until the next session and one line says so. If the card is full all the
+same, the log gives everything back, the current one last. It only deletes its own files.
+
+In the menus old logs are removed one at a time until fewer than 30 are left. Offline play slows this down,
+online play stops it.
 
 ## Tests
 

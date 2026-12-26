@@ -1,6 +1,6 @@
 /* The log on an SD card with little space: it must never take the space the game needs for saving.
  *
- *   test_card small|reserve|filled|blind|wrong|faulty DIR
+ *   test_card small|reserve|squeezed|filled|blind|wrong|faulty|order DIR
  *
  * The card is the folder DIR and has `card` bytes; `others` of them belong to files that are not really there. */
 #undef write
@@ -125,6 +125,44 @@ static int play(int minutes)
     return failed;
 }
 
+/* Many reports, and games without one after them. */
+static void order(void)
+{
+    static const int gone[] = { 1, 3, 5, 7, 2, 9, 4 };     /* a report counts as six files younger */
+    const struct diag_config c = { .dir = logs, .slow_frame_us = 1000000000 };
+    char leaf[40];
+    for (int i = 1; i <= 36; i++) {
+        snprintf(leaf, sizeof leaf, "%05d-%s-000000aa.kdg", i, i % 3 ? "game" : "app");
+        put(leaf, 1000);
+        memcpy(leaf + strlen(leaf) - 4, ".rep", 4);
+        if (i % 2 == 0 && i < 34) put(leaf, 0);
+    }
+    CHECK(!diag_init(&c));
+    port_sleep_ms(4000);
+    for (int i = 1; i <= 36; i++) {
+        int is_gone = 0;
+        for (int k = 0; k < 7; k++) is_gone |= gone[k] == i;
+        snprintf(leaf, sizeof leaf, "%05d-%s-000000aa.kdg", i, i % 3 ? "game" : "app");
+        CHECK(there(leaf) == !is_gone);
+    }
+    diag_shutdown();
+    for (int i = 6; i <= 34; i++) {     /* now every old one is a report, and three games follow */
+        snprintf(leaf, sizeof leaf, "%05d-%s-000000aa.rep", i, i % 3 ? "game" : "app");
+        put(leaf, 0);
+    }
+    CHECK(!diag_init(&c));
+    for (int i = 0; i < 3; i++) { begin(); port_sleep_ms(50); diag_session_end("done"); port_sleep_ms(50); }
+    port_sleep_ms(4000);
+    int games = 0;
+    DIR *d = opendir(logs);
+    for (struct dirent *e; d && (e = readdir(d));)
+        games += strstr(e->d_name, "-game-") && strstr(e->d_name, ".kdg") && atoi(e->d_name) > 36;
+    if (d) closedir(d);
+    CHECK(games == 3);
+    CHECK(count(".kdg") < 32);
+    diag_shutdown();
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) return 2;
@@ -133,16 +171,23 @@ int main(int argc, char **argv)
     snprintf(logs, sizeof logs, "%s/diag", root);
     mkdir(root, 0755);
     mkdir(logs, 0755);
+    if (IS("order")) { order(); return 0; }
     const struct diag_config c = { .dir = logs, .on_event = line, .slow_frame_us = 1000000000 };
     int old = !IS("small");
     if (old) {
         put("00001-game-0000000a.kdg", 300000);
         put("00002-game-0000000b.kdg", 300000);
         put("00002-game-0000000b.rep", 0);
+        for (int i = 3; i <= 5; i++) {
+            char leaf[40];
+            snprintf(leaf, sizeof leaf, "%05d-game-0000000c.kdg", i);
+            put(leaf, IS("squeezed") ? 1500000 : 1000);
+        }
         put("photo.jpg", 1000);         /* not ours */
     }
     if (IS("small")) card = 1000000;
-    if (IS("reserve")) others = card - used(root) - WANTED - MARGIN - 400000;
+    if (IS("reserve")) others = card - used(root) - WANTED - MARGIN - 50000;
+    if (IS("squeezed")) others = card - used(root) - 5000000;       /* already less than what must stay free */
     blind = IS("blind");                /* the free space is not known, */
     wrong = IS("wrong");                /* or wrong, and a failed write has no error code */
     CHECK(!diag_init(&c));
@@ -155,22 +200,26 @@ int main(int argc, char **argv)
     } else if (IS("reserve")) {
         CHECK(play(20) == 0);
         CHECK(told == 1 && least >= WANTED);
-        CHECK(!there("00001-game-0000000a.kdg"));       /* went for the new one */
-        CHECK(there("00002-game-0000000b.kdg") && there("00002-game-0000000b.rep"));    /* a report does not */
-        CHECK(count(".kdg") == 2 && count(".run") == 0);
+        CHECK(!there("00001-game-0000000a.kdg") && !there("00002-game-0000000b.kdg"));  /* went for the new one */
+        for (int i = 3; i <= 5; i++) CHECK(there(i == 3 ? "00003-game-0000000c.kdg" : i == 4 ? "00004-game-0000000c.kdg"
+            : "00005-game-0000000c.kdg"));                      /* the last three do not */
+        CHECK(count(".kdg") == 4 && count(".rep") == 0 && count(".run") == 0);
         diag_report("too late");
         CHECK(play(1) == 0 && diag_report_status() == DIAG_REPORT_FAILED);
         diag_session_end("done");
         begin();
         CHECK(play(3) == 0 && told == 1 && least >= WANTED);
-        CHECK(there("00002-game-0000000b.kdg") && count(".kdg") == 2);  /* replaced the last one */
+        CHECK(count(".kdg") <= 4 && there("00005-game-0000000c.kdg"));
+    } else if (IS("squeezed")) {        /* what must stay free comes before the last three */
+        CHECK(told == 1 && space() >= WANTED && count(".rep") == 0);
+        CHECK(!there("00004-game-0000000c.kdg") && there("00005-game-0000000c.kdg"));
     } else if (IS("faulty")) {          /* deleting would not help */
         ASTORE(&faulty, 1);
         play(4);
         CHECK(there("00001-game-0000000a.kdg") && there("00002-game-0000000b.kdg"));
         ASTORE(&faulty, 0);
     } else {                            /* something else takes the rest of the card */
-        CHECK(count(".kdg") == 3);
+        CHECK(count(".kdg") == 6);
         ASTORE(&others, card - used(root) - 10000);
         CHECK(play(6) == 0);
         CHECK(count(".kdg") == 0 && count(".rep") == 0 && count(".run") == 0 && told == 1);

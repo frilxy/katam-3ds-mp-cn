@@ -10,11 +10,11 @@
 #include "diag_int.h"
 
 enum { TICK_MS = 25, FLUSH_US = 1000000, SYNC_US = 2000000, HANG_US = 3000000, MAX_FILES = 2048,
-    KEEP_FILES = 30, KEEP_PLAIN = 10, TIDY_US = 250000, TIDY_PLAY_US = 2000000,
+    KEEP_FILES = 30, KEEP_GAMES = 3, FAVOUR = 6, TIDY_US = 250000, TIDY_PLAY_US = 2000000,
     ENC_SIZE = 8192, ENC_FULL = ENC_SIZE - 1024, HISTORY = 256 * 1024, BLOB_PART = 32768,
     SLOW_FRAMES = 10, UNDERRUNS = 3, MANUAL_REPORTS = 12, AUTO_REPORTS = 6, MAX_STRINGS = 32,
     FLOOD_KINDS = 64, FLOOD_MAX = 16,
-    RESERVE = 10 << 20, LOOK_BYTES = 1 << 20, LOOK_US = 60000000 };
+    PROMISED = 8 << 20, RESERVE = 10 << 20, LOOK_BYTES = 1 << 20, LOOK_US = 60000000 };
 
 /* ---- encoder: one per ring, plus one for frame timings and one for the writer's own records */
 
@@ -44,7 +44,7 @@ static void put_raw32(struct enc *e, uint32_t v) { put_u32(e->p, v); e->p += 4; 
 enum { HAS_KDG = 1, HAS_REP = 2, HAS_SNT = 4, HAS_RUN = 8 };
 struct entry { uint32_t number, uid, size; uint8_t kind, has; };
 static struct entry files[MAX_FILES];       /* all but the open one, in no order */
-static uint32_t file_count, plain_count, next_number;
+static uint32_t file_count, next_number;
 static uint64_t others_total, last_tidy;
 static struct session_slot *ses;            /* the running session */
 static const char *const kinds[] = { "app", "game", "crash" };
@@ -106,14 +106,11 @@ static int parse_name(const char *p, struct entry *e)
 static void leaf_of(char *out, size_t cap, const struct entry *e)
 { snprintf(out, cap, "%05lu-%s-%08lx.kdg", (unsigned long)e->number, kinds[e->kind], (unsigned long)e->uid); }
 
-static int is_plain(const struct entry *e) { return (e->has & (HAS_KDG | HAS_REP | HAS_SNT)) == HAS_KDG; }
-
 static void add_entry(const struct entry *e)
 {
     if (file_count == MAX_FILES) return;    /* the next start sees it */
     files[file_count++] = *e;
     others_total += e->size;
-    plain_count += (uint32_t)is_plain(e);
 }
 
 static void remove_file(uint32_t i)
@@ -129,25 +126,38 @@ static void remove_file(uint32_t i)
         unlink(path);
     }
     others_total -= e.size;
-    plain_count -= (uint32_t)is_plain(&files[i]);
     files[i] = files[--file_count];
 }
 
-/* What goes first: markers without a log, then logs without a report, then sent, then unsent ones; of each the
- * oldest. Not the file being sent. Returns file_count if there is none. */
-static uint32_t rank_of(const struct entry *e)
-{ return !(e->has & HAS_KDG) ? 0 : is_plain(e) ? 1 : e->has & HAS_SNT ? 2 : 3; }
+/* What goes first: markers without a log, then the oldest log. A report that was not sent counts as FAVOUR files
+ * younger. The logs of the last KEEP_GAMES sessions, with a crash log among them, go last of all: only for space
+ * that must be free, or for the limit on all logs together. */
+enum { MARKER, LOG, KEPT };
 
-static uint32_t pick_victim(void)
+static uint32_t kept_from(void)             /* number of the oldest game log to keep */
 {
-    uint32_t best = file_count, best_rank = 0, sending = RLOAD(&link_sending);
+    uint32_t newest[KEEP_GAMES] = { 0 };
+    for (uint32_t i = 0; i < file_count; i++) {
+        uint32_t n = files[i].number;
+        if (files[i].kind != 1 || !(files[i].has & HAS_KDG)) continue;
+        for (int k = 0; k < KEEP_GAMES; k++) if (n > newest[k]) { uint32_t t = newest[k]; newest[k] = n; n = t; }
+    }
+    return newest[KEEP_GAMES - 1];
+}
+
+/* Returns file_count if there is none up to that rank. Never the file being sent. */
+static uint32_t pick_victim(uint32_t up_to)
+{
+    uint32_t best = file_count, best_rank = 0, best_age = 0, sending = RLOAD(&link_sending), from = kept_from();
     for (uint32_t i = 0; i < file_count; i++) {
         const struct entry *e = &files[i];
-        uint32_t rank = rank_of(e);
-        if (e->number == sending) continue;
-        if (best == file_count || rank < best_rank || (rank == best_rank && e->number < files[best].number)) {
+        uint32_t rank = !(e->has & HAS_KDG) ? MARKER : e->kind && e->number >= from ? KEPT : LOG;
+        uint32_t age = e->number + ((e->has & (HAS_REP | HAS_SNT)) == HAS_REP ? FAVOUR : 0);
+        if (e->number == sending || rank > up_to) continue;
+        if (best == file_count || rank < best_rank || (rank == best_rank && age < best_age)) {
             best = i;
             best_rank = rank;
+            best_age = age;
         }
     }
     return best;
@@ -158,7 +168,7 @@ static void make_room(uint32_t need)
 {
     uint64_t start = others_total;
     for (int n = 0; n < 8 && others_total + cur.size + need > G.total_limit && start - others_total < need; n++) {
-        uint32_t i = pick_victim();
+        uint32_t i = pick_victim(KEPT);
         if (i == file_count) return;
         remove_file(i);
     }
@@ -182,12 +192,12 @@ static void look_at_space(void)
 }
 
 /* Deletes old logs, up to the given rank, until there is room again. Unknown room: all of them. */
-static int give_back(uint32_t need, uint32_t up_to)
+static int give_back(int64_t need, uint32_t up_to)
 {
     int gone = 0;
     while (!room_known || room < need) {
-        uint32_t i = pick_victim();
-        if (i == file_count || rank_of(&files[i]) > up_to) break;
+        uint32_t i = pick_victim(up_to);
+        if (i == file_count) break;
         room += files[i].size;
         remove_file(i);
         gone = 1;
@@ -196,11 +206,17 @@ static int give_back(uint32_t need, uint32_t up_to)
     return room_known && room >= need;
 }
 
-/* For a new log, only those go that nobody asked for or that were sent. */
-static int have_room(uint32_t need)
+/* What was promised to the game comes before every old log, whoever took the space. */
+static void watch_space(void)
 {
     if (since_look > LOOK_BYTES || now_us - last_look > LOOK_US) look_at_space();
-    return !room_known || room >= need || give_back(need, 2);
+    if (room_known && room < PROMISED - RESERVE) give_back(PROMISED - RESERVE, KEPT);
+}
+
+static int have_room(uint32_t need)
+{
+    watch_space();
+    return !room_known || room >= need || give_back(need, LOG);
 }
 
 static void tell_player(void)
@@ -215,10 +231,9 @@ static void tidy(void)
 {
     if (now_us - last_tidy < (cur.is_game ? TIDY_PLAY_US : TIDY_US) || RLOAD(&writer_online)) return;
     last_tidy = now_us;
-    uint32_t i = pick_victim();
-    if (i == file_count) return;
-    if (!(files[i].has & HAS_KDG) || file_count >= KEEP_FILES || plain_count > KEEP_PLAIN
-        || others_total + cur.size > G.total_limit) remove_file(i);
+    int over = others_total + cur.size > G.total_limit;
+    uint32_t i = pick_victim(over ? KEPT : LOG);
+    if (i < file_count && (over || !(files[i].has & HAS_KDG) || file_count >= KEEP_FILES)) remove_file(i);
 }
 
 static int make_dirs(char *path)
@@ -269,7 +284,6 @@ static int scan(void)
             RSTORE(&G.last_run_failed, 1);
         }
         others_total += e->size;
-        plain_count += (uint32_t)is_plain(e);
     }
     if (next_number > 99999) next_number = 1;
     AADD(&G.reported, 1);
@@ -366,7 +380,7 @@ static void write_failed(void)
     if (full || (room_known && room < 0)) {
         int wrong = room >= LOOK_BYTES;             /* full, but the number says otherwise: trust the error */
         if (wrong) room_known = 0;
-        if (!give_back(LOOK_BYTES, 3) || wrong) stop_log(0);
+        if (!give_back(LOOK_BYTES, KEPT) || wrong) stop_log(0);
     } else if (disk_errors > 20) {
         ASTORE(&cur_number, 0);
         close(cur.fd);
@@ -1014,7 +1028,7 @@ void writer_emergency(void)
 {
     ASTORE(&cur_number, 0);
     cur.fd = -1;
-    file_count = plain_count = 0;   /* the table may be what broke: delete nothing */
+    file_count = 0;   /* the table may be what broke: delete nothing */
     others_total = 0;
     open_file("crash");
     write_crash(&G.crash);
@@ -1093,6 +1107,7 @@ static void pass(void)
         if (enc[i].p && (now_us - enc[i].begun_us > FLUSH_US || enc[i].p - enc[i].raw > ENC_FULL)) enc_flush(&enc[i]);
     report_step();
     watchdog();
+    watch_space();
     tidy();
     serve_link();
     if (now_us - last_sync > SYNC_US) sync_file();
@@ -1156,8 +1171,9 @@ int diag_init(const struct diag_config *c)
     if (port_init()) return -1;
     start_time = port_time();
     now_us = last_sync = last_sample = auto_after = 0;
-    file_count = plain_count = 0;
-    others_total = last_tidy = 0;
+    file_count = 0;
+    others_total = last_tidy = last_look = 0;
+    room_known = since_look = 0;
     next_number = 1;
     ses = &G.session[0];
     for (int i = 0; i < SESSIONS; i++) G.session[i].busy = 0;

@@ -433,7 +433,6 @@ static void rotate(void)
             diag_frame_begin(f);
             diag_input(f, k, 0);
             if (f % 8 == 0) diag_hash(f, f, r, 32);
-            if (run == 2 && f == 900) diag_report("keep me");
             diag_frame_end();
             if (f % 256 == 0) port_sleep_ms(26);
         }
@@ -442,7 +441,6 @@ static void rotate(void)
         count_files(".kdg", &bytes);
         CHECK(bytes <= 2 << 20);
     }
-    CHECK(count_files(".rep", 0) == 1);     /* the reported session outlived newer ones */
     CHECK(count_files(".kdg", 0) >= 2);
 }
 
