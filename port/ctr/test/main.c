@@ -300,7 +300,7 @@ struct TourFrame {
     u8 cpu, pad[3];
     struct { u16 room; u8 x, y; } warp[4];
     u32 parts[12];
-    struct { u32 address, word; } write[12];
+    struct { u32 address, word; } write[28]; // 12 of them in a "TOU2" file, all in a "TOU3" file
 };
 
 static void tour(int slot, u32 depth, u32 number, u32 most)
@@ -308,7 +308,7 @@ static void tour(int slot, u32 depth, u32 number, u32 most)
     char name[64];
     static struct TourFrame now;
     u32 head[4], parts[12], seen[12] = {0}, f, i, bad = 0;
-    u32 broken = 0, turns[8] = {0};
+    u32 broken = 0, turns[8] = {0}, writes;
     u64 ticks[8] = {0};
     snprintf(name, sizeof name, DIR_ "tour%lu.bin", number);
     FILE *in = fopen(name, "rb");
@@ -317,17 +317,19 @@ static void tour(int slot, u32 depth, u32 number, u32 most)
     if (!in || fread(head, 4, 4, in) != 4) { say("tour: cannot read %s", name); return; }
     setvbuf(in, NULL, _IOFBF, 0x10000);
     AppInit start = {.rom = rom, .rom_size = 0x1000000, .seed = head[2], .player_mask = head[3],
-                     .local_slot = slot, .online = true};
+                     .local_slot = slot, .online = head[3] != 0}; // no players: single play from the title on
+    if (!start.online) start.player_mask = 1;
     app_exit();
     if (!app_init(&start, err, sizeof err)) { say("app_init: %s", err); return; }
-    if (memcmp(head, "TOU2", 4)) { say("%s is not a tour", name); fclose(in); return; }
+    writes = memcmp(head, "TOU3", 4) ? 12 : 28;
+    if (writes == 12 && memcmp(head, "TOU2", 4)) { say("%s is not a tour", name); fclose(in); return; }
     if (most && most < head[1]) head[1] = most;
     for (f = 0; f < head[1]; f++) {
-        if (fread(&now, sizeof now, 1, in) != 1) break;
+        if (fread(&now, offsetof(struct TourFrame, write) + writes * 8, 1, in) != 1) break;
         for (i = 0; i < 4; i++)
             if (now.warp[i].room != 0xFFFF)
                 sub_080551FC((void *)(0x02020EE0 + i * 0x1A8), now.warp[i].room, now.warp[i].x, now.warp[i].y);
-        for (i = 0; i < 12 && now.write[i].address; i++)
+        for (i = 0; i < writes && now.write[i].address; i++)
             *(volatile u32 *)now.write[i].address = now.write[i].word;
         frame = f;
         if (depth) broken += checked_frame(now.keys, now.cpu, depth, slot) != 0;
