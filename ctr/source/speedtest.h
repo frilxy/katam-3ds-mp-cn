@@ -2,10 +2,13 @@
 // Rollbacks are done in the order and with the numbers of net/rollback.h.
 //
 // It runs one short piece per call of speedtest_step(), so the screen keeps
-// moving, and takes about a minute, 90 seconds at most. The rollbacks repeat the
+// moving, and takes about a minute, two at most. The rollbacks repeat the
 // busiest moment of 30 seconds of scripted play, once for the classic view and once
-// for the wide one. The game's state is put back afterwards and nothing is ever
-// handed to the save writer.
+// for the wide one. Then come the heavy scenes, each with numbers of its own. The game's
+// state is put back afterwards and nothing is ever handed to the save writer.
+//
+// SpeedGame.old: the console was slowed down to an Old 3DS, or is one. Shorter rollbacks too, and
+// without what is only for comparison.
 //
 // While it runs, nothing else may call app.h.
 #pragma once
@@ -16,6 +19,7 @@
 
 #define SPEED_LIMIT_MS 16.74 // one refresh of the 3DS
 #define SPEED_SCENES 7
+#define SPEED_HEAVY 3
 #define SPEED_ZERO_US 20 // more than this for one check of address 0 is reported as too slow
 
 typedef struct {
@@ -26,6 +30,8 @@ typedef struct {
     bool (*hardware)(int step);        // one check of the console, reported with speedtest_say(). False: no more. May be NULL
     int scenes;                        // busy places for a game of its own, 0 to SPEED_SCENES
     bool (*scene)(int i);              // takes everybody there. Called before each frame until it returns true
+    int heavy;                         // how many of heavy_name are there. scene(SPEED_SCENES + i) goes to them
+    const char *heavy_name[SPEED_HEAVY]; // up to 10 letters
     void (*picture)(const AppPicture *); // converts a drawn frame for the screen; counts as part of the frame. May be NULL
     void (*picture_ticks)(uint32_t *convert, uint32_t *flush); // of the last picture(). May be NULL
     void (*wide_set)(bool on);         // app_wide_set() and app_picture(). NULL: a library without the wide view
@@ -46,6 +52,8 @@ typedef struct {
     uint8_t cpu_mask;   // of the running game
     bool online;        // in a session: refused
     bool wide;          // the setting: app_wide_set() gets this value at the end
+    bool old;           // as an Old 3DS. The host does the slowing down
+    bool real;          // with old: it is one
 } SpeedGame;
 
 // NULL, or a readable reason why it cannot start. *host is copied.
@@ -57,7 +65,7 @@ float speedtest_progress(void); // 0 to 1
 const char *speedtest_stage(void); // what it is doing, a few words
 
 // Results for the screen: the verdicts, the table, the rest. A tab separates a name from its numbers.
-#define SPEED_LINES 28
+#define SPEED_LINES 44
 int speedtest_line_count(void);
 const char *speedtest_line(int i);
 

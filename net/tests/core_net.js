@@ -44,6 +44,9 @@ CASES.push(
     // ability while a menu closes. The flag for that was once lost on that player's own console.
     { name: 'ability in room 918', players: 4, ms: 100, plan: 'last', fixed: [9, 16], seconds: 90 },
     { name: 'planted desync', players: 3, ms: 100, plan: 'together', plant: { who: 1, frame: 1500 }, seconds: 40 });
+// A console that stands still for 0.2 s now and then, far away enough to work at the rollback limit.
+for (const ms of [100, 180]) CASES.push({ name: `stops of 0.2 s, ${ms} ms`, players: 2, ms, plan: 'together',
+    faults: [1121, 1161, 1201, 1361, 1391, 1451, 1521].map((after) => ({ who: 0, kind: 'freeze', ms: 200, after })).concat([1137, 2000, 2010].map((after) => ({ who: 1, kind: 'freeze', ms: 200, after }))) });
 
 // --- What happens in the game ------------------------------------------------
 // Places and pokes are functions of the frame and the state only, so every console does the same in

@@ -47,7 +47,6 @@ void put(int tex, int x, int y, uint16_t colour);
 void put_row(int tex, int x, int y, const uint16_t *colour, int n); // the same for n of them, much faster
 void fill(int tex, Box b, uint16_t colour);
 void wipe(int tex, Box b); // to see-through
-void shade(int tex, Box b); // half as bright
 void blit(int tex, const Pic *p, Box from, int x, int y, const uint16_t *pal);
 void stretch_bar(int tex, const Pic *p, int cap, int end, int x, int y, int w, const uint16_t *pal);
 void stretch_box(int tex, const Pic *p, int side, int top, int bottom, Box to, const uint16_t *pal);

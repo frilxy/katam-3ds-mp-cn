@@ -15,6 +15,7 @@
 //   ledges      one-way platforms that are not the continuation of one of the room's
 //   dangerous   things that hurt, though the game calls them plain ground
 //   forbidden   blocks that look like stars, bombs, metal blocks, ladders, spikes and the like, and doors
+//   solid       places that objects go behind, though there is no ground
 //   own         blocks of the room itself that are drawn differently: only plain ground, and each one in the list
 //   again       how much of it is the same again at a short distance; for comparison the same number for the
 //               ground in large rooms, and for what was drawn before
@@ -29,7 +30,7 @@ const old = before ? JSON.parse(fs.readFileSync(before)) : null;
 
 const rooms = [];
 for (let i = 0; i < 983; i++) { try { const r = R.room(i); if (r.w) rooms.push(r); } catch (e) { /* none */ } }
-const small = rooms.filter((r) => (r.w * 8 < 416 || r.h * 8 < 288) && ![918, 919].includes(r.id));
+const small = rooms.filter((r) => (r.w * 8 < 416 || r.h * 8 < 288) && ![918, 919].includes(r.id) && (!process.env.ONLY || process.env.ONLY.split(',').includes(String(r.id)))); // ONLY=rooms
 
 // A tile by what it looks like.
 const names = new Map();
@@ -133,6 +134,7 @@ function step(r, a, b, down) {
         for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
             const e = at(x, y);
             if (inside(x, y) && e !== own(x, y)) {
+                if (shown(x, y)) note.push(`own ${x},${y} is another one, and the original shows it`);
                 const kind = r.kind[(y >> 1) * r.bw + (x >> 1)];
                 changed.add((x >> 1) + ',' + (y >> 1));
                 if (!(R.attr(kind) & 0x200) || NEVER.has(kind)) note.push(`own ${x},${y} is not ground`);
@@ -149,10 +151,25 @@ function step(r, a, b, down) {
             if (f.across.has(n[0] + n[1]) && f.across.has(n[2] + n[3]) && f.down.has(n[0] + n[2]) && f.down.has(n[1] + n[3])) total.pairs++;
             else { total.other++; if (!ours) (note.other ??= []).push(`${x},${y}`); }
         }
-        // What is drawn for one of the room's own blocks must be ground as well.
-        for (const c of changed) {
-            const [x, y] = c.split(',').map((v) => v * 2);
-            if (!f.solid.has([at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)].map((e) => name(r, e)).join())) note.push(`own block ${c} is drawn as something that is not ground`);
+        // Where objects go behind something there must be ground, or a few pixels of the ground next to it.
+        const solid = (x, y) => m._AroundSolid(x === r.bw - 1 ? x * 2 + 1 : x * 2, y * 2);
+        for (let y = -6; y < r.bh - 2; y++) for (let x = -6; x < r.bw + 6; x++) {
+            if (x >= 0 && x < r.bw && y >= 0 || !solid(x, y)) continue;
+            const e = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => at(x * 2 + i, y * 2 + j));
+            if (f.solid.has(e.map((c) => name(r, c)).join())) continue;
+            let far = 0;
+            for (let i = 0; i < 256; i++) if (R.pixel(r, e[(i >> 7) * 2 + (i >> 3 & 1)], i & 7, i >> 4 & 7) >= 0 && (i & 15) > 5 && (i & 15) < 10 && i >> 4 > 5) far++;
+            if (far || !(solid(x - 1, y) || solid(x + 1, y) || solid(x, y - 1))) note.push(`solid ${x},${y} is not ground`);
+        }
+        // What is drawn for one of the room's own outermost tiles must be a part of ground as well, and without holes
+        // where the own one has none. The other half of the block is the room's own.
+        if (!f.part) { f.part = new Set(); for (const e of f.solid) e.split(',').forEach((n, i) => f.part.add(i + ':' + n)); }
+        const gaps = (e) => { let n = 0; for (let i = 0; i < 64; i++) n += R.pixel(r, e, i & 7, i >> 3) < 0; return n; };
+        for (const c of changed) for (let i = 0; i < 4; i++) {
+            const [x, y] = c.split(',').map((v, n) => v * 2 + (n ? i >> 1 : i & 1)), e = at(x, y);
+            if (e === own(x, y)) continue;
+            if (!f.part.has(i + ':' + name(r, e))) note.push(`own ${x},${y} is drawn as something that is not ground`);
+            if (gaps(e) > gaps(own(x, y))) note.push(`own ${x},${y} is drawn with a hole`);
         }
         // Straight cuts.
         const line = (down) => {

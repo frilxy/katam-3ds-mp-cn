@@ -92,3 +92,5 @@ on for several sessions, it can end in rule 4.
 - The first write of a session keeps the online save that lies there, unless the session began with it. If that fails,
   nothing is written, the notice "not saved" appears, and it is tried again.
 - The save is written first, then its `.info`.
+- Known limit: if the save changes twice within about 42 frames and the player leaves right after that, the first of the two
+  may not be written.

@@ -42,8 +42,8 @@ typedef struct { s16 at; u8 from, count, how; } Run;
 #define MIRROR(count) { { -100, 0, count, BACK }, { 0, 0, count, 0 }, { count, 0, count, BACK }, END }
 #define HOLD(count) { { -100, 0, 1, 0 }, { 0, 0, count, 0 }, { count, count - 1, 1, 0 }, END }
 static const Run kOnly30[] = ONLY(30), kOnly20[] = ONLY(20), kOnly32[] = ONLY(32);
-static const Run kMirror30[] = MIRROR(30), kMirror20[] = MIRROR(20), kMirror32[] = MIRROR(32);
-static const Run kHold30[] = HOLD(30), kHold20[] = HOLD(20), kHold32[] = HOLD(32);
+static const Run kMirror32[] = MIRROR(32);
+static const Run kHold30[] = HOLD(30), kHold20[] = HOLD(20);
 static const Run kRound[] = { { -100, 0, 0, ROUND }, END };
 
 // On top of that: cells x0 to x1 - 1, y0 to y1 - 1 from w * h cells of the artwork at sx, sy, again
@@ -731,7 +731,44 @@ static int TrackAt(const u16 *map)
 
 #define FILL_W 512
 #define FILL_H 256
-static uint8_t sFill[FILL_W * FILL_H], sArt[256 * 256];
+static uint8_t sFill[FILL_W * FILL_H] __attribute__((aligned(32))), sArt[256 * 256] __attribute__((aligned(32)));
+
+// A number for the artwork: all of its map and of the tiles in it. What else is in the video memory does not
+// count: the game changes that all the time, for other backgrounds.
+static u32 SumArt(const PpuWideFill *f, const u8 *vram, u16 cnt, const u16 *map, int stride)
+{
+    u32 chars = (cnt >> 2 & 3) * 0x4000, size = cnt & 0x80 ? 64 : 32, h = cnt, seen[32] = { 0 }, i;
+    int x, y;
+
+    vram += chars;
+    map += (f->sy >> 3) * stride + (f->sx >> 3);
+    for (y = 0; y < f->sh; y += 8, map += stride) {
+        for (x = 0; x < f->sw; x += 8) {
+            u32 e = map[x >> 3], n = e & 0x3FF;
+            const u32 *tile = (const u32 *)(vram + n * size), *end = tile + size / 4;
+
+            h = (e ^ (h >> 15 | h << 17)) * 0x9E3779B1;
+            if (seen[n >> 5] >> (n & 31) & 1 || chars + n * size + 64 > PPU_VRAM_SIZE)
+                continue;
+            seen[n >> 5] |= 1u << (n & 31);
+            for (; tile < end; tile += 8) { // one other word always gives another number
+                h = (tile[0] ^ (h >> 15 | h << 17)) * 0x9E3779B1 + tile[1];
+                h = (tile[2] ^ (h >> 15 | h << 17)) * 0x9E3779B1 + tile[3];
+                h = (tile[4] ^ (h >> 15 | h << 17)) * 0x9E3779B1 + tile[5];
+                h = (tile[6] ^ (h >> 15 | h << 17)) * 0x9E3779B1 + tile[7];
+            }
+        }
+    }
+    return h;
+}
+
+// Four pixels of four bits as palette numbers. pal: 16 times the palette.
+static inline u32 Numbers(u32 v, u32 pal)
+{
+    v = (v | v << 8) & 0x00FF00FF;
+    v = (v | v << 4) & 0x0F0F0F0F;
+    return v | ((v + 0x0F0F0F0F) >> 4 & 0x01010101) * pal; // 0 stays 0
+}
 
 // The artwork of the background as palette numbers.
 static void Unpack(const PpuWideFill *f, const u8 *vram, u16 cnt, const u16 *map, int stride)
@@ -744,34 +781,60 @@ static void Unpack(const PpuWideFill *f, const u8 *vram, u16 cnt, const u16 *map
     for (y = 0; y < f->sh; y += 8, map += stride) {
         for (x = 0; x < f->sw; x += 8) {
             u16 e = map[x >> 3];
-            u32 at = (e & 0x3FF) * (cnt & 0x80 ? 64 : 32);
-            int back = e & 0x400 ? 7 : 0, down = e & 0x800 ? 7 : 0;
+            u32 at = (e & 0x3FF) * (cnt & 0x80 ? 64 : 32), pal = e >> 12 << 4;
+            int down = e & 0x800 ? 7 : 0;
 
             if (at + 64 > limit)
                 continue;
-            for (i = 0; i < 64; i++) {
-                u8 *out = &sArt[(y + ((i >> 3) ^ down)) * f->sw + x + ((i & 7) ^ back)], v;
+            for (i = 0; i < 8; i++) {
+                u32 *out = (u32 *)&sArt[(y + (i ^ down)) * f->sw + x], a, b;
 
                 if (cnt & 0x80) {
-                    *out = vram[at + i];
+                    a = ((const u32 *)(vram + at))[i * 2];
+                    b = ((const u32 *)(vram + at))[i * 2 + 1];
                 } else {
-                    v = vram[at + (i >> 1)] >> (i & 1) * 4 & 15;
-                    *out = v ? (e >> 12) * 16 + v : 0;
+                    b = ((const u32 *)(vram + at))[i];
+                    a = Numbers(b & 0xFFFF, pal);
+                    b = Numbers(b >> 16, pal);
+                }
+                if (e & 0x400) {
+                    out[0] = __builtin_bswap32(b);
+                    out[1] = __builtin_bswap32(a);
+                } else {
+                    out[0] = a;
+                    out[1] = b;
                 }
             }
         }
     }
 }
 
-// Pixels x to end - 1 of row y, all from the same piece.
-static void Take(const PpuWideFill *f, const int16_t *piece, int x, int y, int end, u8 *out)
+// n pixels one by one, backwards if step is -1.
+static inline void Copy(u8 *out, const u8 *in, int n, int step)
 {
-    int how = piece[0] & 3, edge = piece[0] >> 2, sx = x - piece[1], sy = y - piece[2], step = 1;
+    for (; n >= 4; n -= 4, in += 4 * step, out += 4) {
+        u8 a = in[0], b = in[step], c = in[2 * step], d = in[3 * step];
 
-    if (edge == PPU_FILL_DRAWN) {
-        memset(out + x, piece[1], end - x);
-        return;
+        out[0] = a, out[1] = b, out[2] = c, out[3] = d;
     }
+    for (; n > 0; n--, in += step)
+        *out++ = *in;
+}
+
+static inline int Around(int a, int size) // Rest() for what is not far away, without a division
+{
+    while (a < 0)
+        a += size;
+    while (a >= size)
+        a -= size;
+    return a;
+}
+
+// The pieces that change with every pixel: beyond the artwork back into it, or turned.
+static __attribute__((noinline)) void TakeEach(const PpuWideFill *f, const int16_t *piece, int x, int y, int end, u8 *out)
+{
+    int edge = piece[0] >> 2, sx, sy = y - piece[2];
+
     if (edge == PPU_FILL_ABOUT) {
         int a = x - f->ox - f->cx, b = y - f->oy - f->cy, u = a * piece[1] - b * piece[2] + 128, v = a * piece[2] + b * piece[1] + 128;
 
@@ -783,72 +846,108 @@ static void Take(const PpuWideFill *f, const int16_t *piece, int x, int y, int e
         }
         return;
     }
-    if (edge) {
-        if (y < f->fy)
-            sy = f->fy - f->oy + ((f->fy - 1 - y) * edge >> 4);
-        else if (y >= f->fy + f->fh)
-            sy = f->fy + f->fh - 1 - f->oy - ((y - f->fy - f->fh) * edge >> 4);
-        for (; x < end; x++) {
-            if (x < f->fx)
-                sx = f->fx - f->ox + ((f->fx - 1 - x) * edge >> 4);
-            else if (x >= f->fx + f->fw)
-                sx = f->fx + f->fw - 1 - f->ox - ((x - f->fx - f->fw) * edge >> 4);
-            else
-                sx = x - f->ox;
-            if (f->wrapx)
-                sx = Rest(sx, f->sw);
-            if ((unsigned)sx < (unsigned)f->sw && (unsigned)sy < (unsigned)f->sh)
-                out[x] = sArt[sy * f->sw + sx];
-        }
-        return;
-    }
-    if (f->wrapy)
-        sy = Rest(sy, f->sh);
-    if (f->wrapx)
-        sx = Rest(sx, f->sw);
-    if (how & 2)
-        sy = f->sh - 1 - sy;
-    if (how & 1)
-        sx = f->sw - 1 - sx, step = -1;
-    if ((unsigned)sy >= (unsigned)f->sh)
-        return;
-    for (; x < end; x++, sx += step) {
+    if (y < f->fy)
+        sy = f->fy - f->oy + ((f->fy - 1 - y) * edge >> 4);
+    else if (y >= f->fy + f->fh)
+        sy = f->fy + f->fh - 1 - f->oy - ((y - f->fy - f->fh) * edge >> 4);
+    for (; x < end; x++) {
+        if (x < f->fx)
+            sx = f->fx - f->ox + ((f->fx - 1 - x) * edge >> 4);
+        else if (x >= f->fx + f->fw)
+            sx = f->fx + f->fw - 1 - f->ox - ((x - f->fx - f->fw) * edge >> 4);
+        else
+            sx = x - f->ox;
         if (f->wrapx)
-            sx = sx < 0 ? sx + f->sw : sx >= f->sw ? sx - f->sw : sx;
-        if ((unsigned)sx < (unsigned)f->sw)
+            sx = Rest(sx, f->sw);
+        if ((unsigned)sx < (unsigned)f->sw && (unsigned)sy < (unsigned)f->sh)
             out[x] = sArt[sy * f->sw + sx];
     }
 }
 
+// Pixels x to end - 1 of row y, all from the same piece.
+static inline void Take(const PpuWideFill *f, const int16_t *piece, int x, int y, int end, u8 *out)
+{
+    int how = piece[0] & 3, edge = piece[0] >> 2, sx = x - piece[1], sy = y - piece[2], w = f->sw;
+
+    if (edge == PPU_FILL_DRAWN) {
+        if (end - x >= 24)
+            memset(out + x, piece[1], end - x);
+        else
+            for (; x < end; x++)
+                out[x] = piece[1];
+        return;
+    }
+    if (edge) {
+        TakeEach(f, piece, x, y, end, out);
+        return;
+    }
+    if (f->wrapy)
+        sy = Around(sy, f->sh);
+    if (how & 2)
+        sy = f->sh - 1 - sy;
+    if ((unsigned)sy >= (unsigned)f->sh)
+        return;
+    if (f->wrapx) {
+        sx = Around(sx, w);
+    } else {
+        if (sx < 0)
+            x -= sx, sx = 0;
+        if (end - x > w - sx)
+            end = x + w - sx;
+    }
+    while (x < end) { // up to where the artwork begins again
+        int n = min(end - x, w - sx);
+        const u8 *in = sArt + sy * w;
+
+        if (how & 1)
+            Copy(out + x, in + w - 1 - sx, n, -1);
+        else
+            Copy(out + x, in + sx, n, 1);
+        x += n;
+        sx = 0;
+    }
+}
+
+typedef struct { int16_t end; uint16_t piece; } Span; // from the end of the span before it
+
 static void Assemble(const PpuWideFill *f)
 {
-    static u16 piece[FILL_W]; // of the pixel above
+    static Span rows[2][FILL_W + 1];
+    Span *above = rows[0], *row = rows[1]; // above: where to go on in the row above
     const uint16_t *run = f->run, *last = run + f->runs;
-    int x = 0, y = 0;
+    int x = 0, y = 0, w = f->w, count = 0, i;
 
-    memset(sFill, 0, f->w * f->h);
+    memset(sFill, 0, w * f->h);
+    above->end = w;
+    above->piece = 0;
     while (run < last) {
         int n = *run & 0x8000 ? *run & 0x7FFF : (*run & 31) + 1, p = *run & 0x8000 ? -1 : *run >> 5;
 
         run++;
         while (n) {
-            int end = x + n < f->w ? x + n : f->w, from = x;
+            int end = x + n < w ? x + n : w, is = p;
 
-            n -= end - x;
-            if (p >= 0)
-                for (; x < end; x++)
-                    piece[x] = p;
-            for (x = from; x < end;) {
-                int same = x + 1;
-
-                while (same < end && piece[same] == piece[x])
-                    same++;
-                if (piece[x])
-                    Take(f, f->piece[piece[x]], x, y, same, sFill + y * f->w);
-                x = same;
+            if (p < 0) { // as above, as far as it is one span there
+                while (above->end <= x)
+                    above++;
+                is = above->piece;
+                if (end > above->end)
+                    end = above->end;
             }
-            if (x == f->w) {
-                x = 0;
+            n -= end - x;
+            x = end;
+            if (!count || row[count - 1].piece != is)
+                row[count++].piece = is;
+            row[count - 1].end = x;
+            if (x == w) {
+                u8 *out = sFill + y * w;
+
+                for (i = x = 0; i < count; x = row[i++].end)
+                    if (row[i].piece)
+                        Take(f, f->piece[row[i].piece], x, y, row[i].end, out);
+                above = row;
+                row = above == rows[0] ? rows[1] : rows[0];
+                x = count = 0;
                 if (++y == f->h)
                     return; // whatever the runs say
             }
@@ -860,25 +959,23 @@ static void Assemble(const PpuWideFill *f)
 static const PpuWideFill *Fill(const PpuWideScreen *s, int bg, int number, const u16 *map, int stride, int x, int y)
 {
     static u32 last;
+    static const PpuWideFill *now;
     static int before, turns;
     const PpuWideFill *f = &kPpuWideFill[number];
     u16 cnt = s->scene->io[4 + bg];
-    const u32 *tiles = (const u32 *)(s->c->vram + (cnt >> 2 & 3) * 0x4000);
     PpuScreenFill *out = &sScreen.fill;
-    u32 sum = number * 0x10001 + cnt, i;
+    u32 sum;
 
     // Nothing that the table could say may lead beyond the memory here, or keep Assemble() going forever.
     if (!f->run || f->w <= 0 || f->w > FILL_W || f->h <= 0 || f->h > FILL_H || f->sw <= 0 || f->sh <= 0
         || f->sw * f->sh > (int)sizeof sArt)
         return NULL;
-    for (i = 0; i < 0x2000; i += 13)
-        sum = sum * 31 + tiles[i];
-    for (i = 0; i < 20 * 16; i++)
-        sum = sum * 31 + ((const u32 *)(const void *)map)[i];
-    if (sum != last) {
+    sum = SumArt(f, s->c->vram, cnt, map, stride);
+    if (sum != last || f != now) {
         Unpack(f, s->c->vram, cnt, map, stride);
         Assemble(f);
         last = sum;
+        now = f;
         sStats.filled++;
     }
     out->px = sFill;
@@ -1039,7 +1136,7 @@ static void BuildShift(const PpuWideScreen *s, int bg)
     int reg = 8 + bg * 2, y, base = s->c->line[0].io[reg];
     bool32 any = FALSE;
 
-    for (y = 1; y < PPU_H; y++)
+    for (y = 1; s->c->same == PPU_LINES_OWN && y < PPU_H; y++)
         any |= s->c->line[y].io[reg] != base;
     if (!any)
         return;

@@ -21,6 +21,7 @@
 //     bench F D N      from frame F: N times restore, D replayed frames with snapshots, one drawn frame,
 //                      results in bench.txt
 //     wide 0|1         the wide view (default 0); must not change anything but the picture
+//     copies N         N random block transfers and N / 4 random packed blocks, compared with plain loops
 //     division         divides by zero
 //     hang F           only in test/diag.3dsx: the game hangs in frame F, for port/diag to report
 // Results: sdmc:/3ds/katam/test.txt, last line DONE. Speeds mean something on a console only.
@@ -702,6 +703,86 @@ static void bench(u32 at, u32 depth, u32 n)
     free(st[1]);
 }
 
+// Random block transfers and packed blocks, compared with plain loops. Memory next to a target has to stay as it is.
+void PortDmaSet(int channel, const void *src, void *dest, u32 control);
+void LZ77UnCompWram(const u32 *src, void *dest);
+void LZ77UnCompVram(const u32 *src, u16 *dest);
+enum { WINDOW = 0x4000 };
+static u8 *const window[2] = {(u8 *)0x02020000, (u8 *)0x06004000}, *const packed = (u8 *)0x02030000;
+static u8 model[2][WINDOW];
+static u32 rnd(u32 below)
+{
+    static u32 x = 2463534242u;
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    return x % below;
+}
+
+static u32 unlike(void)
+{
+    return (memcmp(model[0], window[0], WINDOW) != 0) + (memcmp(model[1], window[1], WINDOW) != 0);
+}
+
+static void copies(u32 n)
+{
+    u32 wrong = 0, wrong_packed = 0, bytes = 0;
+    AppInit in = {.rom = rom, .rom_size = 0x1000000, .player_mask = 1, .local_slot = 0};
+    char err[160] = "";
+    app_exit();
+    if (!app_init(&in, err, sizeof err)) { say("app_init: %s", err); return; }
+    for (int w = 0; w < 2; w++)
+        for (u32 i = 0; i < WINDOW; i++) window[w][i] = model[w][i] = rnd(256);
+    for (u32 t = 0; t < n; t++) {
+        u32 unit = rnd(2) ? 4 : 2, count = 1 + rnd(rnd(4) ? 40 : 1000), size = count * unit;
+        u32 from = rnd(4), to = rnd(4) ? 0 : rnd(3), a = rnd(2), b = rnd(2);
+        u32 s = rnd(WINDOW - size), d = rnd(WINDOW - size), local = rnd(0x10000) * 0x10001u ^ rnd(0x10000);
+        if (from == 3) from = 2, a = 2; // a fixed value outside the console's memory
+        if (from == 1) s += size - unit;
+        if (to == 1) d += size - unit;
+        PortDmaSet(3, a == 2 ? (void *)&local : window[a] + s, window[b] + d, (0x8000 | (unit == 4 ? 0x400 : 0) | from << 7 | to << 5) << 16 | count);
+        s &= ~(unit - 1), d &= ~(unit - 1);
+        for (u32 i = 0; i < count; i++) {
+            memcpy(model[b] + d, a == 2 ? (u8 *)&local : model[a] + s, unit);
+            s += from == 0 ? unit : from == 1 ? -unit : 0;
+            d += to == 0 ? unit : to == 1 ? -unit : 0;
+        }
+        bytes += size;
+        if (unlike() && !wrong++) say("copies: transfer %lu differs: unit %lu count %lu from %lu to %lu", t, unit, count, from, to);
+        for (int w = 0; wrong && w < 2; w++) memcpy(window[w], model[w], WINDOW);
+    }
+    // A source at the very end of the address space is no memory: nothing is written.
+    for (u32 t = 0; t < 8; t++) {
+        u32 unit = t & 1 ? 4 : 2;
+        PortDmaSet(3, (void *)(0u - unit), window[t >> 2] + 64, (0x8000 | (unit == 4 ? 0x400 : 0) | (t & 2 ? 2 << 7 : 0)) << 16 | (t & 2 ? 100 : 1));
+        if (unlike() && !wrong++) say("copies: a source at %08lX is read", 0u - unit);
+    }
+    for (u32 t = 0; t < n / 4; t++) {
+        u32 size = 1 + rnd(rnd(3) ? 0x3000 : 200), b = rnd(2), d = rnd(WINDOW - size) & ~3u, done = 0, at = 4, literal = rnd(9), near = rnd(2) ? 5 : 4096;
+        if (b) size = (size + 1) & ~1u; // video memory takes two bytes at a time
+        *(u32 *)packed = 0x10 | size << 8;
+        while (done < size) {
+            u32 flags = at++;
+            packed[flags] = 0;
+            for (u32 bit = 0; bit < 8 && done < size; bit++) {
+                if (done < 2 || rnd(8) < literal) {
+                    model[b][d + done++] = packed[at++] = rnd(256);
+                } else {
+                    u32 most = done < near ? done : near, back = most < 3 ? 2 : 1 + b + rnd(most - b), len = 3 + rnd(16);
+                    packed[flags] |= 0x80 >> bit;
+                    packed[at++] = (len - 3) << 4 | (back - 1) >> 8;
+                    packed[at++] = back - 1;
+                    while (len-- && done < size) model[b][d + done] = model[b][d + done - back], done++;
+                }
+            }
+        }
+        if (b) LZ77UnCompVram((u32 *)packed, (u16 *)(window[b] + d));
+        else LZ77UnCompWram((u32 *)packed, window[b] + d);
+        if (unlike() && !wrong_packed++) say("copies: packed block %lu differs: %lu bytes to %p", t, size, window[b] + d);
+        for (int w = 0; wrong_packed && w < 2; w++) memcpy(window[w], model[w], WINDOW);
+    }
+    app_exit();
+    say("copies: %lu transfers, %lu bytes, %lu differ; %lu packed blocks, %lu differ", n, bytes, wrong, n / 4, wrong_packed);
+}
+
 int main(void)
 {
     char line[128], file[16];
@@ -738,6 +819,7 @@ int main(void)
         if (sscanf(line, "cost %lu %lu %lu %lu %lu", &a, &b, &way, &c, &to) == 5) cost(a, b, way, c, to);
         if (sscanf(line, "screens %15s", file) == 1) screens(file);
         if (sscanf(line, "menusound %lu", &a) == 1) menusound(a);
+        if (sscanf(line, "copies %lu", &a) == 1) copies(a);
         if (sscanf(line, "online %lu", &a) == 1) online(a);
         d = 0;
         if (sscanf(line, "tour %lu %lu %lu %lu", &a, &b, &c, &d) >= 3) tour(a, b, c, d, false);

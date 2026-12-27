@@ -47,7 +47,6 @@ typedef struct {
 #else
 extern const bool app_is_stub; // true: no ROM needed
 #endif
-extern const char app_name[];
 
 // On failure returns false and puts one readable sentence in err.
 bool app_init(const AppInit *init, char *err, size_t err_size);

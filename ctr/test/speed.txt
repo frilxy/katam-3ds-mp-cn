@@ -5,8 +5,9 @@
 80 UP
 90 A
 200 shot settings speed_running
-4000 shot settings speed_result
-4010 A
-4060 shot settings speed_back
-4070 B
-4090 START
+210 wait tested
+230 shot settings speed_result
+240 A
+290 shot settings speed_back
+300 B
+320 START

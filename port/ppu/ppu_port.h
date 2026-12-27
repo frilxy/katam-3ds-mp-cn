@@ -15,6 +15,7 @@ const uint16_t *PpuPortPicture(size_t *stride);
 // taken care of: drawn at once (way A in ppu_capture.h), or with VRAM frozen and handed to
 // another core (way B). Return 0 to have it drawn here as usual. The capture is reused by the
 // next frame that is drawn. Not called for a frame that had to be drawn line by line.
+// When all lines are the same (c->same), only the first is there: ppu_capture_fill() makes the others.
 typedef int PpuPortDraw(PpuCapture *c, void *user);
 void PpuPortSetDraw(PpuPortDraw *draw, void *user);
 

@@ -628,7 +628,7 @@ class Server:
                 pass
             except Refused as e:
                 self.drop(s, e)
-            except (diag.Bad, struct.error) as e:
+            except (diag.Bad, struct.error, ValueError, LookupError, ArithmeticError) as e:
                 self.drop(s, "unreadable data (%s)" % e)
             except OSError as e:
                 self.drop(s, e.strerror or "network error")

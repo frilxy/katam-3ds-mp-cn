@@ -102,6 +102,9 @@ class Fuzz(unittest.TestCase):
         for slot, (_, waiting, _) in relay.drops.items():
             self.assertNotIn(slot, present)
             self.assertTrue(waiting and waiting <= present)
+        self.assertLessEqual(len(relay.joining), ks.MAX_JOINING)
+        self.assertEqual({c.token: c.addr for c in relay.joining.values()},
+                         {token: c.addr for token, c in relay.joining_tokens.items()})
         self.assertLessEqual(len(relay.chunks), 128)
         self.assertLessEqual(len(relay.goodbyes), 4)
         self.assertLessEqual(len(relay.refuse_logged), ks.REFUSE_LOG_MAX)

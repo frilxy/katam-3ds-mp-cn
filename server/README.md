@@ -75,7 +75,9 @@ It prints one of these:
   that only makes permanent openings is not used.
 - **Not supported**, or **refused**. Forward the port by hand as above. Many routers have a switch
   for this, with a name like "UPnP", "NAT-PMP" or "Allow automatic port sharing". On some it is
-  set for each computer.
+  set for each computer. The server keeps asking every 5 minutes, because after a power cut the
+  router is often not ready yet. It says so when the port opens. Only a router that makes nothing
+  but permanent openings is not asked again.
 - **A warning** that friends still cannot connect, because your router has no public address of
   its own.
 

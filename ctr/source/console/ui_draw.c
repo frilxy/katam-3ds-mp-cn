@@ -50,7 +50,8 @@ bool ui_draw_init(void) {
 
 // Only while the picture is black, which needs none of what changes here.
 bool ui_draw_art(const uint8_t *rom, size_t rom_size) {
-    const MapMemory mem = {.rom = rom, .rom_size = rom_size};
+    // With the game's memory too: the map may have begun already, and it reads through the same description.
+    const MapMemory mem = {rom, rom_size, (const uint8_t *)0x02000000, (const uint8_t *)0x03000000};
     bool ok = ready && ui_art(&mem);
     if (ok) simple_due = false;
     after_art(ok);

@@ -259,7 +259,7 @@ class Joining(Case):
         relay = ks.Relay(lambda d, a: None, lambda n: values.pop(0))
         relay.handle(hello(1), ("1.1.1.1", 1), 0)
         relay.handle(hello(2), ("1.1.1.2", 1), 0)
-        self.assertEqual([c.token for c in relay.joining], [b"A" * 8, b"B" * 8])
+        self.assertEqual([c.token for c in relay.joining.values()], [b"A" * 8, b"B" * 8])
 
     def test_default_randomness_is_the_secure_one(self):
         import secrets

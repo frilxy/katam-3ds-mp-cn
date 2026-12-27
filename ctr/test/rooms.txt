@@ -1,0 +1,106 @@
+35 route route2.txt
+40 shot main menu
+50 A
+51 wait game
+1000 warp 730 4 18
+1300 ability 24
+1315 shot game crash_before
+1319 foes edge
+1320 B
+1340 shot game crash_20
+1360 shot game crash_40
+1375 shot still crash_55
+1390 shot still crash_70
+1405 shot still crash_85
+1420 shot still crash_100
+1460 shot game crash_140
+1519 foes hit
+1520 shot game crash_200
+1530 ability 0
+1600 warp 103 2 39
+1920 shot game 103_in
+1921 hold LEFT
+2000 shot game 103_on
+2001 hold -
+2010 warp 110 4 69
+2330 shot game 110_in
+2331 hold LEFT
+2410 shot game 110_on
+2411 hold -
+2420 warp 114 14 8
+2740 shot game 114_in
+2741 hold RIGHT
+2820 shot game 114_on
+2821 hold -
+2830 warp 730 4 18
+3150 shot game 730_in
+3151 hold RIGHT
+3230 shot game 730_on
+3231 hold -
+3240 warp 208 5 19
+3560 shot game 208_in
+3561 hold RIGHT
+3640 shot game 208_on
+3641 hold -
+3650 warp 227 18 3
+3970 shot game 227_in
+3971 hold RIGHT
+4050 shot game 227_on
+4051 hold -
+4060 warp 513 4 6
+4380 shot game 513_in
+4381 hold RIGHT
+4460 shot game 513_on
+4461 hold -
+4470 warp 819 3 5
+4790 shot game 819_in
+4791 hold RIGHT
+4870 shot game 819_on
+4871 hold -
+4880 warp 719 6 15
+5200 shot game 719_in
+5201 hold RIGHT
+5280 shot game 719_on
+5281 hold -
+5290 warp 814 3 3
+5610 shot game 814_in
+5611 hold RIGHT
+5690 shot game 814_on
+5691 hold -
+5700 warp 810 3 2
+6020 shot game 810_in
+6021 hold RIGHT
+6100 shot game 810_on
+6101 hold -
+6110 warp 821 2 2
+6430 shot game 821_in
+6431 hold RIGHT
+6510 shot game 821_on
+6511 hold -
+6520 warp 823 4 29
+6840 shot game 823_in
+6841 hold RIGHT
+6920 shot game 823_on
+6921 hold -
+6930 warp 402 4 4
+7250 shot game 402_in
+7251 hold RIGHT
+7330 shot game 402_on
+7331 hold -
+7340 warp 407 4 27
+7660 shot game 407_in
+7661 hold RIGHT
+7740 shot game 407_on
+7741 hold -
+7750 warp 918 7 3
+8070 shot game 918_in
+8071 hold RIGHT
+8150 shot game 918_on
+8151 hold -
+8160 stats
+8162 hold ZL+ZR+START+SELECT
+8166 hold -
+8190 touch 175 225
+8230 touch 82 210
+8240 wait main
+8270 START

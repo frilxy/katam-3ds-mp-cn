@@ -28,30 +28,6 @@ void UpdateGameplayHud(void) { }
 void UpdateBorrowLifeHud(void) { }
 void UpdateGameOverHudIndicators(void) { }
 void PortDispatchInterrupt(u32 f) { }
-// GONE=1: as if the game had just removed all objects of the room.
-void PpuWideAheadSimGone(void);
-// What ppu_wide_ahead.c asks the game: about as much work as there.
-u32 sub_080027E8(u32 kind, u16 bit, u8 level)
-{
-    const u8 *set = kind == 0 ? (const u8 *)gUnk_02023358[level] : kind == 1 ? (const u8 *)gUnk_02023368 : (const u8 *)gUnk_02028BF0;
-
-    return kind > 2 ? 0 : set[bit >> 3] >> (bit & 7) & 1;
-}
-u32 *GetStateSlot(enum StateSlotScope scope, u8 id, u8 level)
-{
-    return id + (scope == STATE_SLOT_ROOM ? gUnk_02023388[level] : scope == STATE_SLOT_SESSION ? gUnk_02023488 : gUnk_02028C10);
-}
-bool32 HasChest(u8 id) { return gTreasures.chestFields[id >> 3] >> (id & 7) & 1; }
-u16 Sqrt(u32 n)
-{
-    u32 root = 0, bit;
-
-    for (bit = 0x8000; bit; bit >>= 1)
-        if ((root | bit) * (root | bit) <= n)
-            root |= bit;
-    return root;
-}
-u16 NumShardsCollected(void) { return __builtin_popcount(gTreasures.shardField & 0xFF); }
 struct Kirby *FindTargetKirby(struct ObjectBase *o) // the nearest one in the room
 {
     struct Kirby *best = &gKirbys[0];
@@ -129,10 +105,6 @@ int sim_entry(int step, int count, int size)
         break;
     case 6: // not timed: the next frame, replayed with the wide view on
         drawn = 0;
-#ifdef SIM_GONE
-        memset(gUnk_02023358, 0, sizeof gUnk_02023358);
-        PpuWideAheadSimGone();
-#endif
         sim_number++;
         PpuWideSet(TRUE);
         break;

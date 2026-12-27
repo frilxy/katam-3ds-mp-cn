@@ -1,0 +1,28 @@
+20 shot message old_first
+30 A
+100 shot message old_loading
+500 shot message old_speed_running
+519 wait tested
+530 shot message old_speed_result
+540 A
+600 shot message old_back
+610 route route2.txt
+612 DOWN
+622 A
+632 wait game
+1500 shot game old_game
+1600 warp 103 2 39
+1800 shot game old_103
+1900 hold L+R+START+SELECT
+1904 hold -
+1930 touch 175 225
+1960 shot paused old_leave
+1970 touch 82 210
+1980 wait main
+2000 shot main old_menu
+2010 DOWN
+2020 A
+2060 shot message old_no_online
+2070 A
+2080 wait main
+2100 START

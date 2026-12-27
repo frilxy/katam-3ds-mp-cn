@@ -82,7 +82,7 @@ static void settings(UiView *v, const UiState *s, int cursor) {
         NULL,
         "Puts the multiplayer game into one of your three single player files, to go on playing alone.",
         "For testing: sends logs to a computer in your own network.",
-        "Measures how far back this console can replay in time. Takes up to 90 seconds.",
+        "Measures how far back this console can replay in time. Takes up to two minutes.",
         "An unofficial fan project. It contains no game data."};
     static const char *const picture[] = {
         [PICTURE_WIDE] = "Wide: the whole screen, one pixel for one. You see more of each room.",

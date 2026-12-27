@@ -476,7 +476,7 @@ static void check_looks(const char *name) {
         UiList l = ui_list(true);
         for (int i = 1; i < l.count; i++) {
             Seen s = quad_seen(&l.quads[i]);
-            expect(s.x0 >= LEFT - 1 && near(s.x0 + s.x1, 2 * (LEFT + 12) - 1) && near(s.y0 + s.y1, 2 * row_y(view.cursor) + 23), "star");
+            expect(s.x0 >= LEFT && near(s.x0 + s.x1, 2 * (LEFT + 16) - 1) && near(s.y0 + s.y1, 2 * (row_y(view.cursor) - 11) + 31) && l.quads[i].y >= 0 && (view.cursor == 0 || s.y0 > row_y(view.cursor - 1) + 24 - 12), "star");
         }
         l = ui_list(false);
         for (int i = 1; i < l.count; i++) {
@@ -571,6 +571,43 @@ static void check_page_parts(const NifLobby *lobby, const char *hints) {
     }
 }
 
+// The star on the chosen row is the cursor of the original's own menu. test/menu_star.js read this from the
+// running original: a digit for the picture of each frame, a line where the cursor moved, and a check sum of
+// the 32x32 points of each picture.
+static void check_cursor(void) {
+    static const char shown[] =
+        "012213314411001221331441100122133144110012213314411001221331441100122133144110012213314411001221331441100122133144110"
+        "0122133144110|12213314411001221331441100122133144110012|13314411001221331441100122133144110012213314|1100122133144110"
+        "0122133144110012213314411|01221331441100122133144110012213314411001221|3144110012213314411001221331441100122133144110"
+        "0|22133144110012213314411001221331441100122133|4411001221331441100122133144110012213314411001|21331441100122133144110"
+        "01221331441100122133";
+    static const uint32_t sum[5] = {0x0D5B04BD, 0x56EE0305, 0x85916101, 0xB0F18E3D, 0x0A36D981};
+    uint32_t seen[5] = {0};
+    memset(&view, 0, sizeof view);
+    run(1);
+    view.kind = UI_ROWS, view.rows = 3, view.progress = view.number = -1;
+    for (int i = 0; i < 3; i++) strcpy(view.row[i].label, "FILE");
+    run(1); // the original's first picture is there for two frames, and the reading begins with the second
+    for (const char *c = shown; *c; c++) {
+        if (*c == '|') view.cursor = (view.cursor + 1) % 3, c++;
+        run(1);
+        const UiList l = ui_list(true);
+        const UiQuad *q = &l.quads[1];
+        expect(l.count == 2 && q->w == 32 && q->h == 32 && !q->flip && q->x == LEFT && q->y == row_y(view.cursor) - 11, "the cursor's place");
+        uint32_t h = 2166136261;
+        for (int i = 0; i < 1024; i++) {
+            uint16_t t = read(q->tex, q->u + i % 32, q->v + i / 32), v = 0;
+            if (t & 1) v = (uint16_t)(0x8000 | (t >> 1 & 31) << 10 | (t >> 6 & 31) << 5 | t >> 11);
+            h = ((h ^ (v & 255)) * 16777619 ^ v >> 8) * 16777619;
+        }
+        int n = *c - '0';
+        if (!seen[n]) seen[n] = h;
+        expect(h == (ui_art_ready() ? sum[n] : seen[n]), "the cursor's picture");
+    }
+    for (int i = 0; i < 5; i++)
+        for (int j = 0; j < i; j++) expect(seen[i] != seen[j], "five pictures");
+}
+
 int main(int n, char **arg) {
     static uint8_t rom[16 << 20];
     if (n < 3) return 1;
@@ -637,7 +674,7 @@ int main(int n, char **arg) {
     menu_message(&m, SCR_ONLINE, "The server is full: four players are in the game already."); SHOT("11_notice");
     menu_init(&m); m.cursor = 2; s.alert = "The settings could not be saved. Check that the SD card is not full or locked."; SHOT("12_alert"); s.alert = NULL;
     ui_page(&view, "Speed test", "Step 3 of 6: playing back 12 frames", NULL, "Cancel"); view.icon = UI_ICON_SETTINGS; view.progress = 47; run(20); save(arg[2], "13_speedtest"); check_looks("13_speedtest");
-    ui_page(&view, "Speed test", "PASS, 8 frames back fit, target is 12\nWide view: PASS, 8 frames back fit\nClock: 804 MHz, L2 cache on\nMemory map: good\n\nEverything is in /3ds/katam/speedtest.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14_speedresult"); check_looks("14_speedresult");
+    ui_page(&view, "Speed test", "Classic view: PASS, 8 frames (target 12)\nWide view: FAIL, 8 frames do not fit\nHeavy rooms, 12: classic 3/3, wide 3/3\nPage at address 0: yes\nEverything is in /3ds/katam/speedtest.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14_speedresult"); check_looks("14_speedresult");
     ui_page(&view, "ROM problem", "No ROM found. Copy your own USA version to the SD card, as\n/3ds/katam/katam.gba", "Try again", NULL); run(20); save(arg[2], "15_rom_missing"); check_looks("15_rom_missing");
     lobby.player[3].present = false;
     ui_leave(&view, &lobby);
@@ -742,6 +779,7 @@ int main(int n, char **arg) {
     check_page_parts(&lobby, hints);
     ui_misfit[0] = 0; // one of them is too long on purpose
     check_windows();
+    check_cursor();
     // From one look to the other and back, as after a ROM that turned out to be bad: each is the same again.
     if (f) {
         static uint16_t sprites[256 * 256];

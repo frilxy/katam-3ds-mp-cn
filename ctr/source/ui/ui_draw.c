@@ -61,12 +61,6 @@ void wipe(int tex, Box b) {
             if (inside(tex, x, y)) *texel(tex, x, y) = 0;
 }
 
-void shade(int tex, Box b) {
-    for (int y = b.y; y < b.y + b.h; y++)
-        for (int x = b.x; x < b.x + b.w; x++)
-            if (inside(tex, x, y)) *texel(tex, x, y) = (uint16_t)((*texel(tex, x, y) >> 1 & 0x7BDE) | 1);
-}
-
 void blit(int tex, const Pic *p, Box from, int x, int y, const uint16_t *pal) {
     const Box b = draw_cut((Box){x, y, from.w, from.h});
     for (int j = b.y - y; j < b.y - y + b.h; j++)

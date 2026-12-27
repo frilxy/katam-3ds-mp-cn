@@ -20,9 +20,6 @@
 
 #define WHITE C2D_Color32(255, 255, 255, 255)
 #define GREY C2D_Color32(170, 175, 195, 255)
-#define YELLOW C2D_Color32(255, 220, 90, 255)
-#define GREEN C2D_Color32(110, 220, 110, 255)
-#define RED C2D_Color32(255, 90, 80, 255)
 #define NAVY C2D_Color32(24, 20, 52, 255)
 #define PANEL C2D_Color32(60, 52, 110, 255)
 #define SHADE C2D_Color32(0, 0, 0, 170)

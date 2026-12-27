@@ -14,7 +14,6 @@ const char *link_status_text(void) { return diag_link_text(); }
 int link_number(void) { return (int)diag_link_number(); }
 void link_answer(int number, bool same) { diag_link_answer(number, same); }
 void link_forget(void) { diag_link_forget(); }
-void link_online(bool allowed) { diag_link_online(allowed); }
 
 LinkState link_state(void)
 {

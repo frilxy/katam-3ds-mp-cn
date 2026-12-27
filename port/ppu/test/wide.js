@@ -50,6 +50,7 @@ class Wide extends core.Core {
         const rom = fs.readFileSync(process.env.KATAM_ROM || path.join(ROOT, 'third_party/katam/baserom.gba'));
         c.m.HEAPU8.set(rom, 0x08000000);
         c.m._WideTestInit(on);
+        c.m._WideTestRule(process.env.ORIGINAL ? 0 : 1); // ORIGINAL=1: the game creates and removes objects by the original view
         const at = save ? c.m._malloc(save.length) : 0;
         if (save) c.m.HEAPU8.set(save, at);
         c.m._NodeBoot(rom.length, at, save ? save.length : 0);

@@ -45,10 +45,6 @@ const PpuWideScreenStats *PpuWideScreensStats(void);
 
 // ---- Help from ppu_wide_game.c, only during PpuWideScreenDraw -----------------------------------
 
-// Memory in the scene for tiles that VRAM does not have; NULL if it is full. Empty it first with
-// scene->arena_used = 0.
-uint8_t *PpuWideArena(uint32_t bytes);
-
 // Puts all sprites that the game displayed in this frame into the scene, in the right order, also
 // those the original leaves out because they are outside its screen. Position in the picture: as in
 // the original plus dx, dy, which are set to left and top before `place` is called. place may change

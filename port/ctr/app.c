@@ -29,7 +29,6 @@ bool gbamap_has_zero_page(void);
 extern u8 __start_katam_state[], __stop_katam_state[], __end__[];
 
 const bool app_is_stub = false;
-const char app_name[] = "Kirby & The Amazing Mirror (USA)";
 
 bool8 gCtrMix;
 u32 gCtrStackFill;
@@ -245,7 +244,7 @@ void app_run_frame(const uint16_t keys[APP_PLAYERS], uint8_t cpu_mask, uint32_t 
 
 const uint16_t *app_framebuffer(void) { return PpuPortPicture(NULL); } // not refreshed by a wide frame
 
-void app_wide_set(bool on) { PpuWideSet(on); }
+void app_wide_set(bool on) { PpuWideSet(on); gPortWideView = on; }
 
 _Static_assert(APP_WIDE_OK == (int)WIDE_OK && APP_WIDE_OFF == (int)WIDE_OFF && APP_WIDE_ROOM == (int)WIDE_ROOM &&
                APP_WIDE_SCREEN == (int)WIDE_SCREEN && APP_WIDE_TROUBLE == (int)WIDE_TROUBLE, "same order");

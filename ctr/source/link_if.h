@@ -27,4 +27,3 @@ const char *link_status_text(void);      // one short sentence, never NULL
 int link_number(void);                   // 0..999999 while a number waits for an answer, otherwise -1
 void link_answer(int number, bool same); // the number that was on the screen; an old one is ignored
 void link_forget(void);                  // deletes the key and searches again. Only while the link is on
-void link_online(bool allowed);          // default false: no traffic at all during an online game

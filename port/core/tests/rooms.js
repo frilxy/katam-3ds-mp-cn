@@ -1,6 +1,6 @@
 // Every room of the game with a hook on every load and store, as in memory.js: a GBA ignores an
 // access outside its memory, a 3DS stops the program. Random play does not reach every object.
-//   node rooms.js [first room] [last room]        all of them: a few minutes, four at a time
+//   node rooms.js [first room] [last room]        all of them: a few minutes, JOBS=4 at a time
 //   node rooms.js one <room> <way>                one visit, to repeat a finding
 // Eight ways to visit a room: 1 or 4 people, without or with an ability, early or late in the
 // story. In each, a Kirby goes next to every object and to both sides of every door, plays there
@@ -9,7 +9,7 @@
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { fork } = require('child_process');
 const { Core, doors, offline, tasks, fn, OUT } = require('./core.js');
-const WASM = path.join(OUT, 'katam-scan.wasm'), WAYS = 8, PARTS = 4, LIMIT = 1500; // frames of play in a visit
+const WASM = path.join(OUT, 'katam-scan.wasm'), WAYS = 8, PARTS = +process.env.JOBS || 4, LIMIT = 1500; // frames of play in a visit
 const TOP = [0, 0, 0x02040000, 0x03008000, 0x04001000, 0x05001000, 0x06018000, 0x07001000, 0x09000000, 0x09020000];
 // Stands in for gCurLevelInfo[0xFF], see the port's tools/gba_reads.py: always zero.
 const NO_LEVEL = [0x0203B590, 0x0203BBF8];

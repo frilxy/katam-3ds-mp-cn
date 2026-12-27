@@ -27,10 +27,20 @@ typedef struct {
     PpuLine line[PPU_H];
     uint16_t pal[512], oam[512];
     const uint8_t *vram;
+    int same; // PPU_LINES_*: what the lines after the first hold
 } PpuCapture;
+
+enum {
+    PPU_LINES_OWN = 0,    // every line its own values
+    PPU_LINES_SAME = 1,   // all are as the first one, and only that one is filled in
+    PPU_LINES_FILLED = 2, // all are as the first one
+};
 
 // io: the GBA I/O block (at least 0x58 bytes, 4-byte aligned). dispcnt replaces register 0.
 void ppu_capture_line(PpuLine *l, const volatile void *io, uint16_t dispcnt, const int32_t ax[2], const int32_t ay[2]);
+
+// Fills in the lines that ppu_capture_line() did not have to, for whoever reads more than the first.
+void ppu_capture_fill(PpuCapture *c);
 
 // Copies palette and OAM, and points at the live VRAM.
 void ppu_capture_memory(PpuCapture *c, const void *vram, const void *pal, const void *oam);

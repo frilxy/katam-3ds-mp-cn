@@ -21,8 +21,8 @@ ARM  := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -O2
 
 CORE := proto rollback client session
 SRC  := $(CORE:%=$(NET)/%.c)
-HDR  := $(wildcard $(NET)/*.h $(NET)/tests/*.h) $(NET)/Makefile
-TESTS := test_proto test_rollback test_client test_sim
+HDR  := $(wildcard $(NET)/*.h $(NET)/tests/*.h $(ROOT)/ctr/source/pacing.*) $(NET)/Makefile
+TESTS := test_proto test_rollback test_border test_client test_sim
 FRAMES ?= 36000
 PORT   ?= 27985
 GAME   ?= 1200
@@ -50,6 +50,7 @@ arm: $(CORE:%=$(B)/arm/%.o) $(B)/arm/udp.o
 test: arm bot $(TESTS:%=$(B)/san/%)
 	$(B)/san/test_proto
 	$(B)/san/test_rollback
+	$(B)/san/test_border
 	$(B)/san/test_client
 	$(B)/san/test_sim $(FRAMES)
 	$(B)/san/test_sim 3000 queued

@@ -27,13 +27,16 @@ int port_start_thread(int which, void (*fn)(void), int core)
 {
     static const int8_t order[] = { 2, 1, -2 };
     s32 prio = 0x30;
+    bool is_new = true;
+    if (R_FAILED(APT_CheckNew3DS(&is_new))) is_new = true;
+    if (!is_new) core = 0;                          /* an Old 3DS has no core 2, and core 1 is the system's */
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     prio = prio + 8 > 0x3E ? 0x3E : prio + 8;       /* behind the game and its helpers */
     if (which == 1 && ALOAD(&link_dead)) return -1;     /* it crashed: off until the next start */
     entry[which] = fn;
     threads[which] = 0;
     if (core > 0) threads[which] = threadCreate(run, (void *)(intptr_t)which, STACK, prio, core, false);
-    for (int i = 0; i < 3 && !threads[which]; i++)
+    for (int i = is_new ? 0 : 2; i < 3 && !threads[which]; i++)
         threads[which] = threadCreate(run, (void *)(intptr_t)which, STACK, prio, order[i], false);
     return threads[which] ? 0 : -1;
 }

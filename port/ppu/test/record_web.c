@@ -28,6 +28,7 @@ EM_JS(void, js_capture, (const PpuCapture *c, const uint8_t *vram), {
 
 static int show(PpuCapture *c, void *user) {
     (void)user;
+    ppu_capture_fill(c);
     js_capture(c, c->vram);
     return 0;
 }

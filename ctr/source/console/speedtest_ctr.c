@@ -1,4 +1,7 @@
 #include "speedtest_ctr.h"
+#include "old3ds.h"
+#include "platform.h"
+#include "transfer_test.h"
 #include "../../../port/ppu/ppu_bench.h"
 #include "../../../port/ppu/ppu_port.h"
 #include "../../../probe/gbamap.h"
@@ -11,7 +14,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define REPORT "sdmc:/3ds/katam/speedtest.txt"
+#define FOLDER "/3ds/katam/"
+#define OLD_LOOP_US 7000 // the loop of spin_us() takes 7518 at 268 MHz and 2487 at 804
 #define TICKS_PER_US (SYSCLOCK_ARM11 / 1e6)
 
 // Only a build with the real game has these.
@@ -32,15 +36,24 @@ extern void PpuGlideSet(bool on);
 extern void PpuGlideOffset(int kirby, int *dx, int *dy);
 #pragma weak PpuGlideSet
 #pragma weak PpuGlideOffset
+extern void ctr_copy32(void *dst, const void *src, u32 bytes); // port/ctr: how snapshots are copied
+#pragma weak ctr_copy32
 extern u8 sub_080551FC(void *kirby, u16 room, u8 x, u8 y); // the game's own warp
 #pragma weak sub_080551FC
 _Static_assert(SPEED_SCENES == 7, "six rooms and one mixed scene");
 
 static bool emulator, new_report;
+static bool as_old, slow;    // as an Old 3DS: asked for, and slowed down now
+static bool real_old;        // it is one: nothing to slow down
+static const char *not_slow; // why that did not work
+
+static const char *report_name(void) { return real_old ? "speedtest-old3ds.txt" : as_old ? "speedtest-old.txt" : "speedtest.txt"; }
 
 // Opened and closed for each line, so that a freeze loses nothing.
 static void write_line(const char *line) {
-    FILE *f = fopen(REPORT, new_report ? "w" : "a");
+    char path[48];
+    snprintf(path, sizeof path, "sdmc:" FOLDER "%s", report_name());
+    FILE *f = fopen(path, new_report ? "w" : "a");
     new_report = false;
     if (!f) return;
     fprintf(f, "%s\n", line);
@@ -91,6 +104,11 @@ static void test_clock(void) {
     }
     double now = spin_us(), now_random = random_ns(buf, SIZE);
     speedtest_say(false, "Clock as the game runs: loop %.0f us, random reads in 1 MB %.0f ns", now, now_random);
+    if (real_old) { // there is nothing to switch
+        speedtest_say(true, "Clock: %.0f MHz, no L2 cache", 7518 / now * 268.1);
+        free(buf);
+        return;
+    }
     if (R_FAILED(ptmSysmInit())) {
         speedtest_say(true, "Clock: no permission to compare.");
         free(buf);
@@ -113,6 +131,27 @@ static void test_clock(void) {
     bool l2 = now_random * now_random < random[1] * random[3], known = random[1] > random[3] * 1.3;
     if (emulator) speedtest_say(true, "Clock: unknown in an emulator.");
     else speedtest_say(true, "Clock: %.0f MHz%s, L2 cache %s", mhz, mhz > 700 ? "" : " (SLOW)", !known ? "unclear" : l2 ? "on" : "OFF");
+}
+
+// 268 MHz without L2, the state in which the system starts every program. libctru sets it
+// again by itself after HOME and after sleep, until full_speed().
+static void slow_down(void) {
+    enum { SIZE = 0x100000 };
+    slow = true;
+    osSetSpeedupEnable(false);
+    svcSleepThread(5000000);
+    u32 *buf = calloc(1, SIZE);
+    double loop = spin_us();
+    speedtest_say(false, "From here on as an Old 3DS: loop %.0f us, random reads in 1 MB %.0f ns", loop, buf ? random_ns(buf, SIZE) : 0);
+    free(buf);
+    if (emulator) speedtest_say(false, " an emulator does not slow down");
+    else if (loop < OLD_LOOP_US) not_slow = "This console could not be slowed down, so there is nothing to measure.";
+}
+
+static void full_speed(void) {
+    if (!slow) return;
+    slow = false;
+    osSetSpeedupEnable(true);
 }
 
 // --- Cores --------------------------------------------------------------------
@@ -158,7 +197,8 @@ static void test_cores(void) {
     bool had_limit = R_SUCCEEDED(APT_GetAppCpuTimeLimit(&limit));
     speedtest_say(false, "Core 1 time limit before: %lu%%", limit);
     if (!limit) APT_SetAppCpuTimeLimit(30); // without a limit core 1 takes no threads
-    for (int core = 0; core < 4; core++)
+    // As an Old 3DS nothing of the test runs on the cores that it does not have.
+    for (int core = 0; core < (as_old ? 2 : 4); core++)
         if (run_on(core, prio - 1)) snprintf(s + strlen(s), sizeof s - strlen(s), " %d", core);
     if (had_limit && !limit) APT_SetAppCpuTimeLimit(0);
     speedtest_say(true, "Cores for threads:%s%s", s[0] ? s : " none", emulator ? " (assumed)" : "");
@@ -261,7 +301,47 @@ static void test_memory_speed(void) {
     free(b);
 }
 
+// The bytes of a snapshot as it is, of about half of it, and of a lean one (port/core/katam_lean.h) in a quiet
+// room. Into as many buffers in turn as the rollback has, so that the caches do not know the next one.
+static void test_copies(void) {
+    enum { BUFFERS = 14, ROUNDS = 2 * BUFFERS };
+    static const u16 kb[] = {392, 196, 120};
+    if (!ctr_copy32) return;
+    u8 *game = memalign(32, kb[0] << 10), *pool = memalign(32, BUFFERS * (kb[0] << 10));
+    if (game && pool) {
+        memset(game, 1, kb[0] << 10);
+        memset(pool, 0, BUFFERS * (kb[0] << 10));
+        for (int i = 0; i < 3; i++) {
+            u32 size = kb[i] << 10;
+            u64 out = 0, back = 0, worst = 0;
+            for (int r = 0; r < ROUNDS; r++) {
+                u8 *slot = pool + (r % BUFFERS) * (kb[0] << 10);
+                u64 a = svcGetSystemTick();
+                ctr_copy32(slot, game, size);
+                a = svcGetSystemTick() - a;
+                out += a;
+                if (a > worst) worst = a;
+            }
+            for (int r = 0; r < ROUNDS; r++) {
+                const u8 *slot = pool + (r % BUFFERS) * (kb[0] << 10);
+                u64 a = svcGetSystemTick();
+                ctr_copy32(game, slot, size);
+                back += svcGetSystemTick() - a;
+            }
+            speedtest_say(false, "Snapshot copy, %3u KB in %d buffers in turn: save %.0f us, worst %.0f, load %.0f", kb[i], BUFFERS, us(out) / ROUNDS, us(worst),
+                          us(back) / ROUNDS);
+        }
+    } else {
+        speedtest_say(false, "Snapshot copies: not enough memory.");
+    }
+    free(game);
+    free(pool);
+}
+
 static bool hardware(int step) {
+    if (not_slow) return true; // the page ends the test
+    old3ds_log("  speed test: hardware %d", step);
+
     switch (step) {
     case 0: {
         u32 k = osGetKernelVersion(), luma = gbamap_luma_version ? gbamap_luma_version() : 0;
@@ -271,10 +351,10 @@ static bool hardware(int step) {
                       (envGetHeapSize() - (u32)mallinfo().uordblks) >> 10, (s32)osGetMemRegionFree(MEMREGION_APPLICATION) / 1024);
         return true;
     }
-    case 1: write_line("Clock and L2 cache"); test_clock(); return true;
+    case 1: write_line("Clock and L2 cache"); test_clock(); if (as_old && !real_old) slow_down(); return true;
     case 2: write_line("Cores"); test_cores(); return true;
     case 3: write_line("Memory map"); test_map(); return true;
-    case 4: write_line("Memory speed"); test_memory_speed(); return true;
+    case 4: write_line("Memory speed"); test_memory_speed(); test_copies(); return true;
     default: return false;
     }
 }
@@ -295,6 +375,15 @@ static const struct { u16 room; u8 x, y; } rooms[] = {
 
 #define WIDE_ROOM 3
 
+// The heavy scenes. The first player's view is the one drawn. The last two are four rooms at once: the busiest
+// sets found with everything awake that the wide picture shows.
+static const struct { const char *name; struct { u16 room; u8 x, y; } at[4]; } heavy[] = {
+    {"Room 918", {{918, 7, 3}, {918, 7, 3}, {918, 7, 3}, {918, 7, 3}}}, // the last fight
+    {"Rooms 810+", {{810, 3, 2}, {821, 2, 2}, {730, 4, 18}, {819, 3, 5}}},
+    {"Rooms 823+", {{823, 4, 29}, {208, 5, 19}, {402, 4, 4}, {407, 4, 27}}},
+};
+_Static_assert(sizeof heavy / sizeof heavy[0] == SPEED_HEAVY, "one name each");
+
 // Everybody into one room; in the last scene each player into another one, the first
 // player, whose view is drawn, into a wide one. The game
 // refuses for somebody who just lost a life. After two seconds most of them will do.
@@ -302,9 +391,15 @@ static int scene_now, tries;
 static bool arrived[4];
 static bool scene(int i) {
     int there = 0;
-    if (scene_now != i) memset(arrived, 0, sizeof arrived), tries = 0;
+    if (scene_now != i) memset(arrived, 0, sizeof arrived), tries = 0, old3ds_log("  speed test: scene %d", i);
     scene_now = i;
     for (int s = 0; s < 4; s++) {
+        if (i >= SPEED_SCENES) {
+            const int h = i - SPEED_SCENES;
+            if (!arrived[s]) arrived[s] = sub_080551FC((void *)(0x02020EE0 + s * 0x1A8), heavy[h].at[s].room, heavy[h].at[s].x, heavy[h].at[s].y);
+            there += arrived[s];
+            continue;
+        }
         int r = i < ROOMS ? i : (s + WIDE_ROOM) % 4;
         // Mega Titan's arms read through NULL, which stops a console without a page there.
         if (r == 0 && !emulator && !(gbamap_has_zero_page && gbamap_has_zero_page())) r = 1;
@@ -357,6 +452,11 @@ static unsigned show(void) { // returns what was tapped, MK_*
     return ui_keys(&view, tapped, &none);
 }
 
+static void test_view(const char *text, const char *a, const char *b) {
+    ui_page(&view, as_old && !real_old ? "Speed test, as an Old 3DS" : "Speed test", text, a, b);
+    if (!as_old) snprintf(view.help, sizeof view.help, "Hold L when choosing it: as an Old 3DS");
+}
+
 static void results(const char *why) {
     char body[sizeof view.text] = "";
     size_t n = 0;
@@ -364,8 +464,31 @@ static void results(const char *why) {
     for (int i = 0; !why && i < speedtest_line_count() && !strchr(speedtest_line(i), '\t') && n < 140; i++)
         n += (size_t)snprintf(body + n, sizeof body - n, "%.70s\n", speedtest_line(i));
     if (!why && gbamap_regions) n += (size_t)snprintf(body + n, sizeof body - n, "%s\n", page_line());
-    if (!why) snprintf(body + n, sizeof body - n, "\nEverything is in /3ds/katam/speedtest.txt");
-    ui_page(&view, "Speed test", why ? why : body, "Back", NULL);
+    // The window has seven lines, and the heavy rooms take the empty one.
+    if (!why && as_old) snprintf(body + n, sizeof body - n, "%sAll of it: " FOLDER "%s", real_old ? "" : "A real Old 3DS can only be slower.\n", report_name());
+    else if (!why) snprintf(body + n, sizeof body - n, "%sEverything is in " FOLDER "%s", strstr(body, "Heavy rooms") ? "" : "\n", report_name());
+    test_view(why ? why : body, "Back", NULL);
+}
+
+static bool busy;
+bool speedtest_page_busy(void) { return busy; }
+
+// The graphics chip, last of all: every other result is on the page and on the card by then, so if it hangs, only its
+// own numbers are missing. step < 0: the page is still to be seen for a moment.
+enum { CHIP_NOT = -1000, CHIP_WAIT = -90 };
+
+static void chip_page(void) {
+    results(NULL);
+    view.button[0].label[0] = 0;
+    snprintf(view.help, sizeof view.help, "%s", "10 seconds more, with a dark screen");
+}
+
+static bool chip_step(int step) {
+    if (step == 0) {
+        write_line("Graphics chip, last of all. If nothing follows here, it hung:");
+        old3ds_log("  speed test: graphics chip");
+    }
+    return transfer_test(step, report_name());
 }
 
 void speedtest_page(const SpeedGame *game) {
@@ -373,34 +496,61 @@ void speedtest_page(const SpeedGame *game) {
     emulator = R_SUCCEEDED(svcGetSystemInfo(&v, 0x20000, 0)) && v != 0;
     new_report = true;
     scene_now = -1;
+    as_old = game->old, real_old = as_old && game->real;
+    not_slow = NULL;
     SpeedHost host = {
-        .ticks = svcGetSystemTick, .ticks_per_ms = SYSCLOCK_ARM11 / 1000.0, .emulator = emulator, .write = write_line,
+        .ticks = svcGetSystemTick, .ticks_per_ms = SYSCLOCK_ARM11 / 1000.0, .emulator = emulator && !old3ds_pretend("judge"), .write = write_line,
         .hardware = hardware, .picture = video_upload_picture, .picture_ticks = video_upload_ticks, .renderer = renderer,
         .wide_set = app_wide_set, .get_picture = app_picture,
-        .scenes = sub_080551FC ? ROOMS + 1 : 0, .scene = scene,
+        .scenes = sub_080551FC ? ROOMS + 1 : 0, .scene = scene, .heavy = sub_080551FC ? SPEED_HEAVY : 0,
     };
+    for (int i = 0; i < SPEED_HEAVY; i++) host.heavy_name[i] = heavy[i].name;
     if (PpuGlideSet && PpuGlideOffset) host.glide_set = PpuGlideSet, host.misplace = misplace, host.gliding = gliding;
     if (CtrCleanZeroPage && &gCtrZeroPageByHand && gbamap_has_zero_page && gbamap_has_zero_page())
         host.zero_check = CtrCleanZeroPage, host.zero_by_hand = zero_by_hand;
     const char *why = speedtest_start(&host, game);
-    bool shown = false;
+    bool shown = false, stopped = false;
+    int chip = CHIP_NOT;
     unsigned tapped = 0;
+    busy = true;
+    const u64 begun = platform_ms();
     while (aptMainLoop()) {
         video_wait_refresh();
         input_scan();
         u32 down = input_down();
         if (speedtest_running()) {
-            if (down & KEY_B || tapped & MK_B) speedtest_cancel();
+            if (down & KEY_B || tapped & MK_B) stopped = true, speedtest_cancel();
             else speedtest_step();
-            ui_page(&view, "Speed test", speedtest_stage(), NULL, "Cancel");
+            if (not_slow && speedtest_running()) why = not_slow, speedtest_cancel();
+            if (!speedtest_running()) {
+                if (stopped || why) full_speed(); // by a button or by an error
+                else if (platform_ms() - begun < 108000) chip = CHIP_WAIT;
+                else speedtest_say(false, "Picture by the chip: not tested, the two minutes were over"), full_speed();
+            }
+            test_view(speedtest_stage(), NULL, "Cancel");
             view.progress = (int)(speedtest_progress() * 100);
+        } else if (chip != CHIP_NOT) {
+            if (chip == CHIP_WAIT) chip_page();
+            const bool dark = chip >= TRANSFER_DARK; // it draws by itself
+            if (chip >= 0 && !chip_step(chip)) {
+                transfer_test_end();
+                full_speed();
+                speedtest_say(false, "All of it took %lu seconds.", (u32)((platform_ms() - begun) / 1000));
+                chip = CHIP_NOT;
+                continue;
+            }
+            chip++;
+            if (dark) continue;
         } else {
             if (shown && (down & (KEY_A | KEY_B) || tapped & MK_A)) break;
             if (!shown) results(why);
-            shown = true;
+            shown = true, busy = false;
         }
         tapped = show();
     }
+    busy = false;
+    transfer_test_end();
     speedtest_cancel(); // the program is being closed
+    full_speed();
     video_forget_refreshes();
 }

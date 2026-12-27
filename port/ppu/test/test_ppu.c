@@ -61,8 +61,13 @@ static uint32_t line_rnd(uint32_t *s) {
     return *s >> 8;
 }
 
-void PortDmaHBlank(int line) {
-    see_state(1u << 16 | (uint32_t)line);
+static int dma_at_hblank(void) { // as the real one: only a channel that is switched on does anything
+    for (int i = 0; i < 4; i++)
+        if ((*(uint32_t *)(void *)(gba_io + 0xB8 + i * 12) >> 16 & 0xB000) == 0xA000) return 1;
+    return 0;
+}
+
+static void at_hblank(int line) {
     uint32_t s = hblank_seed ^ (uint32_t)line * 0x9E3779B9u;
     if (hblank_kind == H_REPLAY) {
         if (line < 159) memcpy(gba_io + 8, &replay->io[line + 1][4], 0x50), memcpy(gba_io, replay->io[line + 1], 2);
@@ -87,7 +92,17 @@ void PortDmaHBlank(int line) {
     }
 }
 
-void PortDispatchInterrupt(u32 flag) { see_state(2u << 16 | flag); }
+void PortDmaHBlank(int line) {
+    if (!dma_at_hblank()) return;
+    see_state(1u << 16 | (uint32_t)line);
+    at_hblank(line);
+}
+
+void PortDispatchInterrupt(u32 flag) {
+    if (!(gba_io[0x208] & 1) || !(*(uint16_t *)(void *)(gba_io + 0x200) & flag)) return;
+    see_state(2u << 16 | flag);
+    if (flag == INTR_FLAG_HBLANK && !dma_at_hblank()) at_hblank(gba_io[6]);
+}
 
 // --- comparing ------------------------------------------------------------
 
@@ -247,7 +262,14 @@ static void random_state(uint64_t seed) {
         *(uint32_t *)(void *)(gba_io + 0xB4) = 0x04000018;
         *(uint32_t *)(void *)(gba_io + 0xB8) = 0xA2600001;
     }
-    render_on = !chance(3);
+    set(0x208, chance(70));
+    set(0x200, (chance(40) ? INTR_FLAG_HBLANK : 0) | (chance(40) ? INTR_FLAG_VCOUNT : 0) | (rnd() & 0x3FF9));
+    if (hblank_kind != H_NONE && !dma_at_hblank()) { // then it is a handler
+        set(0x208, 1);
+        set(0x200, INTR_FLAG_HBLANK | INTR_FLAG_VCOUNT * below(2));
+        gba_io[4] |= DISPSTAT_HBLANK_INTR;
+    }
+    render_on = !chance(10);
     u32 off = chance(5) ? rnd() & 0x1F : 0x1F, force = chance(5) ? rnd() & 0x1F : 0;
     RefSetLayerMask(off, force);
     PortSetLayerMask(off, force);
@@ -277,6 +299,8 @@ static void load_record(const Record *r) {
     replay = r;
     hblank_kind = H_REPLAY;
     gNumHBlankIntrs = 0;
+    *(uint32_t *)(void *)(gba_io + 0xB4) = 0x04000018;
+    *(uint32_t *)(void *)(gba_io + 0xB8) = 0xA2600001;
     render_on = 1;
     RefSetLayerMask(0x1F, 0);
     PortSetLayerMask(0x1F, 0);
@@ -338,6 +362,7 @@ static void *draw_background(void *out) {
 static uint32_t frozen[PPU_VRAM_SIZE / 4], background_picture[240 * 80];
 static int start_background(PpuCapture *c, void *user) {
     (void)user;
+    ppu_capture_fill(c);
     background_capture = *c;
     ppu_capture_freeze_vram(&background_capture, frozen);
     pthread_create(&background, NULL, draw_background, background_picture);

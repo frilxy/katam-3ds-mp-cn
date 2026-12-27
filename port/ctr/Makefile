@@ -1,5 +1,5 @@
 # Game + console layer for the New 3DS, as one static library.
-#   make -C port/ctr            build/game3ds/libkatam.a
+#   make -C port/ctr            build/game3ds/libkatam.a; LIB=name.a builds it under another name
 #   make -C port/ctr RELEASE=1  the same, but stops when a table of the wide view is missing
 #   make -C port/ctr test       build/game3ds/test/test.3dsx, see test/main.c
 #   make -C port/ctr test SAN=1   the same with alignment and NULL checks, in build/game3ds/san
@@ -16,6 +16,7 @@ WEB   := $(R)/build/web
 HERE  := $(R)/port/ctr
 # SAN=1: the test program with alignment and NULL checks, in a folder of its own.
 O     := $(R)/build/game3ds$(if $(SAN),/san)
+LIB   ?= libkatam.a
 SCR   := $(R)/tmp/game3ds
 
 # No temporary file may leave the project folder.
@@ -65,7 +66,7 @@ PLAT := $(filter-out $(addprefix $(PORT)/platform/,gba_layout_check.c main.c m4a
 CORE := $(addprefix $(R)/port/core/,katam_hash.c katam_frame.c)
 SESSION := $(R)/port/core/katam_core.c
 PPU  := $(addprefix $(R)/port/ppu/,ppu_fast.c ppu_capture.c ppu_port.c ppu_bench.c ppu_wide.c ppu_wide_game.c ppu_wide_screens.c \
-          ppu_wide_ahead.c ppu_wide_around.c ppu_screen.c)
+          ppu_wide_around.c ppu_screen.c)
 CTR  := $(filter-out %/gameloop.c,$(wildcard $(HERE)/*.c))
 CTRS := $(wildcard $(HERE)/*.s)
 
@@ -91,12 +92,12 @@ OBJS := $(GAMEOBJS) $(ORIGOBJS) $(HOSTOBJS)
 ifndef LOCKED
 # One at a time: each target is a make of its own, and two of them would write the same objects.
 .NOTPARALLEL:
-all objects test diagtest layout psgtest soundhost $(O)/libkatam.a: ; @$(R)/port/locked.sh $(MAKE) -C $(HERE) LOCKED=1 SAN=$(SAN) $@
+all objects test diagtest layout psgtest soundhost $(O)/$(LIB): ; @$(R)/port/locked.sh $(MAKE) -C $(HERE) LOCKED=1 SAN=$(SAN) LIB=$(LIB) $@
 else
-all: $(O)/libkatam.a
+all: $(O)/$(LIB)
 objects: $(OBJS) # compiles everything and leaves the library as it is
 
-$(O)/libkatam.a: $(OBJS)
+$(O)/$(LIB): $(OBJS)
 	@rm -f $@
 	@$(AR) rcs $@ $(OBJS)
 	@echo "$@: $(words $(OBJS)) objects"
@@ -136,17 +137,6 @@ $(call obj,$(SESSION)): EXTRA += -DPortRenderFrame=CtrRenderFrame
 # BGR555 is what app_framebuffer() promises.
 $(call obj,$(PPU)): EXTRA := -DPPU_FORMAT=1 -DPPU_PORT_RGBA32=0
 
-# The first pictures of the game's objects, asked from the game itself under node. Without them
-# ppu_wide_ahead.c compiles too but shows only doors early, so a build without them must fail.
-AHEAD := $(R)/build/ahead/ahead_table.h
-$(call obj,$(R)/port/ppu/ppu_wide_ahead.c): EXTRA += -I$(dir $(AHEAD))
-$(call obj,$(R)/port/ppu/ppu_wide_ahead.c): $(AHEAD)
-$(AHEAD): $(addprefix $(R)/port/ppu/,ppu_wide_ahead.c ppu_wide_ahead.h $(addprefix test/,ahead.mk ahead_node.c ahead_table.js wide.js)) $(GAME)
-	@echo "$@: out of date, measuring the objects"
-	@$(MAKE) -s -C $(R)/port/ppu -f Makefile -f test/ahead.mk ahead-node && \
-	    $(MAKE) -s -C $(R)/port/ppu -f Makefile -f test/ahead.mk ahead-table && grep -q '^#define AHEAD_ROOMS [1-9]' $@ || \
-	    { rm -f $@; echo "ERROR: $@ could not be made. Without it objects at the edge of the wide view appear late." >&2; exit 1; }
-
 # What lies around small rooms and screens. These take long to make, so they are not made here. Without them
 # everything compiles and shows less: a warning, and with RELEASE=1 an error.
 AROUND := $(R)/build/ahead/around_table.h
@@ -173,7 +163,7 @@ $(O)/test/gbamap_svc.o: $(R)/probe/gbamap_svc.s
 $(TESTOBJ):
 	@mkdir -p $(@D)
 	@$(CC) $(TCFLAGS) -c $< -o $@
-$(O)/test/test.elf: $(TESTOBJ) $(O)/libkatam.a
+$(O)/test/test.elf: $(TESTOBJ) $(O)/$(LIB)
 	@$(CC) -pipe -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning,-Map,$(O)/test/test.map \
 	    $^ -L$(CTRULIB)/lib -lctru -lm -o $@
 	@$(T)size $@
@@ -184,7 +174,7 @@ test: $(O)/test/test.elf
 $(O)/test/main_diag.o: $(HERE)/test/main.c
 	@mkdir -p $(@D)
 	@$(CC) $(TCFLAGS) -DREAL_DIAG -c $< -o $@
-diagtest: $(O)/test/main_diag.o $(filter-out %/main.o,$(TESTOBJ)) $(O)/libkatam.a
+diagtest: $(O)/test/main_diag.o $(filter-out %/main.o,$(TESTOBJ)) $(O)/$(LIB)
 	@$(MAKE) -s -C $(R)/port/diag all
 	@$(CC) -pipe -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning \
 	    $^ $(R)/build/diag/libdiag.a -L$(CTRULIB)/lib -lctru -lm -o $(O)/test/diag.elf
@@ -211,7 +201,7 @@ $(HOST)/psgtest: $(HERE)/test/psg_test.c $(HERE)/psg.c $(HERE)/psg.h
 COREOBJ := $(filter-out %/port-src/src/main.o $(addprefix %/platform/,main.o m4a_mixer.o audio.o audio_out.o web/host_web.o \
     web/audio_out_web.o web/sram_web.o),\
     $(shell find $(WEB)/obj -name '*.o')) $(filter-out %/bios_math.o,$(wildcard $(R)/build/core/*.o)) # bios.c includes that one
-SNDEXP := _app_menu_sound_begin _app_menu_sound_play _app_menu_sound_block _app_menu_sound_end _SndRunning _SndTake _SndSampled _SndMix _SndStarts _SndCalls _SndCount _SndDo _KatamHashRegionCount _NodeHash _NodeBoot _NodeWarp _NodeFramebuffer \
+SNDEXP := _app_menu_sound_begin _app_menu_sound_play _app_menu_sound_block _app_menu_sound_end _SndRunning _SndTake _SndSampled _SndMix _SndStarts _SndCalls _SndCount _SndDo _KatamHashRegionCount _NodeHash _NodeBoot _NodeWarp _NodeFramebuffer _gPortWideView \
     _KatamStartSession _KatamFrame _KatamStateSize _KatamStateSave _KatamStateLoad _malloc _free
 WRAP := PsgRender m4aSongNumStart m4aSongNumStartOrChange m4aSongNumStop m4aSongNumContinue MPlayStart MPlayStop m4aMPlayAllStop \
     m4aMPlayFadeIn m4aMPlayFadeOut m4aMPlayVolumeControl m4aSoundVSyncOff m4aSoundVSyncOn m4aSoundInit m4aSoundMode m4aSoundMain
@@ -235,7 +225,7 @@ layout: $(call obj,$(GAME))
 endif
 
 clean:
-	rm -rf $(O)/obj $(O)/gen $(O)/test $(O)/libkatam.a
+	rm -rf $(O)/obj $(O)/gen $(O)/test $(O)/$(LIB)
 
 .PHONY: all objects test diagtest clean layout psgtest soundhost
 ifdef LOCKED

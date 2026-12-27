@@ -16,15 +16,16 @@ static void foot(float x, float w, bool lit, const char *label) {
     text_center(x + w / 2, LOG_BOTTOM + 9, 0.48f, WHITE, label);
 }
 
-static void row(int i, uint32_t number) {
+static bool row(int i, uint32_t number) { // false: nothing to show
     static const u32 colours[] = {[LOG_NORMAL] = 0xFFE8E0E0, [LOG_WARNING] = 0xFF5ADCFF, [LOG_ERROR] = 0xFF505AFF};
     float y = (float)(LOG_TOP + i * LOG_ROW_H);
     LogLine l;
     char s[140];
     box(0, y, 320, LOG_ROW_H, C2D_Color32(10, 10, 20, 255));
-    if (!log_get(number, &l)) return;
+    if (!log_get(number, &l)) return false;
     log_format(&l, s, sizeof s);
     text_fit(2, y, 0.38f, colours[log_level(&l)], 316, s);
+    return true;
 }
 
 void log_draw(const LogScroll *s, const char *header, const char *report) {
@@ -55,8 +56,7 @@ void log_draw(const LogScroll *s, const char *header, const char *report) {
         uint32_t want = scroll_line(s, i, newest);
         if (want == drawn[i]) continue;
         if (!begun) video_bottom_keep(), begun = true;
-        row(i, want);
-        drawn[i] = want;
+        drawn[i] = row(i, want) || newest - want > 8 ? want : 0; // a new line may still be being written
         budget--;
     }
     fresh = false;

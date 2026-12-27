@@ -7,8 +7,9 @@
 
 #include "../../net/rollback.h"
 
-#define DEPTHS 2
-static const int depth_of[DEPTHS] = {8, KN_RB_DEFAULT_ROLLBACK};
+#define DEPTHS 4 // the most
+static const int depths_new[] = {8, KN_RB_DEFAULT_ROLLBACK}, depths_old[DEPTHS] = {2, 4, 8, KN_RB_DEFAULT_ROLLBACK};
+#define TARGET 1 // of either list: the one for the heavy scenes
 // How often a replay takes a snapshot. The game uses the first; the other one is for comparison.
 #define WAYS 2
 static const int save_every[WAYS] = {KN_RB_DEFAULT_INTERVAL, 1};
@@ -22,16 +23,20 @@ static const int save_every[WAYS] = {KN_RB_DEFAULT_INTERVAL, 1};
 #define SIZE_ROUNDS 60
 #define ZERO_ROUNDS 30
 #define ZERO_CHAIN 12
+#define HEAVY_ROUNDS 40
 #define ROLL_ROUNDS 150 // a third for the way that is only for comparison
 #define SCENE_BUDGET_MS 2500 // a slow machine gets fewer samples, not a longer test
 #define PART_BUDGET_MS 4000
 #define SIZE_BUDGET_MS 1500 // for each picture size
 #define ZERO_BUDGET_MS 2000
 #define ROLL_BUDGET_MS 5200 // for each depth and view, a third for the comparison. A round takes two refreshes
+#define HEAVY_BUDGET_MS 1400 // for each view of a heavy scene
+#define OLD_SCENE_BUDGET_MS 4500 // as an Old 3DS
+#define OLD_ROLL_BUDGET_MS 2200
 #define SLICE_MS 11       // work per step while playing, so that the screen stays smooth
 #define REPLAY (APP_NO_VIDEO | APP_NO_AUDIO)
 
-typedef enum { ST_OFF, ST_HARDWARE, ST_BEGIN, ST_PLAY, ST_PARTS, ST_SIZES, ST_ZERO, ST_ROLL, ST_RENDERER, ST_FINISH } Stage;
+typedef enum { ST_OFF, ST_HARDWARE, ST_BEGIN, ST_PLAY, ST_PARTS, ST_SIZES, ST_ZERO, ST_ROLL, ST_RENDERER, ST_HEAVY, ST_HEAVY_ROLL, ST_FINISH } Stage;
 
 typedef struct { double avg, p99, worst; int n; } Stats;
 typedef struct { uint32_t t[SAMPLES]; int n; } Samples;
@@ -57,6 +62,8 @@ typedef struct {
 static struct {
     SpeedHost host;
     SpeedGame game;
+    const int *depth_of;
+    int depths, ways;  // how many of them are measured
     Stage stage;
     int at;            // step or round within the stage
     uint64_t began;    // of the stage
@@ -72,7 +79,8 @@ static struct {
     bool there;          // the scene was reached
     uint64_t scene_began;
     uint64_t original_hash;
-    bool wrong[VIEWS];
+    bool judged[VIEWS];
+    bool wrong[VIEWS], wrong_heavy;
     int view, way, depth, slot;  // of the rollbacks
     int size;                    // whose parts are timed
     int glided[VIEWS][DEPTHS]; // of the rollbacks; those that ended with somebody gliding, as the game does them
@@ -80,6 +88,10 @@ static struct {
     int played, played_in[SIZES], rounds_wide, rolled_wide;
     Samples s[S_KINDS];
     Stats roll[VIEWS][WAYS][DEPTHS];
+    int heavy;                   // which heavy scene
+    bool heavy_begun;
+    int heavy_mixed;             // rollbacks whose picture had another size
+    Stats heavy_roll[SPEED_HEAVY][VIEWS];
     char line[SPEED_LINES][64];
     int lines;
 } t;
@@ -106,6 +118,13 @@ void speedtest_say(bool shown, const char *fmt, ...) {
 
 int speedtest_line_count(void) { return t.lines; }
 const char *speedtest_line(int i) { return i >= 0 && i < t.lines ? t.line[i] : ""; }
+
+static const char *list(char *s, size_t size, const int *v, int n) { // 2, 4 and 8
+    size_t at = 0;
+    s[0] = 0;
+    for (int i = 0; i < n && at < size; i++) at += (size_t)snprintf(s + at, size - at, "%s%d", !i ? "" : i == n - 1 ? " and " : ", ", v[i]);
+    return s;
+}
 
 // --- Samples ----------------------------------------------------------------
 
@@ -250,7 +269,7 @@ static double spent(void) { return ms(t.host.ticks() - t.began); }
 static void next_scene(int i) {
     t.scene = i;
     t.scene_at = 0;
-    t.there = t.game.game_running || i >= t.host.scenes;
+    t.there = i < SPEED_SCENES && (t.game.game_running || i >= t.host.scenes);
     t.scene_began = t.host.ticks();
 }
 
@@ -279,7 +298,8 @@ static bool step_play(void) {
         a = t.host.ticks() - a;
         t.scene_at++;
         t.block_of[size]++;
-        if (t.there) add(S_FRAME + size, a), t.played++, t.played_in[size]++;
+        if (t.there) add(S_FRAME + size, a);
+        if (t.there && t.scene < SPEED_SCENES) t.played++, t.played_in[size]++;
         t.block_ticks += a;
         if (a > t.block_longest) t.block_longest = a;
         if (t.scene_at % BLOCK) continue;
@@ -294,17 +314,17 @@ static bool step_play(void) {
             b->found = true;
         }
         bool both = !t.host.wide_set || (t.scene_at - ARRIVE) / BLOCK % 2 == 0; // as many blocks of each view
-        bool late = ((wanted && both) || !t.there) && ms(t.host.ticks() - t.scene_began) > SCENE_BUDGET_MS;
+        bool late = ((wanted && both) || !t.there) && ms(t.host.ticks() - t.scene_began) > (t.game.old ? OLD_SCENE_BUDGET_MS : SCENE_BUDGET_MS);
         if (t.scene_at < SCENE_FRAMES && !late) continue;
         if (!t.there) speedtest_say(false, " scene %d could not be reached", t.scene + 1);
-        if (t.scene + 1 == SPEED_SCENES) return false;
+        if (t.scene + 1 >= SPEED_SCENES) return false; // a heavy one stands alone
         next_scene(t.scene + 1);
     } while (ms(t.host.ticks() - start) < SLICE_MS);
     return true;
 }
 
 static int rounds_of(int way) { return way ? ROLL_ROUNDS / 3 : ROLL_ROUNDS; }
-static int replays(int way, int depth) { return depth_of[depth] + save_every[way] - 1; }
+static int replays(int way, int depth) { return t.depth_of[depth] + save_every[way] - 1; }
 
 static int cleanups(uint32_t from, int n) { return (int)((from + (uint32_t)n) / 8 - (from + 7) / 8) + 1; } // frames from to from + n
 
@@ -316,7 +336,7 @@ static void expected(Busiest *b) {
     for (int f = 0; f < BLOCK; f++) {
         run_full(b->frame + (uint32_t)f);
         for (int w = 0; w < WAYS; w++)
-            for (int d = 0; d < DEPTHS; d++)
+            for (int d = 0; d < t.depths; d++)
                 if (f == replays(w, d)) b->hash[w][d] = app_state_hash();
     }
 }
@@ -437,27 +457,77 @@ static void step_roll(void) {
     }
     int size = run_full(b->frame + (uint32_t)n);
     add(S_ROLL, t.host.ticks() - a);
+    bool wrong = t.at == 0 && app_state_hash() != b->hash[t.way][t.depth];
+    if (t.stage == ST_HEAVY_ROLL) {
+        t.heavy_mixed += size != t.of_view[t.view];
+        t.wrong_heavy |= wrong;
+        return;
+    }
     if (!t.way) t.rounds_of[t.view][t.depth]++, t.glided[t.view][t.depth] += t.host.gliding && t.host.gliding();
     if (t.view == WIDE) t.rounds_wide++, t.rolled_wide += size == t.of_view[WIDE];
-    if (t.at == 0 && app_state_hash() != b->hash[t.way][t.depth]) t.wrong[t.view] = true;
+    if (wrong) t.wrong[t.view] = true;
+}
+
+static void choose_wide(void) { // the busier of its two sizes
+    t.of_view[WIDE] = t.busiest[MIDDLE].found && (!t.busiest[LARGE].found || t.busiest[MIDDLE].ticks > t.busiest[LARGE].ticks) ? MIDDLE : LARGE;
+}
+
+// Both begin one: false if there is none left, or if the view was never active.
+static bool next_heavy(void) {
+    if (t.game.game_running || t.heavy >= t.host.heavy) return false;
+    for (int i = 0; i < SIZES; i++) t.busiest[i].found = false, t.s[S_FRAME + i].n = 0;
+    set_view(CLASSIC);
+    next_scene(SPEED_SCENES + t.heavy);
+    return true;
+}
+
+static bool next_heavy_view(void) {
+    while (t.view < VIEWS && !t.busiest[t.of_view[t.view]].found) t.view++;
+    return t.view < VIEWS;
+}
+
+static void say_heavy_frames(void) {
+    char s[48];
+    for (int v = 0; v < SIZES; v++) {
+        snprintf(s, sizeof s, "%s: frame, %s", t.host.heavy_name[t.heavy], size_name[v]);
+        say_stats(false, s, S_FRAME + v);
+        if (t.busiest[v].found) expected(&t.busiest[v]);
+    }
 }
 
 // The deepest rollback that fits, as an index into depth_of, or -1.
 static int deepest(int view, int way) {
     int best = -1;
-    for (int d = 0; d < DEPTHS && t.roll[view][way][d].n && t.roll[view][way][d].p99 <= SPEED_LIMIT_MS; d++) best = d;
+    for (int d = 0; d < t.depths && t.roll[view][way][d].n && t.roll[view][way][d].p99 <= SPEED_LIMIT_MS; d++) best = d;
     return best;
 }
 
 static void say_verdict(int view) {
-    static const char *const text[] = {"FAIL, 8 frames back do not fit", "PASS, 8 frames back fit, target is 12",
-                                       "PASS, 12 frames back fit, the target"};
+    static const char *const text[] = {"FAIL, 8 frames do not fit", "PASS, 8 frames (target 12)", "PASS, 12 frames"}; // one line on the page
     const char *name = view == WIDE ? "Wide view" : "Classic view";
     if (view == WIDE && !t.host.wide_set) speedtest_say(true, "Wide view not included");
-    else if (!t.busiest[t.of_view[view]].found) speedtest_say(true, "%s: never active, not judged", name);
+    else if (!t.judged[view]) speedtest_say(true, "%s: never active, not judged", name);
     else if (view == WIDE && t.rolled_wide < t.rounds_wide) speedtest_say(true, "%s: not judged, some frames had another size", name);
     else if (t.host.emulator) speedtest_say(true, "%s: not judged", name);
-    else speedtest_say(true, "%s: %s", name, text[deepest(view, 0) + 1]);
+    else if (!t.game.old) speedtest_say(true, "%s: %s", name, text[deepest(view, 0) + 1]);
+    else if (deepest(view, 0) < 0) speedtest_say(true, "%s: not even %d frames back fit", name, t.depth_of[0]);
+    else speedtest_say(true, "%s: up to %d frames back fit", name, t.depth_of[deepest(view, 0)]);
+}
+
+static void say_heavy_verdict(void) { // one line of the window on the page, so not longer
+    char s[64];
+    int n = snprintf(s, sizeof s, "Heavy rooms, %d:", t.depth_of[TARGET]);
+    for (int v = 0; v < VIEWS; v++) {
+        int seen = 0, fit = 0;
+        for (int h = 0; h < t.host.heavy; h++) {
+            const Stats *x = &t.heavy_roll[h][v];
+            seen += x->n > 0, fit += x->n && x->p99 <= SPEED_LIMIT_MS;
+        }
+        if (seen) n += snprintf(s + n, sizeof s - (size_t)n, "%s %s %d/%d", s[n - 1] != ':' ? "," : "", view_name[v], fit, seen);
+    }
+    if (s[n - 1] == ':') return;
+    if (t.host.emulator) speedtest_say(true, "Heavy rooms: not judged");
+    else speedtest_say(true, "%s", s);
 }
 
 static void finish(void) {
@@ -469,29 +539,45 @@ static void finish(void) {
     for (int v = 0; v < VIEWS; v++) say_verdict(v);
     if (t.wrong[CLASSIC]) speedtest_say(true, "WRONG: a replay ended in another state.");
     if (t.wrong[WIDE]) speedtest_say(true, "WRONG: a replay in the wide view ended in another state.");
+    if (t.wrong_heavy) speedtest_say(true, "WRONG: a replay in a heavy room ended in another state.");
+    say_heavy_verdict();
     for (int table = 1; table >= 0; table--)
         for (int i = 0; i < n; i++)
             if ((strchr(s[i], '\t') != NULL) == table) show(s[i]);
+    if (t.game.old && !t.game.real) speedtest_say(false, "A real Old 3DS can only be slower: there the system's own work runs at the low speed too.");
+    if (t.game.old) speedtest_say(true, t.game.real ? "On an Old 3DS" : t.host.emulator ? "As an Old 3DS, but nothing slows down an emulator" : "As an Old 3DS: 268 MHz, no L2 cache");
     if (t.host.wide_set) {
         speedtest_say(true, "Wide frames: %d of %d in the rollbacks", t.rolled_wide, t.rounds_wide);
         speedtest_say(false, " and %d of %d while playing, %d of them 268x160; every second block asked for them", t.played_in[MIDDLE] + t.played_in[LARGE],
                       t.played, t.played_in[MIDDLE]);
     }
 
-    for (int v = 0; v < VIEWS && t.host.glide_set; v++)
-        speedtest_say(false, "Gliding was on. Rollbacks after which somebody glided, %s: %d of %d with 8 frames, %d of %d with 12", view_name[v],
-                      t.glided[v][0], t.rounds_of[v][0], t.glided[v][1], t.rounds_of[v][1]);
+    for (int v = 0; v < VIEWS && t.host.glide_set; v++) {
+        char glided[120];
+        int at = 0;
+        for (int d = 0; d < t.depths; d++)
+            at += snprintf(glided + at, sizeof glided - (size_t)at, "%s%d of %d with %d%s", d ? ", " : "", t.glided[v][d], t.rounds_of[v][d], t.depth_of[d], d ? "" : " frames");
+        speedtest_say(false, "Gliding was on. Rollbacks after which somebody glided, %s: %s", view_name[v], glided);
+    }
     if (!t.host.glide_set) speedtest_say(false, "Gliding: not in this build");
     speedtest_say(false, "A depth fits if 99 of 100 rounds stay within %.2f ms.", SPEED_LIMIT_MS);
     for (int v = 0; v < VIEWS; v++)
         for (int w = 0; w < WAYS; w++)
-            for (int d = 0; d < DEPTHS && t.roll[v][w][d].n; d++) {
+            for (int d = 0; d < t.depths && t.roll[v][w][d].n; d++) {
                 const Stats *x = &t.roll[v][w][d];
                 bool fits = d <= deepest(v, w);
                 speedtest_say(false, "%s%2d frames back, %s: %s, %+.2f ms left at the 99th percentile%s", w ? "For comparison, a snapshot after every frame: " : "",
-                              depth_of[d], view_name[v], t.host.emulator ? "not judged" : fits ? "fits" : "does not fit", SPEED_LIMIT_MS - x->p99,
+                              t.depth_of[d], view_name[v], t.host.emulator ? "not judged" : fits ? "fits" : "does not fit", SPEED_LIMIT_MS - x->p99,
                               fits && x->worst > SPEED_LIMIT_MS ? ", but the worst round is over the limit" : "");
             }
+    for (int h = 0; h < t.host.heavy; h++)
+        for (int v = 0; v < VIEWS; v++)
+            if (t.heavy_roll[h][v].n)
+                speedtest_say(false, "%2d frames back, %s, %s: %s, %+.2f ms left at the 99th percentile", t.depth_of[TARGET], t.host.heavy_name[h], view_name[v],
+                              t.host.emulator ? "not judged" : t.heavy_roll[h][v].p99 <= SPEED_LIMIT_MS ? "fits" : "does not fit", SPEED_LIMIT_MS - t.heavy_roll[h][v].p99);
+    if (t.host.heavy && !t.game.game_running && !t.host.emulator)
+        speedtest_say(false, "Heavy rooms, %d: in how many of them that many frames back fit.", t.depth_of[TARGET]);
+    if (t.heavy_mixed) speedtest_say(false, "In the heavy rooms %d rollbacks had another picture size than the view they stand for.", t.heavy_mixed);
     speedtest_say(false, "Not included: network, menus, the debug screen and the graphics chip's own work.");
     if (t.host.emulator) speedtest_say(false, "EMULATOR: none of these times say anything about a console.");
 }
@@ -513,11 +599,21 @@ const char *speedtest_start(const SpeedHost *host, const SpeedGame *game) {
     if (!t.host.gliding) t.host.glide_set = NULL;
     if (!t.host.zero_by_hand) t.host.zero_check = NULL;
     t.game = *game;
-    report("Speed test, version 3");
-    speedtest_say(false, "Covers: rollbacks of %d and %d frames as net/rollback.h does them, a snapshot every %d frames, %d slots;", depth_of[0],
-                  depth_of[1], save_every[0], RING);
-    speedtest_say(false, " the same with a snapshot after every frame, as builds up to version 5 did it; %d scenes of %d frames;", SPEED_SCENES, SCENE_FRAMES);
+    if (t.host.heavy > SPEED_HEAVY || !t.host.scene) t.host.heavy = 0;
+    t.depth_of = game->old ? depths_old : depths_new;
+    t.depths = game->old ? DEPTHS : (int)(sizeof depths_new / sizeof depths_new[0]);
+    t.ways = game->old ? 1 : WAYS;
+    char s[40];
+    report("Speed test, version 4");
+    if (game->old)
+        report(game->real ? "ON AN OLD 3DS." : "AS AN OLD 3DS: this console, slowed down to 268 MHz without L2 cache. Memory and system are still those of a New 3DS.");
+    speedtest_say(false, "Covers: rollbacks of %s frames as net/rollback.h does them, a snapshot every %d frames, %d slots;", list(s, sizeof s, t.depth_of, t.depths),
+                  save_every[0], RING);
+    if (game->old) speedtest_say(false, " %d scenes of %d frames, or what 5 seconds allow;", SPEED_SCENES, SCENE_FRAMES);
+    else speedtest_say(false, " the same with a snapshot after every frame, as builds up to version 5 did it; %d scenes of %d frames;", SPEED_SCENES, SCENE_FRAMES);
     speedtest_say(false, " pictures of 240x160, 268x160 and 400x240, each timed in its own busiest moment.");
+    if (t.host.heavy && !game->game_running)
+        speedtest_say(false, " Then %d heavy scenes, apart from all of that: a rollback of %d frames in the busiest moment of each.", t.host.heavy, t.depth_of[TARGET]);
     if (host->emulator) report("EMULATOR: the times below mean nothing. Only a console can answer.");
     enter(ST_HARDWARE);
     return NULL;
@@ -551,7 +647,8 @@ bool speedtest_step(void) {
         }
         show("Milliseconds\taverage / 99% / worst");
         report("Times: average / 99th percentile / worst");
-        t.of_view[WIDE] = t.busiest[MIDDLE].found && (!t.busiest[LARGE].found || t.busiest[MIDDLE].ticks > t.busiest[LARGE].ticks) ? MIDDLE : LARGE;
+        choose_wide();
+        for (int v = 0; v < VIEWS; v++) t.judged[v] = t.busiest[t.of_view[v]].found;
         for (int v = 0; v < SIZES; v++) {
             snprintf(name, sizeof name, "Frame, %s", size_name[v]);
             say_stats(true, name, S_FRAME + v);
@@ -563,8 +660,11 @@ bool speedtest_step(void) {
                           ms(b->ticks) / (BLOCK - 1));
             expected(b);
             // The game cleans up its memory in every 8th frame of a session, which a new game counts from 0.
-            if (!t.game.game_running)
-                speedtest_say(false, " clean-ups in its rollbacks of 8 and 12 frames: %d and %d", cleanups(b->frame, replays(0, 0)), cleanups(b->frame, replays(0, 1)));
+            if (t.game.game_running) continue;
+            int n[DEPTHS];
+            char of[40], are[40];
+            for (int d = 0; d < t.depths; d++) n[d] = cleanups(b->frame, replays(0, d));
+            speedtest_say(false, " clean-ups in its rollbacks of %s frames: %s", list(of, sizeof of, t.depth_of, t.depths), list(are, sizeof are, n, t.depths));
         }
         report("Measuring the parts of a rollback");
         enter(ST_PARTS);
@@ -600,16 +700,20 @@ bool speedtest_step(void) {
         return true;
     case ST_ROLL:
         step_roll();
-        if (++t.at < rounds_of(t.way) && spent() < (t.way ? ROLL_BUDGET_MS / 3 : ROLL_BUDGET_MS)) return true;
-        snprintf(name, sizeof name, "%s %d, %s", t.way ? "Old way" : "Rollback", depth_of[t.depth], view_name[t.view]);
+        if (++t.at < rounds_of(t.way) && spent() < (t.game.old ? OLD_ROLL_BUDGET_MS : t.way ? ROLL_BUDGET_MS / 3 : ROLL_BUDGET_MS)) return true;
+        snprintf(name, sizeof name, "%s %d, %s", t.way ? "Old way" : "Rollback", t.depth_of[t.depth], view_name[t.view]);
         t.roll[t.view][t.way][t.depth] = say_stats(true, name, S_ROLL);
         t.s[S_ROLL].n = 0;
         enter(ST_ROLL);
-        if (++t.depth < DEPTHS) return true;
+        if (++t.depth < t.depths) return true;
         t.depth = 0;
-        if (++t.way < WAYS) return true;
+        if (++t.way < t.ways) return true;
         t.way = 0;
         if (++t.view < VIEWS && t.busiest[t.of_view[WIDE]].found) return true;
+        if (t.game.old) {
+            enter(ST_HEAVY);
+            return true;
+        }
         report("Timing the renderer");
         enter(ST_RENDERER);
         return true;
@@ -618,8 +722,39 @@ bool speedtest_step(void) {
         app_state_load(t.busiest[CLASSIC].state);
         run_full(t.busiest[CLASSIC].frame);
         if (!t.host.renderer || !t.host.renderer()) report("The renderer test is not in this build.");
-        enter(ST_FINISH);
+        enter(ST_HEAVY);
         return true;
+    case ST_HEAVY: // one scene
+        if (!t.heavy_begun && !next_heavy()) {
+            enter(ST_FINISH);
+            return true;
+        }
+        t.heavy_begun = true;
+        if (step_play()) return true;
+        t.heavy_begun = false;
+        choose_wide();
+        say_heavy_frames();
+        t.view = 0, t.way = 0, t.depth = TARGET;
+        t.s[S_ROLL].n = 0;
+        if (next_heavy_view()) enter(ST_HEAVY_ROLL);
+        else t.heavy++; // not reached
+        return true;
+    case ST_HEAVY_ROLL: { // both views of it
+        step_roll();
+        if (++t.at < HEAVY_ROUNDS && spent() < (t.game.old ? OLD_ROLL_BUDGET_MS : HEAVY_BUDGET_MS)) return true;
+        char what[48];
+        snprintf(what, sizeof what, "Rollback %d, %s, %s", t.depth_of[TARGET], t.host.heavy_name[t.heavy], view_name[t.view]);
+        t.heavy_roll[t.heavy][t.view] = say_stats(true, what, S_ROLL);
+        t.s[S_ROLL].n = 0;
+        t.view++;
+        if (next_heavy_view()) {
+            enter(ST_HEAVY_ROLL);
+        } else {
+            t.heavy++;
+            enter(ST_HEAVY);
+        }
+        return true;
+    }
     case ST_FINISH:
         finish();
         over("END");
@@ -638,13 +773,13 @@ bool speedtest_running(void) { return t.stage != ST_OFF; }
 
 const char *speedtest_stage(void) {
     static const char *const names[] = {"", "Checking the console", "Starting the game", "Playing", "Snapshots", "Picture sizes", "Address 0",
-                                        "Rollbacks", "Renderer", "Finishing"};
+                                        "Rollbacks", "Renderer", "Heavy rooms", "Heavy rooms", "Finishing"};
     return names[t.stage];
 }
 
 float speedtest_progress(void) {
     // Share of the whole at which each stage begins.
-    static const float from[] = {0, 0, 0.06f, 0.07f, 0.33f, 0.38f, 0.45f, 0.47f, 0.96f, 1, 1};
+    static const float from[] = {0, 0, 0.05f, 0.06f, 0.28f, 0.33f, 0.38f, 0.39f, 0.76f, 0.8f, 0.8f, 1, 1};
     double f = 0;
     if (t.stage == ST_OFF) return t.lines ? 1 : 0;
     if (t.stage == ST_HARDWARE) f = t.at / 5.0;
@@ -653,8 +788,12 @@ float speedtest_progress(void) {
     if (t.stage == ST_SIZES) f = (t.size + (double)t.at / SIZE_ROUNDS) / SIZES;
     if (t.stage == ST_ZERO) f = (double)t.at / ZERO_ROUNDS;
     if (t.stage == ST_ROLL)
-        f = ((t.view * WAYS + t.way) * DEPTHS + t.depth + (double)t.at / rounds_of(t.way)) / (DEPTHS * WAYS) /
+        f = ((t.view * t.ways + t.way) * t.depths + t.depth + (double)t.at / rounds_of(t.way)) / (t.depths * t.ways) /
             (t.busiest[t.of_view[WIDE]].found ? VIEWS : 1);
+    if (t.stage == ST_HEAVY || t.stage == ST_HEAVY_ROLL) {
+        f = t.stage == ST_HEAVY ? (t.heavy_begun && t.there ? 0.5 * t.scene_at / SCENE_FRAMES : 0) : 0.5 + (t.view + (double)t.at / HEAVY_ROUNDS) / (2 * VIEWS);
+        return 0.8f + 0.2f * (float)((t.heavy + (f > 1 ? 1 : f)) / (t.host.heavy ? t.host.heavy : 1));
+    }
     if (f > 1) f = 1;
     return from[t.stage] + (float)f * (from[t.stage + 1] - from[t.stage]);
 }

@@ -76,9 +76,37 @@ class ForgedAddresses(Case):
         self.assertEqual((lobby.present, lobby.tags[1]), (1, b""))
         self.assertEqual(self.b.send(a, START_REQ, start_req_body(b"x")), [])   # still alone
         self.assertLessEqual(len(self.b.relay.joining), 1)
-        for i in range(500):
+        for i in range(ks.MAX_JOINING + 500):
             self.b.raw(hello(i), ("203.0.113.%d" % (i % 250), i))
-        self.assertLessEqual(len(self.b.relay.joining), ks.MAX_JOINING)
+        self.assertEqual(len(self.b.relay.joining), ks.MAX_JOINING)
+        self.assertEqual(len(self.b.relay.joining_tokens), ks.MAX_JOINING)
+        self.b.run(5.1, [a])
+        self.assertEqual((self.b.relay.joining, self.b.relay.joining_tokens), ({}, {}))
+
+    def test_flood_during_a_round_trip_does_not_keep_a_friend_out(self):
+        """5000 forged HELLOs a second, and 0.4 s until the friend's token arrives."""
+        friend = self.b.knock()
+        for i in range(2000):
+            self.b.raw(hello(i), ("203.0.113.%d" % (i % 250), i))
+            if i % 50 == 49:
+                self.b.tick(0.01)
+        self.assertTrue(of_type(self.b.send(friend, PING, bytes(4)), LOBBY, friend.addr))
+
+    def test_token_of_a_joining_client_counts_for_its_own_slot_only(self):
+        p = self.b.knock()
+        self.assertEqual(self.b.raw(pack(PING, p.slot + 1, p.token, bytes(4)), p.addr), [])
+        self.assertTrue(self.b.relay.empty)
+        self.assertTrue(of_type(self.b.send(p, PING, bytes(4)), LOBBY, p.addr))
+
+    def test_slot_is_free_again_when_its_holder_is_gone(self):
+        first = self.b.knock()
+        again = only(self.b.raw(hello(777), first.addr), WELCOME)       # the console restarted
+        self.assertEqual(again.assigned, first.slot)
+        self.assertEqual(self.b.send(first, PING, bytes(4)), [])        # its old token is dead
+        self.assertEqual(len(self.b.relay.joining), 1)
+        self.b.raw(pack(PING, again.assigned, again.token, bytes(4)), first.addr)
+        self.b.raw(pack(BYE, again.assigned, again.token, b"\0"), first.addr)
+        self.assertEqual(self.b.knock().slot, first.slot)
 
     def test_slot_is_held_for_two_seconds_and_kept_open_if_free(self):
         slow = self.b.knock()

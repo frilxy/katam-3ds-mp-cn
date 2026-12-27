@@ -26,4 +26,3 @@ void link_answer(int number, bool same) {
 void link_forget(void) {
     if (state != LINK_OFF) link_start();
 }
-void link_online(bool allowed) { (void)allowed; }

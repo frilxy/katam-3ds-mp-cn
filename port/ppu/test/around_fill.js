@@ -689,7 +689,7 @@ function lay(f, room, cells, over) {
     const { side, top } = extent(room), none = f.places[f.empty][0];
     for (const [x, y, w, h, from, sx, sy, flip] of over || []) for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
         const cx = x + u, cy = y + v, i = cells.findIndex((c) => c.x === cx && c.y === cy);
-        if (cx < -side || cx >= room.bw + side || cy < -top || cy >= room.bh - FILLER) continue;
+        if (cx < -side || cx >= room.bw + side || cy < -top || cy >= room.bh) continue;
         if (i >= 0) cells.splice(i, 1);
         if (from === room.id && sx + u === cx && sy + v === cy && !flip) continue; // the room's own block again
         cells.push({ x: cx, y: cy, room: from || f.rooms[f.of[none]].id, sx: from ? (flip ? sx - u : sx + u) : f.x[none], sy: from ? sy + v : f.y[none], ...(flip ? { flip: true } : {}) });

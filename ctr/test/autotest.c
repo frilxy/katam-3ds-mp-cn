@@ -9,8 +9,13 @@
 //   99 type 1.2.3.4       answer to the next keyboard; without one it is cancelled
 //   120 drag 100 60 6      a finger from there, 6 pixels down per frame, for 20 frames
 //   0 trace 900           first line only: brightness of the first 900 frames, in brightness.txt: top mean, most, bottom mean, most, top sides
-//   110 warp 144 4 4      real game: everybody to that room and place
+//   110 warp 144 4 4      real game: everybody to that room and place. The game refuses for somebody who is going through a door
+//                       or lost a life, so it is tried again for 3 seconds. FAILED if player 1 is not in that room 2 seconds later
+//   150 shot still NAME    like shot game, for a picture that may stand still, such as a white flash; the caller checks what is on it
 //   120 wait lobby         the script stops there until that screen is on. A press must be over by then
+//   110 ability 24         real game: everybody has that ability at once (24 is Crash)
+//   120 foes edge          real game: remembers the enemies between the original view and the edge of the wide picture
+//   300 foes hit           ... FAILED if there were none, or if one of them is still there with all its health
 //   0 ending 919 6 3      real game: everybody to the last fight in that room, which is won in frame 1801
 //   0 fight 918 7 3       real game: everybody to the fight in that room; nobody is hurt
 //   0 apart 919 6 3       with fight: player 2 goes to that room instead
@@ -23,6 +28,8 @@
 //   60 lose online.sav     deletes that file
 //   110 event home         calls the handler for HOME; also back, lid, open. The program itself runs on
 //   120 wait players 2     ... until that many are in the lobby
+//   200 wait measured      ... until the speed test has its results and only the graphics chip is left
+//   200 wait tested        ... until all of the speed test is over
 //   120 shot lobby name   both screens to sdmc:/3ds/katam/shots/name_{top,bottom}.bmp
 //
 // The first word after "shot" is the screen that must be on. On "game" the game
@@ -40,6 +47,7 @@
 #include "../source/app.h"
 #include "../source/menu.h"
 #include "../source/net_if.h"
+#include "../source/console/speedtest_ctr.h"
 #include "../source/console/sound.h"
 
 #define DIR "sdmc:/3ds/katam/"
@@ -194,10 +202,11 @@ static void stats(void) {
 
 static void check_screen(const char *want) {
     char s[160];
-    bool game = !strcmp(want, "game");
+    bool still = !strcmp(want, "still"), game = still || !strcmp(want, "game");
+    if (still) want = "game";
     snprintf(s, sizeof s, "%s: on %s, wanted %s; %lu game frames and %lu new pictures since the last one", shot, on, want,
              play_frames - shot_frames, changes);
-    if (strcmp(on, want) || (game && (play_frames - shot_frames < 10 || changes < 2))) {
+    if (strcmp(on, want) || (game && (play_frames - shot_frames < 10 || (changes < 2 && !still)))) {
         char f[180];
         snprintf(f, sizeof f, "FAILED %s. The end", s);
         log_line(f);
@@ -240,6 +249,8 @@ static bool count_black;
 static bool reached(void) {
     int players, here = 0;
     if (!waited_for[0]) return true;
+    if (!strcmp(waited_for, "tested")) return !speedtest_page_busy();
+    if (!strcmp(waited_for, "measured")) return !speedtest_running();
     if (sscanf(waited_for, "players %d", &players) != 1) return !strcmp(on, waited_for);
     NifLobby l;
     nif_lobby(&l);
@@ -271,6 +282,51 @@ static u32 route_step(void) {
     return route_keys;
 }
 
+#include "../../port/core/wide_rect.h"
+static struct { u32 object, id; int health; } foe[16];
+static int foes;
+static int foe_list(bool edge) { // edge: fills foe[]. Otherwise: how many of foe[] were not hit
+    u32 level = 0x02023530, list = 0;
+    int cx = *(volatile s32 *)(level + 0x0C) >> 8, cy = *(volatile s32 *)(level + 0x10) >> 8, wx, wy, left = 0;
+    u16 room = *(volatile u16 *)(KIRBY(0) + 0x60);
+    PortWideCorner(room, *(volatile u16 *)(level + 0xBC), *(volatile u16 *)(level + 0xBE), cx, cy, &wx, &wy);
+    if (edge) foes = 0;
+    for (u32 p = 0; p < 4; p++, level += 0x668) {
+        if (*(volatile u16 *)(level + 0x5F8) != room) continue;
+        list = *(volatile u32 *)(level + 0x1F0);
+        for (int i = 0; list && i < 64; i++, list = *(volatile u32 *)list) {
+            u32 o = *(volatile u32 *)(list + 8) - 0x56, id = *(volatile u32 *)(o + 0xB0);
+            int x = *(volatile s32 *)(o + 0x40) >> 8, y = *(volatile s32 *)(o + 0x44) >> 8, health = *(volatile s16 *)(o + 0x80);
+            if (*(volatile u8 *)(o + 0x82) >= 0x38 || health <= 0) continue; // no enemy, or defeated
+            if (!edge) {
+                for (int k = 0; k < foes; k++) left += foe[k].object == o && foe[k].id == id && health >= foe[k].health;
+            } else if (foes < 16 && x >= wx && x < wx + PORT_VIEW_W && y >= wy && y < wy + PORT_VIEW_H
+                       && !(x >= cx && x < cx + 240 && y >= cy && y < cy + 160)) {
+                foe[foes].object = o, foe[foes].id = id, foe[foes++].health = health;
+            }
+        }
+    }
+    return left;
+}
+
+static struct { int room, x, y, tries, check; bool done[4]; } warp;
+static void warp_step(void) {
+    if (warp.tries && sub_080551FC) {
+        warp.tries--;
+        for (u32 s = 0; s < 4; s++)
+            if (!warp.done[s]) warp.done[s] = sub_080551FC((void *)KIRBY(s), (u16)warp.room, (u8)warp.x, (u8)warp.y);
+        if (warp.done[0] && !warp.check) warp.check = 120;
+        if (warp.done[0] && warp.done[1] && warp.done[2] && warp.done[3]) warp.tries = 0;
+        if (warp.tries || warp.done[0]) return;
+    }
+    if (!warp.room || (warp.check && --warp.check)) return;
+    char s[80];
+    int in = *(volatile u16 *)(KIRBY(0) + 0x60);
+    snprintf(s, sizeof s, in == warp.room ? "in room %d" : "FAILED: in room %d, not in %d", in, warp.room);
+    log_line(s);
+    warp.room = 0;
+}
+
 void autotest_next(uint32_t game_frame) { next_game_frame = game_frame, in_game = true; }
 
 void input_scan(void) {
@@ -289,8 +345,20 @@ void input_scan(void) {
             pulse = KEY_TOUCH, pulse_end = frame + 4;
         } else if (sscanf(w, "mash %7s %lu", name, &mash_end) == 2) mash = keys(name);
         else if (sscanf(w, "warp %d %d %d", &room, &x, &y) == 3) {
-            for (u32 s = 0; s < 4; s++)
-                if (sub_080551FC) sub_080551FC((void *)(0x02020EE0 + s * 0x1A8), (u16)room, (u8)x, (u8)y);
+            warp.room = room, warp.x = x, warp.y = y, warp.tries = 180, warp.check = 0;
+            memset(warp.done, 0, sizeof warp.done);
+        } else if (sscanf(w, "ability %d", &x) == 1) {
+            for (int s = 0; s < 4; s++) *(volatile u8 *)(KIRBY(s) + 0x103) = (u8)x;
+        } else if (!strcmp(w, "foes edge")) {
+            foe_list(true);
+            char s[60];
+            snprintf(s, sizeof s, "enemies at the edge: %d", foes);
+            log_line(s);
+        } else if (!strcmp(w, "foes hit")) {
+            int left = foe_list(false);
+            char s[80];
+            snprintf(s, sizeof s, "%senemies at the edge: %d of %d hit", !foes || left ? "FAILED: " : "", foes - left, foes);
+            log_line(s);
         } else if (!strncmp(w, "route ", 6)) {
             char path[80];
             snprintf(path, sizeof path, DIR "%s", w + 6);
@@ -329,6 +397,7 @@ void input_scan(void) {
         else if (sscanf(w, "shot %11s %39s", want, shot) == 2) check_screen(want);
         else pulse = keys(w), pulse_end = frame + 4;
     }
+    warp_step();
     if (frame >= pulse_end) pulse = 0, drag = 0;
     touch.py = (u16)(touch.py + drag);
     u32 now = pulse | latched | (frame < mash_end && frame % 12 < 6 ? mash : 0) | (in_game ? route_step() : 0);

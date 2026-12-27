@@ -82,7 +82,7 @@ the called function. The `SAN=1` build uses the C translation of the web build i
 emulator say nothing about a console.
 
 The wide picture: `test/pictures.js` writes check sums of every frame of a recorded session under node, and the
-test program's step `pictures` compares its own with them, objects that are shown early included.
+test program's step `pictures` compares its own with them.
 `test/screens.js` does the same for the screens without a room (menus, scenes, maps, the ending) and the step
 `screens`. The flying scene of the ending and room 918 go round after twice the width of their artwork; which half
 is shown first depends on what the program has shown before. Compare each of them as the first one of a run.
@@ -90,8 +90,8 @@ is shown first depends on what the program has shown before. Compare each of the
 The step `menusound` plays the menu's sounds before a game and compares every byte of its first state, and every
 later state, sound and picture, with a game without them.
 
-The library needs `build/ahead/ahead_table.h`, the first pictures of the game's objects. The Makefile makes it with
-node when it is missing or old, and stops if it cannot.
+The library uses `build/ahead/around_table.h`, what lies around small rooms. It takes long to make, so the Makefile
+does not make it: without it there is a warning, and with `RELEASE=1` an error.
 
 Sound is tested on the computer that builds, without an emulator:
 

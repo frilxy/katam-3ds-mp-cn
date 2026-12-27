@@ -24,8 +24,7 @@ const HUD = 0x03000010, SIZE = 172;
         const p = c.picture();
         return Buffer.from(c.m.HEAPU8.buffer, p.pixels, p.stride * p.height * 2);
     };
-    const wrongPlaces = (f) => { c.m._WideTestAhead(0); const did = tryPlaces(f); c.m._WideTestAhead(1); return did; };
-    const tryPlaces = (f) => {
+    const wrongPlaces = (f) => {
         const m = c.m, task = c.u32(HUD), words = [2, 3, 4].map((i) => c.u32(task + i * 4)), offset = c.u16(task + 6);
         const right = Buffer.from(redraw());
         m.HEAPU32[HUD >> 2] = 0;

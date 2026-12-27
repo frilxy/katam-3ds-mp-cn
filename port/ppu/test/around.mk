@@ -13,6 +13,6 @@ $(AN)/around.js: ppu_wide_around.c ppu_wide_around.h test/around_node.c $(AROUND
 	@mkdir -p $(AN)
 	@$(EMCC) $(GFLAGS) -Wall -I. -I$(dir $(AROUND)) ppu_wide_around.c test/around_node.c -o $@ --no-entry \
 	    -sGLOBAL_BASE=167772160 -sINITIAL_MEMORY=201326592 -sENVIRONMENT=node -sMODULARIZE=1 -sEXPORT_NAME=createAround \
-	    -sEXPORTED_FUNCTIONS=_AroundRoom,_AroundCell,_AroundOwn,_malloc -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU16
+	    -sEXPORTED_FUNCTIONS=_AroundRoom,_AroundCell,_AroundOwn,_AroundSolid,_malloc -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU16
 around-check: $(AN)/around.js
 	@node test/around_check.js $(AN)

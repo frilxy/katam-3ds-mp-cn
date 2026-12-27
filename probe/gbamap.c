@@ -35,6 +35,7 @@ static const struct { u8 region; u32 offset, unit, base, end; } kMirrors[] = {
 #define NUM_MIRRORS (int)(sizeof kMirrors / sizeof kMirrors[0])
 #define SECTION 0x100000u // what one second-level page table describes; the longest range of GBAMAP_BIG_CALLS
 #define MAP_LIMIT_MS 100  // for everything together; then the game starts with the copies there are
+#define MAP_LIMIT_SMALL_MS 1500 // on an Old 3DS, where each call takes longer and nobody counts on a quick start
 #define COLOUR 0x4000u // backing memory starts at a multiple of this, for the same reason
 
 // --- libctru heap placement -------------------------------------------------
@@ -46,33 +47,76 @@ u32 __ctru_heap, __ctru_linear_heap;
 __attribute__((weak)) u32 __ctru_heap_size = 0;                      // 0: all that is left
 __attribute__((weak)) u32 __ctru_linear_heap_size = 24 * 1024 * 1024;
 
+// An Old 3DS gives an application 64 MB, a New one 124. Its textures and sound need less than 4 MB of the linear memory.
+#define SMALL_LIMIT (100 * 1024 * 1024)
+#define SMALL_LINEAR (8 * 1024 * 1024)
+static bool sSmall;
+
 // ROM span + low regions + room for memory the services allocate later.
 #define HEAP_RESERVE (GBAMAP_ROM_SPAN + 0x64000u + 0x200000u)
+
+static char *add(char *to, const char *text) {
+    while (*text) *to++ = *text++;
+    return to;
+}
+
+static char *add_hex(char *to, u32 v) {
+    for (int i = 28; i >= 0; i -= 4) *to++ = "0123456789ABCDEF"[v >> i & 15];
+    return to;
+}
+
+// Nothing can be shown yet, so at least a line on the SD card, where the log of an Old 3DS is. No printf and no
+// malloc: the C library is not ready either. The console then says that the program has stopped.
+static void refused(const char *what, Result r, u32 limit, u32 used) {
+    static char s[200];
+    Handle f;
+    u64 at = 0;
+    u32 n;
+    if (R_SUCCEEDED(srvInit()) && R_SUCCEEDED(fsInit())) {
+        FS_Archive sd;
+        if (R_SUCCEEDED(FSUSER_OpenArchive(&sd, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) { // else there is no card
+            FSUSER_CreateDirectory(sd, fsMakePath(PATH_ASCII, "/3ds"), 0);
+            FSUSER_CreateDirectory(sd, fsMakePath(PATH_ASCII, "/3ds/katam"), 0);
+            if (R_SUCCEEDED(FSUSER_OpenFile(&f, sd, fsMakePath(PATH_ASCII, "/3ds/katam/old3ds.txt"), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+                FSFILE_GetSize(f, &at);
+                char *e = add(add(s, "\nSTOPPED before the first page, E0: "), what);
+                e = add_hex(add(e, " refused, result "), (u32)r);
+                e = add_hex(add(e, ". Bytes for a program (hex) "), limit);
+                e = add(add_hex(add(e, ", used "), used), "\n");
+                FSFILE_Write(f, &n, at, s, (u32)(e - s), FS_WRITE_FLUSH);
+                FSFILE_Close(f);
+            }
+            FSUSER_CloseArchive(sd);
+        }
+    }
+    svcBreak(USERBREAK_PANIC);
+}
 
 void __system_allocateHeaps(void) {
     ResourceLimitType type = RESLIMIT_COMMIT;
     s64 limit = 0, used = 0;
     Handle rl = 0;
-    if (R_FAILED(svcGetResourceLimit(&rl, CUR_PROCESS_HANDLE))) svcBreak(USERBREAK_PANIC);
+    Result r = svcGetResourceLimit(&rl, CUR_PROCESS_HANDLE);
+    if (R_FAILED(r)) refused("resource limit", r, 0, 0);
     svcGetResourceLimitLimitValues(&limit, rl, &type, 1);
     svcGetResourceLimitCurrentValues(&used, rl, &type, 1);
     svcCloseHandle(rl);
 
+    sSmall = limit < SMALL_LIMIT;
+    if (sSmall && __ctru_linear_heap_size > SMALL_LINEAR) __ctru_linear_heap_size = SMALL_LINEAR;
     u32 avail = (u32)(limit - used) & ~0xFFFu;
     u32 fixed = HEAP_RESERVE + PAGE_UP(__ctru_linear_heap_size);
     __ctru_linear_heap_size = PAGE_UP(__ctru_linear_heap_size);
-    if (avail < fixed + 0x400000u) svcBreak(USERBREAK_PANIC); // not in 124 MB mode
+    if (avail < fixed + 0x400000u) refused("too little memory, start", 0, (u32)limit, (u32)used);
     u32 heap = avail - fixed;
     if (__ctru_heap_size && PAGE_UP(__ctru_heap_size) < heap) heap = PAGE_UP(__ctru_heap_size);
     if (heap > OS_HEAP_AREA_END - GBAMAP_HEAP_BASE) heap = OS_HEAP_AREA_END - GBAMAP_HEAP_BASE;
     __ctru_heap_size = heap;
 
-    if (R_FAILED(svcControlMemory(&__ctru_heap, GBAMAP_HEAP_BASE, 0, heap,
-                                  MEMOP_ALLOC, MEMPERM_READWRITE)))
-        svcBreak(USERBREAK_PANIC);
-    if (R_FAILED(svcControlMemory(&__ctru_linear_heap, 0, 0, __ctru_linear_heap_size,
-                                  MEMOP_ALLOC_LINEAR, MEMPERM_READWRITE)))
-        svcBreak(USERBREAK_PANIC);
+    r = svcControlMemory(&__ctru_heap, GBAMAP_HEAP_BASE, 0, heap, MEMOP_ALLOC, MEMPERM_READWRITE);
+    if (R_FAILED(r)) refused("heap", r, (u32)limit, (u32)used);
+    r = svcControlMemory(&__ctru_linear_heap, 0, 0, __ctru_linear_heap_size, MEMOP_ALLOC_LINEAR, MEMPERM_READWRITE);
+    if (R_FAILED(r)) refused("linear memory", r, (u32)limit, (u32)used);
     mappableInit(OS_MAP_AREA_BEGIN, OS_MAP_AREA_END);
     fake_heap_start = (char *)__ctru_heap;
     fake_heap_end = fake_heap_start + heap;
@@ -184,8 +228,9 @@ static bool map_again(u32 base, const void *backing, u32 size, bool known_free, 
     return R_SUCCEEDED(*rc) && is_mapped(base, size);
 }
 
+static int limit_ms(void) { return sSmall ? MAP_LIMIT_SMALL_MS : MAP_LIMIT_MS; }
 static bool out_of_time(void) {
-    return svcGetSystemTick() - sStarted >= (u64)MAP_LIMIT_MS * (SYSCLOCK_ARM11 / 1000);
+    return svcGetSystemTick() - sStarted >= (u64)limit_ms() * (SYSCLOCK_ARM11 / 1000);
 }
 
 // Copies of mirror i, upwards from the last one that is there, until `end` or, if `timed`,
@@ -237,7 +282,7 @@ static void map_extras(GbamapRoute route, bool zero_page) {
     if (stopped) {
         size_t n = strlen(sWarning);
         snprintf(sWarning + n, sizeof sWarning - n, "Mirrors: stopped after %d ms with EWRAM %d of 64, IWRAM %d of 512. ",
-                 MAP_LIMIT_MS, gbamap_copies(GBAMAP_EWRAM), gbamap_copies(GBAMAP_IWRAM));
+                 limit_ms(), gbamap_copies(GBAMAP_EWRAM), gbamap_copies(GBAMAP_IWRAM));
     }
     if (!zero_page) return;
     // Neither Luma nor libctru documents whether the kernel accepts address 0.

@@ -1,6 +1,7 @@
 #include "menu_music.h"
 #include "diag.h"
 #include "input.h"
+#include "platform.h"
 #include "sound.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -161,7 +162,7 @@ void menu_music_start(const uint8_t *data, size_t size) {
     rom = data, rom_size = size;
     __atomic_store_n(&quit, false, __ATOMIC_RELEASE);
     LightEvent_Init(&wake, RESET_ONESHOT);
-    thread = threadCreate(run, NULL, 0x4000, prio - 1, 2, false); // before the SD card's thread, which can wait
+    if (platform_is_new3ds()) thread = threadCreate(run, NULL, 0x4000, prio - 1, 2, false); // before the SD card's thread, which can wait
     if (!thread) thread = threadCreate(run, NULL, 0x4000, prio + 1, -2, false);
 }
 
@@ -192,8 +193,6 @@ void menu_sound_play(MenuSound s) {
     *b = (ndspWaveBuf){.data_pcm16 = sound[s].pcm, .nsamples = sound[s].n};
     ndspChnWaveBufAdd(id, b);
 }
-
-uint32_t menu_music_gaps(void) { return gaps; }
 
 void menu_music_exit(void) { // after the DSP has stopped
     linearFree(sounds);

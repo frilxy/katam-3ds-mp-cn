@@ -14,11 +14,10 @@ static WidePicture sPicture;
 
 void WideTestInit(int on) { PpuWideInit(); PpuWideSet(on); }
 void WideTestSet(int on) { PpuWideSet(on); }
-void WideTestAhead(int on) { gWideTestNoAhead = !on; }
-void WideTestNotesFull(int on) { gWideTestNotesFull = on; }
-extern int gWideTestAhead;
-void PpuWideAheadFrame(void);
-void WideTestForget(void) { int mode = gWideTestAhead; gWideTestAhead = 0; PpuWideAheadFrame(); gWideTestAhead = mode; } // the frames before
+// The game creates and removes objects by the wide picture (1), or by the original view (0), in rooms entered from now on.
+extern unsigned char gPortWideView;
+unsigned char gWideTestSession; // what level.c sees as gPortSession, see wide.mk
+void WideTestRule(int wide) { gPortWideView = gWideTestSession = wide; }
 void WideTestWorld(int on) { gWideTestWorldOnly = on == 1; gWideTestDisplayOnly = on == 2; } // 0: everything
 const WidePicture *WideTestPicture(void) { PpuWidePicture(&sPicture); return &sPicture; }
 const WideStats *WideTestStats(void) { return PpuWideStats(); }
@@ -215,3 +214,8 @@ const void *WideTestScene(void) { return PpuWideLastScene(); }
 int WideTestSceneSize(void) { return sizeof(PpuWideScene); }
 const void *PpuWideTestNoteList(int *size, int *count, int *kept, uint32_t *frame);
 const void *WideTestNoteList(int *info) { return PpuWideTestNoteList(info, info + 1, info + 2, (uint32_t *)info + 3); }
+// Objects behind the walls. 0: nothing is cut, 1: as it should be, 2: what would be cut is left out.
+extern int gWideTestWalls;
+void WideTestWalls(int how) { gWideTestWalls = how; }
+bool PpuWideTestWall(int x, int y);
+int WideTestWall(int x, int y) { return PpuWideTestWall(x, y); } // has the wall a colour there?

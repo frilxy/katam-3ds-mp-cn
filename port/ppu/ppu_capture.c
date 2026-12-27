@@ -16,6 +16,19 @@ void ppu_capture_line(PpuLine *l, const volatile void *io, uint16_t dispcnt, con
     l->ay[1] = ay[1];
 }
 
+void ppu_capture_fill(PpuCapture *c) {
+    if (c->same != PPU_LINES_SAME) return;
+    c->same = PPU_LINES_FILLED;
+    for (int y = 1; y < PPU_H; y++) {
+        c->line[y] = c->line[y - 1];
+        c->line[y].io[3] = (uint16_t)y; // VCOUNT
+        for (int b = 0; b < 2; b++) {
+            c->line[y].ax[b] += (int16_t)c->line[y].io[17 + b * 8]; // what the affine backgrounds move by
+            c->line[y].ay[b] += (int16_t)c->line[y].io[19 + b * 8];
+        }
+    }
+}
+
 void ppu_capture_memory(PpuCapture *c, const void *vram, const void *pal, const void *oam) {
     memcpy(c->pal, pal, sizeof c->pal);
     memcpy(c->oam, oam, sizeof c->oam);

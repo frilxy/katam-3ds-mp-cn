@@ -30,8 +30,8 @@ AccessControlInfo:
     - DirectSdmc
 
   # New 3DS: 124 MB for the app, 804 MHz, L2 cache, and the third core (used
-  # for writing saves). SystemMode is what an Old 3DS would get; the program
-  # itself then refuses politely.
+  # for writing saves). SystemMode is what an Old 3DS gets: there the program
+  # offers a test only (source/console/old3ds.h).
   SystemMode              : 64MB
   SystemModeExt           : 124MB
   CpuSpeed                : 804MHz

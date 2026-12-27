@@ -13,8 +13,6 @@
 //   node wide_state.js empty [seed] [frames]     frames without any sprite, also drawn afterwards
 //   node wide_state.js switch [seed] [frames]    the wide view on and off at any time, also between frames that
 //                                                are not drawn and replays: always the picture drawn last
-//   node wide_state.js full [seed] [frames]      no note left for objects shown early: they are missing, and
-//                                                nothing else in the picture changes
 'use strict';
 const { Wide, players, doors, tourist } = require('./wide.js');
 const [mode, seed = 1, count = 3000] = [process.argv[2], ...process.argv.slice(3).map(Number)];
@@ -150,7 +148,6 @@ async function latency() {
 }
 async function jump() {
     const a = await Wide.open(1), b = await Wide.open(1), next = players(seed), slot = seed % 4, list = [];
-    for (const x of [a, b]) x.m._WideTestAhead(0);
     a.start(15, slot, seed);
     b.start(15, slot, seed);
     const tour = tourist(seed, doors(a)), size = a.m._KatamStateSize(), at = a.save(), to = b.save();
@@ -300,28 +297,4 @@ async function switching() {
     console.log(`ok switch: seed ${seed}, ${count} frames, ${switches} switches, ${waited} frames not drawn, ${replayed} replayed; always the picture drawn last`);
 }
 
-async function full() {
-    const a = await Wide.open(1), b = await Wide.open(1), next = players(seed);
-    for (const x of [a, b]) x.start(15, seed % 4, seed);
-    const tour = tourist(seed, doors(a));
-    let frames = 0, shown = 0;
-    for (let f = 0; f < count; f++) {
-        const k = next(), off = f % 3 === 2;
-        tour([a, b]);
-        a.m._WideTestNotesFull(+off);
-        b.m._WideTestAhead(+!off);
-        for (const x of [a, b]) x.frame(k, 0, 0);
-        if (!off) continue;
-        const p = image(a);
-        if (!same(p, image(b))) fail('seed', seed, 'frame', f, 'room', a.room(), 'another picture', p.reason);
-        frames += p.reason === 'ok';
-        // The same frame with them, to know that there were any.
-        a.m._WideTestNotesFull(0);
-        const before = Buffer.from(p.bytes);
-        a.m._WideTestRedraw();
-        shown += !image(a).bytes.equals(before);
-    }
-    if (!shown) fail('no object was shown early');
-    console.log(`ok full: seed ${seed}, ${frames} wide frames, ${shown} of them with objects shown early; the rest of the picture stays`);
-}
-({ state, full, rollback, latency, still, jump, empty, bottom, switch: switching })[mode]();
+({ state, rollback, latency, still, jump, empty, bottom, switch: switching })[mode]();

@@ -14,7 +14,6 @@ const [file, seed = 1, frames = 6000, every = 100, room = 1] = [process.argv[2],
         tour([c]);
         c.frame(next(), 0, 0);
         if (f % every || c.m._WideTestIsRoom() !== room) continue;
-        c.m._WideTestForget(); // the model does not know the frames before
         c.m._WideTestRedraw();
         const p = c.picture();
         const at = c.m._WideTestScene(), m = c.m.HEAPU8;

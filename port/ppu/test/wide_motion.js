@@ -32,7 +32,6 @@ const KIRBY = 0x02020EE0, LEVEL = 0x02023530, PROPS = 0x089331AC, RIGHT = 0x10, 
     // Before the artwork comes its mirror image, at the end of the second copy.
     const behind = (x) => { const size = (c.m._WideTestFarSize() >> 16) * 16; return x >= size - 14 && x < size ? x - size : x; };
     const note = (k, fail, text) => { tried[k]++; if (fail) { bad[k]++; where[k] = where[k] || text; } };
-    c.m._WideTestAhead(0); // these have no place in the game's memory to compare with
     c.start(1, 0, 1);
     for (let i = 0; i < 60; i++) c.frame([0, 0, 0, 0], 0, 0);
     const start = c.save();

@@ -6,7 +6,8 @@
 'use strict';
 const fs = require('fs');
 const R = require('./around_rom.js'), F = require('./around_fill.js');
-const HAND = require('./around_hand.js');
+const HAND = require('./around_hand.js'), WALLS = require('./around_walls.js');
+const FIT = require('./around_edge.js');
 const EDGE = 6; // PPU_AROUND in blocks
 
 const small = F.rooms.filter(F.isSmall);
@@ -15,7 +16,12 @@ function make(part, parts) {
     return [...small].sort((a, b) => size(b) - size(a) || a.id - b.id).filter((r, i) => i % parts === part).map((r) => {
         if (!families.has(r.tilesAt)) families.set(r.tilesAt, F.family(r.tilesAt));
         const { cells, report, side, top } = F.fill(families.get(r.tilesAt), r, HAND.of(r));
-        return { id: r.id, side, top, cells, report };
+        const out = WALLS.walls[r.id] ? WALLS.build(families.get(r.tilesAt), r, spread(pieces(r.tilesAt, cells))) : { cells, report };
+        F.lay(families.get(r.tilesAt), r, out.cells, HAND.repairs[r.id]);
+        const edge = HAND.edges[r.id] || {};
+        FIT.fit(r, out.cells, new Set(), edge.pick);
+        F.lay(families.get(r.tilesAt), r, out.cells, edge.lay);
+        return { id: r.id, side, top, ...out };
     });
 }
 
@@ -82,14 +88,72 @@ function pieces(tilesAt, cells) {
     return out;
 }
 
+// The blocks of these pieces, as one reads them from the table. The walls start from them: which of several equal
+// blocks is meant decides what else goes well with it.
+function spread(list) {
+    return list.flatMap((p) => Array.from({ length: p.w * p.h }, (_, i) => {
+        const u = i % p.w, v = (i - u) / p.w;
+        return { x: p.x + u, y: p.y + v, room: p.room, sx: p.flip ? p.sx + p.w - 1 - u : p.sx + u, sy: p.sy + v, flip: p.flip };
+    }));
+}
+
+// Where an object that leaves the room goes behind something: ground and rock, not plants, water or clouds. A block is
+// ground when it is that in most places where rooms with these tiles have it: single ones are different, as at
+// invisible walls. The rounded edge of the rock may stick out into the open block beside or below it: that one counts
+// too, unless there is more in it.
+// One bit for each block, the lowest first: row by row from EDGE above the room to its row 0, from EDGE to the left to
+// EDGE to the right. Then for each other row EDGE + 1 blocks at the left end and as many at the right end.
+const REACH = 6; // pixels that an edge sticks out
+const NEVER = F.CLASS[28], hard = (kind) => (R.attr(kind) & 0x200) !== 0 && F.CLASS[kind] !== NEVER;
+const GROUNDS = new Map();
+function grounds(tilesAt) { // how often a block is ground, and how often it is there
+    if (!GROUNDS.has(tilesAt)) {
+        const n = new Map();
+        for (const { s } of holders(tilesAt)) for (let y = 0; y < s.bh - F.FILLER; y++) for (let x = 0; x < s.bw; x++) for (const flip of [0, 1]) {
+            const k = block(s, x, y, flip);
+            if (!n.has(k)) n.set(k, [0, 0]);
+            n.get(k)[0] += hard(s.kind[y * s.bw + x]);
+            n.get(k)[1]++;
+        }
+        GROUNDS.set(tilesAt, n);
+    }
+    return GROUNDS.get(tilesAt);
+}
+function solid(id, cells) {
+    const r = R.room(id), n = grounds(r.tilesAt), put = new Map(cells.map((c) => [c.x + ',' + c.y, c]));
+    const inside = (x, y) => x >= 0 && x < r.bw && y >= 0;
+    const look = (x, y) => { const c = put.get(x + ',' + y); return c ? block(R.room(c.room), c.sx, c.sy, c.flip) : inside(x, y) ? block(r, x, y, 0) : '0,0,0,0'; };
+    const ground = (x, y) => {
+        const k = look(x, y), [a, b] = n.get(k) || [0, 1];
+        return k !== '0,0,0,0' && a * 2 > b && (!inside(x, y) || put.has(x + ',' + y) || hard(r.kind[y * r.bw + x]));
+    };
+    const edge = (x, y) => {
+        const left = ground(x - 1, y), right = ground(x + 1, y), over = ground(x, y - 1), t = look(x, y).split(',');
+        let any = false;
+        if (inside(x, y) || !(left || right || over)) return false;
+        for (let i = 0; i < 256; i++) {
+            const u = i & 15, v = i >> 4;
+            if (R.pixel(r, +t[(v >> 3) * 2 + (u >> 3)], u & 7, v & 7) < 0) continue;
+            if (!(left && u < REACH || right && u >= 16 - REACH || over && v < REACH)) return false;
+            any = true;
+        }
+        return any;
+    };
+    const bits = [], add = (x, y) => bits.push(y < r.bh && (ground(x, y) || edge(x, y)) ? 1 : 0);
+    for (let y = -EDGE; y < 1; y++) for (let x = -EDGE; x < r.bw + EDGE; x++) add(x, y);
+    for (let y = 1; y < r.bh; y++) for (const from of [-EDGE, r.bw - 1]) for (let x = 0; x <= EDGE; x++) add(from + x, y);
+    return Array.from({ length: Math.ceil(bits.length / 8) }, (_, i) => bits.slice(i * 8, i * 8 + 8).reduce((a, b, j) => a | b << j, 0));
+}
+
 function table(list) {
     list.sort((a, b) => a.id - b.id);
-    const rooms = [], sources = [], all = [], first = [];
+    const rooms = [], sources = [], all = [], first = [], ground = [];
     let map = 4, unpacked = 0;
     for (const { id, cells } of list) {
         const r = R.room(id), by = new Map();
         for (const p of pieces(r.tilesAt, cells)) { if (!by.has(p.room)) by.set(p.room, []); by.get(p.room).push(p); }
-        rooms.push(`{${id}, ${r.w}, ${r.h}, ${sources.length}, ${by.size}}`);
+        rooms.push(`{${id}, ${r.w}, ${r.h}, ${sources.length}, ${by.size}, ${ground.length}}`);
+        ground.push(...solid(id, cells));
         let sum = 0;
         for (const [from, l] of [...by].sort((a, b) => a[0] - b[0])) {
             const s = R.room(from), rows = Math.max(...l.map((p) => p.sy + p.h)) * 2, bytes = rows * s.w * 2;
@@ -107,7 +171,7 @@ function table(list) {
         unpacked = Math.max(unpacked, sum);
     }
     const lines = (l, n) => { let s = ''; for (let i = 0; i < l.length; i += n) s += '    ' + l.slice(i, i + n).join(', ') + ',\n'; return s; };
-    console.log(`${rooms.length} rooms, ${sources.length} sources, ${all.length} pieces, ${rooms.length * 10 + sources.length * 12 + all.length * 5} bytes; at most ${unpacked} bytes to unpack for a room, ${map} at once`);
+    console.log(`${rooms.length} rooms, ${sources.length} sources, ${all.length} pieces, ${rooms.length * 12 + sources.length * 12 + all.length * 5 + ground.length} bytes; at most ${unpacked} bytes to unpack for a room, ${map} at once`);
     return `// Made by port/ppu/test/around_table.js from the ROM. Only numbers: which piece of which room goes where.
 #define AROUND_ROOMS ${rooms.length}
 #define AROUND_MAP ${map}
@@ -119,6 +183,8 @@ static const u32 kAroundFirst[] = {
 ${lines(first, 20)}};
 static const struct AroundPiece kAroundPiece[] = {
 ${lines(all, 10)}};
+static const u8 kAroundSolid[] = {
+${lines(ground, 40)}};
 `;
 }
 
@@ -128,4 +194,4 @@ if (require.main === module) {
     else if (a !== undefined) fs.writeFileSync(out, JSON.stringify(make(+a, +rest[0])));
     else fs.writeFileSync(out, table(make(0, 1)));
 }
-module.exports = { make, table, pieces, small };
+module.exports = { make, table, pieces, spread, solid, small };

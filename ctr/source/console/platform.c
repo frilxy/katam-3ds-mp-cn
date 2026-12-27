@@ -12,8 +12,9 @@
 #include <string.h>
 
 bool platform_is_new3ds(void) {
-    bool is_new = false;
-    return R_SUCCEEDED(APT_CheckNew3DS(&is_new)) && is_new;
+    static bool known, is_new; // first asked by main(), before there are other threads
+    if (!known) known = true, is_new = R_SUCCEEDED(APT_CheckNew3DS(&is_new)) && is_new;
+    return is_new;
 }
 
 u64 platform_ms(void) { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000); }
@@ -192,8 +193,10 @@ bool writer_init(void) {
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     LightEvent_Init(&wake, RESET_ONESHOT);
-    thread = threadCreate(writer, NULL, 0x4000, prio, 2, false); // New 3DS extra core, if allowed
-    if (!thread) thread = threadCreate(writer, NULL, 0x4000, prio + 1, -2, false); // else behind the game
+    if (platform_is_new3ds()) thread = threadCreate(writer, NULL, 0x4000, prio, 2, false); // New 3DS extra core, if allowed
+    // Else on the game's core. On an Old 3DS before the game: there a picture may take longer than a refresh, and then the
+    // game never sleeps. The writer itself mostly waits for the card.
+    if (!thread) thread = threadCreate(writer, NULL, 0x4000, platform_is_new3ds() ? prio + 1 : prio - 1, -2, false);
     return thread != NULL;
 }
 

@@ -6,6 +6,7 @@
 struct AroundRoom {
     u16 room, w, h;      // w, h: tiles
     u16 source, sources; // the rooms that its pieces come from: kAroundSource
+    u16 solid;           // in kAroundSolid
 };
 struct AroundSource {
     u16 room, pieces;
@@ -26,16 +27,18 @@ static const struct AroundRoom kAroundRoom[1];
 static const struct AroundSource kAroundSource[1];
 static const struct AroundPiece kAroundPiece[1];
 static const u32 kAroundFirst[1];
+static const u8 kAroundSolid[1];
 #endif
 
 #define MOST_W 320
 #define MOST_H 224
-#define OWN 2
+#define OWN PPU_AROUND_OWN
 
 static struct {
     u16 room, w, h;
     bool8 any, known;
-    // The outermost block of the room is included: OWN tiles.
+    const u8 *solid; // see PpuWideAroundSolid()
+    // The outermost tile of the room is included.
     u16 above[PPU_AROUND + OWN][PPU_AROUND + MOST_W + PPU_AROUND];
     u16 beside[2][MOST_H][PPU_AROUND + OWN];
     // The room's own tiles in the same places, as they were when the room was entered.
@@ -127,6 +130,7 @@ static bool32 Enter(const u16 *map)
 
     if (r == NULL || r->w != sKept.w || r->h != sKept.h || r->w > MOST_W || r->h > MOST_H)
         return FALSE;
+    sKept.solid = &kAroundSolid[r->solid];
     memset(sKept.above, 0, sizeof sKept.above);
     memset(sKept.beside, 0, sizeof sKept.beside);
     for (i = r->source; i < r->source + r->sources; i++) {
@@ -166,6 +170,24 @@ u16 PpuWideAroundCell(int x, int y)
     const u16 *at = Place(x, y);
 
     return at != NULL ? *at : 0;
+}
+
+// A bit for each block, the lowest first: the rows down to the room's row 0, then both ends of the other rows.
+#define EDGE (PPU_AROUND / 2)
+bool32 PpuWideAroundSolid(int x, int y)
+{
+    int w = sKept.w / 2, at;
+
+    if (!sKept.known || x < -PPU_AROUND || x >= sKept.w + PPU_AROUND || y < -PPU_AROUND || y >= sKept.h
+        || (x > 0 && x < sKept.w - 1 && y > 0))
+        return FALSE;
+    x >>= 1;
+    y >>= 1;
+    if (y < 1)
+        at = (y + EDGE) * (w + 2 * EDGE) + x + EDGE;
+    else
+        at = (EDGE + 1) * (w + 2 * EDGE) + (y - 1) * 2 * (EDGE + 1) + (x < 1 ? x + EDGE : x - (w - 1) + EDGE + 1);
+    return sKept.solid[at >> 3] >> (at & 7) & 1;
 }
 
 u16 PpuWideAroundOwn(int x, int y, u16 cell)

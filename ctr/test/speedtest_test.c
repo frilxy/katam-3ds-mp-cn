@@ -40,7 +40,6 @@ static struct {
 } f;
 
 const bool app_is_stub = false;
-const char app_name[] = "fake";
 #define SOUND 0.1
 static void spend(double ms) { f.now += (uint64_t)(ms * 1000 + 0.5); }
 
@@ -114,15 +113,15 @@ static void show_picture(const AppPicture *p) {
 }
 static void picture_ticks(uint32_t *convert, uint32_t *flush) { *convert = 30, *flush = 10; }
 static bool renderer(void) { CHECK(!f.was_wide && !f.by_hand); renders++; return true; }
+static SpeedHost host;
 static int attempts = 4; // before a scene is reached
 static bool scene(int i) {
-    CHECK(i >= 0 && i < SPEED_SCENES);
+    CHECK(i >= 0 && i < SPEED_SCENES + host.heavy);
     f.scene = i;
     return ++f.scene_calls % attempts == 0;
 }
 
 static uint8_t rom[4];
-static SpeedHost host;
 static SpeedGame game;
 
 static void reset(void) {
@@ -361,6 +360,8 @@ static void test_refusals(void) {
     CHECK(starts(0, "Classic view: PASS") && starts(1, "Wide view not included") && !log_text[0]);
 }
 
+static bool never_heavy(int i) { return i < SPEED_SCENES && scene(i); }
+
 // Scenes reached late, at any point of a block: every block is still whole.
 static void test_late_scenes(void) {
     for (attempts = 1; attempts <= 250; attempts += 3) {
@@ -371,6 +372,105 @@ static void test_late_scenes(void) {
         CHECK(logged(", 3.04 ms a frame") && logged("PASS"));
     }
     attempts = 4;
+}
+
+// The heavy scenes come last and have numbers of their own: all the others stay the same.
+static void with_heavy(void) {
+    host.heavy = 3, host.heavy_name[0] = "Room 918", host.heavy_name[1] = "Rooms A", host.heavy_name[2] = "Rooms B";
+    f.wide_scenes |= 7 << SPEED_SCENES;
+}
+
+static void test_heavy(void) {
+    static char without[sizeof log_text];
+    reset();
+    f.busy_scene = 8; // one of them, twice as slow
+    double before = run_all();
+    strcpy(without, log_text);
+    reset();
+    f.busy_scene = 8;
+    with_heavy();
+    double after = run_all();
+    CHECK(after > before + 5 && after < before + 25);
+    // Every line of the test without them is there, in the same order, but for the time spent and the memory.
+    char *at = log_text;
+    for (char *line = strtok(without, "\n"); line; line = strtok(NULL, "\n")) {
+        char *found = strstr(at, line);
+        if (!found) printf("missing: %s\n", line);
+        CHECK(found && found >= at);
+        at = found + strlen(line);
+    }
+    CHECK(logged("Then 3 heavy scenes") && logged("Room 918: frame, 400x240") && logged("Room 918: frame, classic"));
+    CHECK(logged("Rollback 12, Room 918, classic 12.04 / 12.04 / 12.04 ms, 40 samples") && logged("Rollback 12, Room 918, wide 13.04 /"));
+    CHECK(logged("Rollback 12, Rooms A, wide 2") && logged("12 frames back, Rooms A, wide: does not fit, -") && logged("12 frames back, Rooms B, wide: fits, +"));
+    CHECK(starts(0, "Classic view: PASS, 12") && starts(1, "Wide view: PASS, 12"));
+    CHECK(shown("Heavy rooms, 12: classic 2/3, wide 2/3") && f.exits == 1 && !logged("WRONG") && !logged("another picture"));
+    // Not reached, in a running game, without the wide view, in a leaky one.
+    reset();
+    with_heavy();
+    host.scene = never_heavy;
+    run_all();
+    CHECK(logged(" scene 8 could not be reached") && logged(" scene 10 could not be reached") && logged("END") && !logged("Heavy rooms, 12: classic"));
+    reset();
+    with_heavy();
+    f.running = true;
+    game = (SpeedGame){.game_running = true};
+    run_all();
+    CHECK(!f.scene_calls && !logged("eavy"));
+    reset();
+    with_heavy();
+    host.wide_set = NULL;
+    run_all();
+    CHECK(shown("Heavy rooms, 12: classic 3/3") && !logged("Rollback 12, Rooms A, wide"));
+    reset();
+    with_heavy();
+    f.leaky = true;
+    run_all();
+    CHECK(logged("WRONG: a replay in a heavy room"));
+    reset();
+    with_heavy();
+    host.emulator = true;
+    run_all();
+    CHECK(logged("Heavy rooms: not judged") && !logged("fits,"));
+    // Everything slow at once: below two minutes.
+    reset();
+    with_heavy();
+    f.frame = 40, f.replay = 30, f.save = f.load = 5, f.wide_extra = 20, f.zero = 900, f.middle_scenes = 4;
+    double slowest = run_all();
+    if (slowest >= 120) printf("%.1f s\n", slowest);
+    CHECK(slowest < 120);
+}
+
+// As an Old 3DS, with the times expected there.
+static void test_old(void) {
+    reset();
+    with_heavy();
+    game.old = true;
+    f.frame = 10, f.replay = 1.5, f.save = 4.6, f.load = 6.5, f.wide_extra = 4;
+    double secs = run_all();
+    if (getenv("SHOW")) printf("%s%.0f s\n", log_text, secs);
+    CHECK(secs > 40 && secs < 120 && !renders);
+    CHECK(shown("As an Old 3DS: 268 MHz, no L2 cache") && starts(0, "Classic view: not even 2 frames back fit") && starts(1, "Wide view: not even 2"));
+    CHECK(logged("AS AN OLD 3DS") && logged("rollbacks of 2, 4, 8 and 12 frames") && !logged("Old way") && !logged("For comparison") && !logged("PASS") && !logged("FAIL"));
+    CHECK(logged("Rollback 2, classic") && logged("Rollback 4, wide") && logged("Rollback 8, classic") && logged("Rollback 12, wide"));
+    CHECK(logged("Rollback 4, Rooms B, classic") && logged("Rollback 4, Rooms B, wide") && shown("Heavy rooms, 4: classic 0/3, wide 0/3"));
+    CHECK(logged(" with 2 frames, ") && logged(" with 12\n") && logged(" clean-ups in its rollbacks of 2, 4, 8 and 12 frames: "));
+    CHECK(logged("A real Old 3DS can only be slower"));
+    reset();
+    game.old = game.real = true;
+    run_all();
+    CHECK(logged("ON AN OLD 3DS.") && shown("On an Old 3DS") && !logged("slowed down") && !logged("can only be slower") && !renders);
+    // With cheaper parts some depths fit: 2 is load + 4 replays + 1 save + the frame, 4 is 6 replays + 2 saves.
+    reset();
+    with_heavy();
+    game.old = true;
+    f.frame = 5, f.replay = 1, f.save = 1, f.load = 1.5, f.wide_extra = 3;
+    run_all();
+    CHECK(starts(0, "Classic view: up to 4 frames back fit") && starts(1, "Wide view: up to 2 frames back fit"));
+    CHECK(shown("Heavy rooms, 4: classic 3/3, wide 0/3"));
+    reset();
+    game.old = host.emulator = true;
+    run_all();
+    CHECK(starts(0, "EMULATOR") && starts(1, "Classic view: not judged") && logged("As an Old 3DS, but nothing") && !logged(" fit\n"));
 }
 
 static bool never(int i) { (void)i; return false; }
@@ -388,9 +488,11 @@ static void test_stuck_scene(void) {
 }
 
 static void test_cancel(void) {
-    for (int own = 0; own < 2; own++)
+    for (int own = 0; own < 3; own++)
         for (int at = 0, over = 0; !over; at += at < 40 ? 1 : 37) {
             reset();
+            if (own) with_heavy();
+            game.old = own == 2;
             if (!own) f.running = true, f.state = 99, game = (SpeedGame){.game_running = true, .wide = true};
             CHECK(!speedtest_start(&host, &game));
             for (int i = 0; i < at && !over; i++) over = !speedtest_step();
@@ -412,6 +514,8 @@ int main(void) {
     test_refusals();
     test_late_scenes();
     test_stuck_scene();
+    test_heavy();
+    test_old();
     test_cancel();
     printf("speed test: all passed, %lu checks\n", checks);
     return 0;

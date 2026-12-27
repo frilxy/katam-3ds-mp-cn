@@ -60,8 +60,6 @@ typedef struct {
 const WideStats *PpuWideStats(void);
 const struct PpuWideScene *PpuWideLastScene(void);
 extern bool gWideTestDisplayOnly; // only the display's own sprites
-extern bool gWideTestNoAhead;   // leaves out what ppu_wide_ahead.h lists
-extern bool gWideTestNotesFull; // there is no note left for it
 extern bool gWideTestWorldOnly; // leaves out the sprites that the classic picture has not got or has elsewhere
 
 #ifdef __cplusplus

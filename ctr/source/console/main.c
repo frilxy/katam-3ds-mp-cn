@@ -19,6 +19,7 @@
 #include "log_draw.h"
 #include "map_draw.h"
 #include "menu_music.h"
+#include "old3ds.h"
 #include "platform.h"
 #include "romload.h"
 #include "screens.h"
@@ -54,6 +55,7 @@ static const SavePaths saves_at = {.own = SAVE_ONLINE, .group = SAVE_GUEST, .sin
 
 static Config cfg;
 static Menu menu;
+static bool old_model; // an Old 3DS: only for a test, see old_start(). Everything it changes asks for this
 static uint8_t *rom;
 static size_t rom_size;
 static uint8_t rom_sha1[20];
@@ -79,7 +81,7 @@ static const char *current_notice(void) {
 // Settings are written when the writer is free, so that changing one in play never waits.
 static bool config_waiting;
 
-static void save_config(void) { config_waiting = true; }
+static void save_config(void) { config_waiting = !old_model; } // there the settings are those of the test
 
 static void config_step(void) {
     if (!config_waiting) return;
@@ -147,6 +149,7 @@ static u64 step_from;
 
 static void start_step(const char *what) {
     u64 now = platform_ms();
+    if (old_model) old3ds_log("%s: %lu", what, (u32)(now - step_from));
     if (steps < 12) step[steps].what = what, step[steps++].ms = (u32)(now - step_from);
     step_from = now;
 }
@@ -232,6 +235,9 @@ static void map_begin(void) {
 
 static void rom_notes(const RomLoad *l) {
     const RomRead *r = &l->read;
+    if (old_model)
+        old3ds_log("ROM: result %d, %u KB; after ms: menu art %lu, menu sound %lu, all read %lu, checked %lu; ms reading %lu, checking %lu; tries again %lu", r->status,
+                   (unsigned)(r->size >> 10), l->art_ms, l->sound_ms, l->all_ms, l->checked_ms, r->read_us / 1000, r->hash_us / 1000, r->retries);
     if (!memory_there) {
         diag_event(DIAG_E_NOTE, (s32)l->prepare_ms, no_memory != NULL, "memory map: ms, 1 = failed");
         diag_event(DIAG_E_NOTE, gamemem_has_mirrors(), gamemem_has_zero_page(), "memory map: mirrors, page at address 0");
@@ -593,7 +599,7 @@ static bool diag_wait; // for diag_ready()
 static void diag_start(void) {
     static const uint8_t build[16] = BUILD_ID;
     char settings[128]; // the log itself adds the measured clock speed
-    snprintf(settings, sizeof settings, "speedup=asked for 804 MHz and L2\nl2_test_ns=%.1f\nversion=%d\n", platform_l2_test(), APP_VERSION);
+    snprintf(settings, sizeof settings, "speedup=%s\nl2_test_ns=%.1f\nversion=%d\n", old_model ? "none, an Old 3DS" : "asked for 804 MHz and L2", platform_l2_test(), APP_VERSION);
     const struct diag_supplier supplier = {.state_capacity = (uint32_t)app_state_size(), .state = diag_state};
     const struct diag_config c = {.dir = DIAG_DIR, .build_hash = build,
                                   .supplier = &supplier, .dev_link = 1, .settings = settings, .on_event = show_event};
@@ -676,6 +682,7 @@ static void play_start(bool online) {
     if (ok && online) {
         NifStart st;
         ok = nif_start_info(&st);
+        if (!ok) snprintf(err, sizeof err, "%s", nif_last_error()[0] ? nif_last_error() : "The online game ended before it began.");
         nif_lobby(&g.lobby);
         if (ok && st.save_len != size) {
             snprintf(err, sizeof err, "The shared save has the wrong size.");
@@ -695,9 +702,11 @@ static void play_start(bool online) {
         if (single.news[0]) notice(single.news);
     }
     t = slow("start: us before the game", t);
+    if (old_model) old3ds_step("the game starts");
     ok = ok && app_init(&in, err, sizeof err);
     t = slow("start: us for the game", t);
     diag_event(DIAG_E_NOTE, online ? in.player_mask : 0, (s32)in.seed, ok ? "game start: people, seed" : "game start failed");
+    if (old_model) old3ds_done(), old3ds_log("%s", ok ? "the game runs" : err), old3ds_play_begin();
     if (!ok) {
         free(g.saved);
         free(g.copy);
@@ -884,7 +893,7 @@ static void draw_play_bottom(const MapInput *touch, float black) {
         ui_leave(&v, g.online ? &g.lobby : NULL);
     } else {
         char hints[80];
-        snprintf(hints, sizeof hints, "X: picture (%s)\nZL+ZR+START+SELECT: log", picture_name[cfg.picture]);
+        snprintf(hints, sizeof hints, "X: picture (%s)\n%s+START+SELECT: log", picture_name[cfg.picture], old_model ? "L+R" : "ZL+ZR");
         ui_players(&v, g.online ? &g.lobby : NULL, g.net.cpu_mask, g.net.ping_ms, report_label(), hints, current_notice());
     }
     int tapped = ui_draw_bottom(&v, touch, g.other_view || black > 0 || faded, black);
@@ -938,7 +947,7 @@ static void draw_map(void) {
     if (say) draw_notice(138, say);
     if (hint) {
         box(20, 88, 280, 64, C2D_Color32(0, 0, 0, 225));
-        text_center(160, 96, 0.5f, WHITE, "ZL + ZR + START + SELECT");
+        text_center(160, 96, 0.5f, WHITE, old_model ? "L + R + START + SELECT" : "ZL + ZR + START + SELECT");
         text_center(160, 116, 0.5f, WHITE, "shows the log, with Report problem");
         text_center(160, 131, 0.5f, WHITE, "and Leave game");
     }
@@ -969,7 +978,7 @@ static bool log_touch(void) {
 static uint16_t read_buttons(void) {
     bool fired;
     input_scan();
-    u32 seen = combo_step(&g.combo, input_held(), KEY_ZL | KEY_ZR, KEY_START | KEY_SELECT, &fired);
+    u32 seen = combo_step(&g.combo, input_held(), old_model ? KEY_L | KEY_R : KEY_ZL | KEY_ZR, KEY_START | KEY_SELECT, &fired);
     if (fired) {
         g.log_view = !g.log_view;
         log_draw_reset();
@@ -1185,6 +1194,12 @@ static bool play_refresh(void) {
     g.worked = !paused;
 
     SoundStats a = sound_stats();
+#ifdef AUTOTEST
+    static int load = -1; // a picture that takes longer than a refresh, as an Old 3DS will have
+    if (load < 0) load = old_model && old3ds_pretend("load");
+    for (u64 until = svcGetSystemTick() + SYSCLOCK_ARM11 / 1000 * 25; load && svcGetSystemTick() < until;) {}
+#endif
+    if (old_model && !paused) old3ds_play((unsigned)n, refreshes, fresh, g.cpu_ms, video_gpu_ms(), a.gaps, picture_name[cfg.picture]);
     diag_count(DIAG_C_AUDIO_FILL, (s32)a.level);
     diag_count(DIAG_C_AUDIO_UNDERRUN, (s32)(a.gaps - g.sound_gaps));
     g.sound_gaps = a.gaps;
@@ -1226,16 +1241,17 @@ static bool play_refresh(void) {
 
 // The results also go into a report, so that they arrive like any other.
 static void speed_test(void) {
+    bool old = input_held() & KEY_L; // before anything waits: hold L when choosing it
     if (!rom_wait(false)) return;
     while (!writer_idle() && wait_picture()) show_view(&last_view, &no_touch, 0); // it measures without other work
     menu_music_stop();
     speedtest_page(&(SpeedGame){.rom = rom, .rom_size = rom_size, .online = nif_state() != NIF_OFF,
-                             .wide = cfg.picture == PICTURE_WIDE});
+                             .wide = cfg.picture == PICTURE_WIDE, .old = old || old_model, .real = old_model});
     for (int i = 0; i < speedtest_line_count(); i++) {
         const char *line = strdup(speedtest_line(i)); // the log keeps the pointer, so this is never freed
         if (line) diag_event(DIAG_E_NOTE, i, 0, line);
     }
-    if (speedtest_line_count()) diag_report("speed test");
+    if (speedtest_line_count()) diag_report(old ? "speed test, as an Old 3DS" : "speed test");
     menu_music_start(rom, rom_size);
     video_forget_refreshes();
 }
@@ -1295,6 +1311,7 @@ static struct {
     uint8_t *save;
     uint32_t refused;
     const char *trouble;
+    bool stale; // the lobby it was for was left
 } begin;
 
 static void begin_files(void) {
@@ -1302,7 +1319,7 @@ static void begin_files(void) {
 }
 
 static void begin_done(void) {
-    if (menu.screen == SCR_LOBBY && nif_state() == NIF_LOBBY) { // else the lobby was left meanwhile
+    if (!begin.stale && menu.screen == SCR_LOBBY && nif_state() == NIF_LOBBY) { // else the lobby was left meanwhile
         host_refused = begin.refused;
         diag_event(DIAG_E_NOTE, begin.from, begin.file, "online game from: 0 = own, 1 = group, 2 = single player, 3 = new; file");
         if (!begin.trouble && !nif_request_start(begin.save, KATAM_SAVE_SIZE)) begin.trouble = "The game could not be started. Try again.";
@@ -1346,7 +1363,7 @@ static bool act(unsigned a) {
         if (link_state() == LINK_OFF) notice("Nothing was forgotten: that needs Wi-Fi.");
         else link_forget();
     }
-    if (a & ACT_CONNECT) join();
+    if (a & ACT_CONNECT) begin.stale = true, join();
     if (a & ACT_LOOK) look_due = true;
     if (a & ACT_REQUEST_START) request_start();
     if (a & ACT_COPY) copy_begin();
@@ -1393,6 +1410,7 @@ static bool menu_frame(void) {
     u32 d = input_down();
     unsigned k = (d & KEY_UP ? MK_UP : 0) | (d & KEY_DOWN ? MK_DOWN : 0) | (d & KEY_A ? MK_A : 0) | (d & KEY_B ? MK_B : 0) |
                  (d & KEY_START ? MK_START : 0);
+    const char *closed = old_model ? "Online play is not open here yet.\nSingle Player and the speed test are." : nif_missing();
     platform_cut_off(); // the menu explains a closed session by itself
     diag_news();
     // Taps came with the last picture. They count for what it showed.
@@ -1407,7 +1425,7 @@ static bool menu_frame(void) {
     else if (!on_question && tapped_on == menu.screen) k |= tap;
     unsigned a = 0;
     const Menu was = menu;
-    if (menu.screen == SCR_ONLINE && nif_missing()) menu_message(&menu, SCR_MAIN, nif_missing());
+    if (menu.screen == SCR_ONLINE && closed) menu_message(&menu, SCR_MAIN, closed);
     else a = menu_update(&menu, &cfg, k, nif_state(), lobby.can_start && !work_busy(), nif_last_error());
     int heard = menu_sound(&was, &menu, &cfg, k, a), here = 0;
     for (int i = 0; menu.screen == SCR_LOBBY && i < APP_PLAYERS; i++) here += lobby.player[i].present;
@@ -1474,6 +1492,149 @@ static void watch(void) {
     }
 }
 
+// --- Old 3DS ------------------------------------------------------------------
+
+// The game is not made for it yet. This is an early test that measures how far away it is. Everything happens
+// step by step on this thread, with a line in the log before each, and nothing goes on after a step that failed.
+
+static bool old_play; // the game was chosen: it begins without the menu
+
+// The menu's pictures, before anything that could fail for good: half a megabyte into ordinary memory, checked and given
+// back. Without them the pages are plain.
+static bool old_look(void) {
+    const RomPart *art = &rom_plan.part[0];
+    uint8_t *to = malloc(rom_plan.rom_size), is[20];
+    int fd = to ? open(ROM_PATH, O_RDONLY) : -1;
+    bool ok = fd >= 0;
+    Sha1 sha;
+    sha1_init(&sha);
+    for (int i = 0; ok && i < art->count; i++) {
+        const RomRange r = art->range[i];
+        ok = lseek(fd, (off_t)r.at, SEEK_SET) == (off_t)r.at && read(fd, to + r.at, r.size) == (ssize_t)r.size;
+        if (ok) sha1_update(&sha, to + r.at, r.size);
+    }
+    if (fd >= 0) close(fd);
+    sha1_final(&sha, is);
+    ok = ok && !memcmp(is, art->sha1, sizeof is) && ui_draw_art(to, rom_plan.rom_size);
+    free(to); // everything was unpacked
+    return ok;
+}
+
+static void old_failed(const char *code, const char *text) {
+    char help[60];
+    old3ds_log("PAGE %s: %s", code, text);
+    snprintf(help, sizeof help, "Code %s. Please send old3ds.txt", code);
+    page("The test cannot go on", text, "Back", NULL, KEY_A, help, KEY_B);
+}
+
+// The memory of the game, the speed of the card, then the ROM. False: a page has said why not.
+static bool old_rom(void) {
+    static bool measured;
+    if (rom_at == ROM_READY) return true;
+    if (!memory_there) {
+        old3ds_step("memory map with Luma3DS");
+        if (old3ds_pretend("E3")) {
+            static char text[256];
+            memory_message("svcMapProcessMemoryEx refused EWRAM at 02000000, result D8E007F6 (pretended)", text, sizeof text);
+            no_memory = text;
+        } else memory_there = memory_map();
+        old3ds_done();
+        if (!memory_there) {
+            old3ds_log("%s", gamemem_error());
+            old_failed("E3", no_memory);
+            return false;
+        }
+        old3ds_log("copies of the memory areas: %s, page at address 0: %s. %s", gamemem_has_mirrors() ? "all" : "NOT ALL", gamemem_has_zero_page() ? "yes" : "NO",
+                   gamemem_warning());
+    }
+    uint8_t *to = gamemem_rom(0x1000000);
+    if (!measured && to) {
+        UiView v;
+        ui_page(&v, "Old 3DS test", "Measuring the SD card", NULL, NULL);
+        show_view(&v, &no_touch, 0);
+        old3ds_step("speed of the SD card");
+        old3ds_card_speed(ROM_PATH, to);
+        old3ds_done();
+        measured = true;
+    }
+    old3ds_step("reading and checking the ROM");
+    rom_begin();
+    music_due = false; // with the menu
+    video_forget_refreshes();
+    while (rom_at == ROM_LOADING) {
+        UiView v;
+        if (!aptMainLoop()) return false;
+        video_wait_refresh();
+        input_scan();
+        ui_page(&v, "Old 3DS test", "Loading the ROM", NULL, "Cancel");
+        v.progress = romload_percent();
+        MapInput t = finger();
+        if (show_view(&v, &t, 0) & MK_B || input_down() & KEY_B) {
+            romload_cancel();
+            old3ds_log("cancelled");
+            return false;
+        }
+        rom_poll();
+    }
+    old3ds_done();
+    if (rom_at == ROM_READY) return true;
+    old_failed("E4", rom_body);
+    return false;
+}
+
+static void old_speed_test(void) {
+    if (!old_rom()) return;
+    old3ds_step("speed test");
+    speedtest_page(&(SpeedGame){.rom = rom, .rom_size = rom_size, .old = true, .real = true});
+    old3ds_done();
+    for (int i = 0; i < speedtest_line_count(); i++) old3ds_log("  %s", speedtest_line(i));
+    video_forget_refreshes();
+}
+
+// Returns when the game was chosen and everything for it is there. False: quit.
+static bool old_start(void) {
+    enum { SPEED, SINGLE, QUIT, ROWS };
+    static const char *const label[ROWS] = {"SPEED TEST", "TRY SINGLE PLAYER", "QUIT"};
+    static const char *const help[ROWS] = {"Two to three minutes. Please do this first", "The classic view. It will be slow", "Back to the HOME Menu"};
+    int cursor = SPEED;
+    show_black(0);
+    old3ds_step("pictures of the menu");
+    bool pictures = old_look();
+    old3ds_done();
+    if (!pictures) old3ds_log("none: the pages stay plain"), simple_look();
+    have_look = true;
+    old3ds_log("the first page");
+    while (aptMainLoop()) {
+        static UiView v;
+        ui_page(&v, "Old 3DS test", "This is an early test. The game is made for the New 3DS and is not ready for this console.\n\n"
+                "The speed test shows what is missing. Online play is not open here yet.", NULL, NULL);
+        v.kind = UI_ROWS, v.rows = ROWS, v.cursor = cursor;
+        for (int i = 0; i < ROWS; i++) snprintf(v.row[i].label, sizeof v.row[i].label, "%s", label[i]);
+        snprintf(v.help, sizeof v.help, "%s", help[cursor]);
+#ifdef AUTOTEST
+        autotest_state(SCR_MESSAGE, false, 0, NULL);
+#endif
+        video_wait_refresh();
+        input_scan();
+        u32 d = input_down();
+        MapInput t = finger();
+        video_begin();
+        int hit = ui_draw(&v, &t, 0);
+        video_end();
+        if (d & KEY_UP) cursor = (cursor + ROWS - 1) % ROWS;
+        if (d & KEY_DOWN) cursor = (cursor + 1) % ROWS;
+        bool chosen = d & KEY_A;
+        if (hit >= UI_ROW && hit < UI_ROW + ROWS) cursor = hit - UI_ROW, chosen = true;
+        if (d & KEY_START || (chosen && cursor == QUIT)) return false;
+        if (!chosen) continue;
+        old3ds_log("chosen: %s", label[cursor]);
+        if (cursor == SPEED) old_speed_test();
+        else if (old_rom()) return old_play = true;
+        video_forget_refreshes();
+    }
+    return false;
+}
+
 static void run(void) {
     while (aptMainLoop()) {
         came_back();
@@ -1498,6 +1659,13 @@ static void run(void) {
         } else {
             if (!look_wait()) return;
             rom_poll();
+            if (old_play) {
+                old_play = false;
+                ui_black(&last_view, 0);
+                menu.screen = SCR_GAME;
+                act(ACT_PLAY_SINGLE);
+                continue;
+            }
             if (rom_at == ROM_BAD ? !rom_problem() : !menu_frame()) return;
         }
     }
@@ -1506,23 +1674,31 @@ static void run(void) {
 int main(void) {
     started_at = step_from = platform_ms();
     bool is_new = platform_is_new3ds();
+    old_model = !is_new;
+    if (old_model) old3ds_begin(), old3ds_step("screens");
     if (is_new) osSetSpeedupEnable(true); // 804 MHz and L2 cache
     if (is_new) rom_begin(); // first of all: everything up to run() goes on beside it
-    if (!video_init() || !ui_draw_init()) {
+    if (!video_init() || !ui_draw_init() || (old_model && old3ds_pretend("E1"))) {
+        if (old_model) old3ds_done(), old3ds_plain_page("E1", "There was no memory for the screens.", "old3ds.txt"), old3ds_end("E1");
         romload_cancel();
         ui_draw_exit();
         video_exit();
         return 1;
     }
-    if (!is_new) {
-        ui_draw_simple();
-        page("New Nintendo 3DS needed",
-             "This game needs the faster processor of the New Nintendo 3DS, New 3DS XL or New 2DS XL. It cannot run on this "
-             "console. Sorry!",
-             NULL, "Quit", KEY_START, NULL, 0);
-        ui_draw_exit();
-        video_exit();
-        return 0;
+    if (old_model) {
+        old3ds_done();
+        if (!old_start()) {
+            romload_cancel();
+            ui_draw_exit();
+            video_exit();
+            old3ds_end("left from the first page");
+#ifdef AUTOTEST
+            autotest_end();
+#endif
+            return 0;
+        }
+        have_look = false; // now with the pictures of the ROM
+        old3ds_step("everything else for the game");
     }
     show_black(0);
     start_step("start: ms for the screens");
@@ -1532,6 +1708,7 @@ int main(void) {
     size_t len;
     config_defaults(&cfg);
     if (file_load(CONFIG_PATH, raw, sizeof raw, &len) == FILE_OK) config_parse(&cfg, raw, len);
+    if (old_model) cfg.picture = PICTURE_BIG, cfg.late_input = false; // never written to the card, see save_config()
 
     static const uint8_t build[16] = BUILD_ID;
     int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "Version %d", APP_VERSION);
@@ -1547,8 +1724,14 @@ int main(void) {
     diag_event(DIAG_E_NOTE, sound_notice != NULL, 0, "sound: 1 = off");
     diag_event(DIAG_E_NOTE, !app_is_stub, CONFIG_PICTURE, "wide view: 1 = from the game library; default picture: 0 wide, 1 classic 1.5x, 2 classic 1x");
     if (!writer_init()) notice("Saving will not work: not enough memory.");
+    if (old_model) {
+        old3ds_done();
+        if (sound_notice) old3ds_log("%s", sound_notice);
+        menu_music_start(rom, rom_size);
+    }
 
     run();
+    if (old_model) old3ds_log("left the menu or closed");
 #ifdef AUTOTEST
     autotest_note("quitting");
 #endif
@@ -1572,7 +1755,8 @@ int main(void) {
     map_draw_exit();
     gamemem_rom_free(rom);
     video_exit();
-    osSetSpeedupEnable(false);
+    if (is_new) osSetSpeedupEnable(false);
+    old3ds_end("closed as it should be");
 #ifdef AUTOTEST
     autotest_end();
 #endif

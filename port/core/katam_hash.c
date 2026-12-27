@@ -90,12 +90,15 @@ static u32 CpuHash(u32 h, const struct Unk_02038590 *a)
     return Words(h, a, 0xE8, 0xF0); // 0xE4 can hold a pointer to a function
 }
 
+// More than there can be: 128 of the original, 28 more and the local ones, whose number differs between consoles.
+#define ALL_TASKS 256
+
 static u32 ObjectsHash(void)
 {
     const struct Task *t = gTaskPtrs[0];
     u32 h = 1, n = 0;
 
-    for (; t != (struct Task *)IWRAM_START && n < MAX_TASK_NUM; t = (struct Task *)(IWRAM_START + t->next), n++) {
+    for (; t != (struct Task *)IWRAM_START && n < ALL_TASKS; t = (struct Task *)(IWRAM_START + t->next), n++) {
         const struct Object *o;
 
         if (t->main != ObjectMain)
@@ -117,7 +120,7 @@ static u32 AttacksHash(void)
     const struct Task *t = gTaskPtrs[0];
     u32 h = 1, n = 0;
 
-    for (; t != (struct Task *)IWRAM_START && n < MAX_TASK_NUM; t = (struct Task *)(IWRAM_START + t->next), n++) {
+    for (; t != (struct Task *)IWRAM_START && n < ALL_TASKS; t = (struct Task *)(IWRAM_START + t->next), n++) {
         const struct ObjectBase *b;
 
         if (t->main == ObjectMain || t->dtor != ObjectBaseDestroy || (uintptr_t)t >= KATAM_LOCAL_TASKS)

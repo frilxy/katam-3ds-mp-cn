@@ -16,14 +16,15 @@ enum {
     BUTTON_H = 30,
     BUTTON_W = (BLOCK_W - GAP) / 2,     // two fill the block; one alone is as wide, in the middle
     BUTTON_Y = H - SPACE - BUTTON_H,    // all else on the bottom screen is centred above it, with or without buttons
-    STAR_IN = 16, STAR_X = SPACE - 4, KIRBY_IN = 28, // room for them at the left end of a bar, within the block
+    STAR_IN = 16, KIRBY_IN = 28,        // room for them at the left end of a bar, within the block
+    STAR_UP = 11,                       // the star is at the upper tip of its bar, both as in the original
     STAGE_Y = BAR_H + SPACE,            // the top screen between the banner and the ground
     STAGE_H = GROUND - SPACE - STAGE_Y,
     PEOPLE_H = MAP_PLAYERS * PITCH - GAP,
     LINE = 16, INK = 12,                // running text: pitch, and height of a capital
     PAD = 10, FRAME_PAD = 18,           // from the edge of a window to the letters, on all sides
 };
-enum { WALK_SHOTS = 10, STAR_SHOTS = 5, SHOT_STAND = 40, SHOT_STAR = 44, CELL = 32 };
+enum { WALK_SHOTS = 10, STAR_SHOTS = 5, STAR_STEPS = 13, SHOT_STAND = 40, SHOT_STAR = 44, CELL = 32 };
 #define PALE RGB5(27, 27, 28)
 #define ALARM RGB5(23, 3, 4)
 #define SUN RGB5(31, 27, 8)
@@ -40,6 +41,7 @@ enum { CELL_X = 160, CELL_Y = 8, CELLS_X = LOW_W / CELL_X, CELLS = CELLS_X * H /
 static uint64_t undrawn, changed; // a bit for each cell. changed: the bottom texture does not have it yet
 static bool fresh; // the page has not been on the screen yet
 static uint32_t frame;
+static int star_step; // which of the STAR_STEPS frames of its round the cursor is in
 static int held; // what the finger is on
 static bool was_down;
 static uint16_t dirty_from[UI_TEX_COUNT], dirty_to[UI_TEX_COUNT];
@@ -58,14 +60,27 @@ static uint32_t chance(uint32_t n) {
 
 static Box cell(int i) { return (Box){i % 8 * CELL, i / 8 * CELL, CELL, CELL}; }
 
-static void draw_star(Box c) { // the cursor without a ROM
+static void draw_star(Box c, int turn) { // the cursor without a ROM, turned to the right by quarters
     for (int y = 0; y < 16; y++) {
         static const uint8_t half[16] = {1, 1, 2, 2, 3, 8, 7, 6, 5, 4, 5, 5, 6, 6, 4, 2};
         for (int x = -half[y]; x < half[y]; x++) {
             bool notch = y > 11 && (x < 0 ? -x : x + 1) < (y - 11) * 2 - 1;
-            if (!notch) put(SPR, c.x + 16 + x, c.y + 9 + y, x == -half[y] || x == half[y] - 1 || !y ? RGB5(31, 21, 4) : WHITE_);
+            int px = x, py = y - 8;
+            for (int i = 0; i < turn; i++) {
+                int was = px;
+                px = -1 - py, py = was;
+            }
+            if (!notch) put(SPR, c.x + 16 + px, c.y + 16 + py, x == -half[y] || x == half[y] - 1 || !y ? RGB5(31, 21, 4) : WHITE_);
         }
     }
+}
+
+static void draw_glow(Box c) { // what flashes up between two pictures of the star
+    for (int y = -16; y < 16; y++)
+        for (int x = -16; x < 16; x++) {
+            int far = (2 * x + 1) * (2 * x + 1) + (2 * y + 1) * (2 * y + 1);
+            if (far < 32 * 32) put(SPR, c.x + 16 + x, c.y + 16 + y, far < 20 * 20 ? WHITE_ : far < 25 * 25 ? RGB5(0, 31, 31) : far < 29 * 29 ? RGB5(0, 20, 31) : RGB5(0, 10, 31));
+        }
 }
 
 static void put_shot(int at, unsigned anim, unsigned variant, int shot, int x, int y, const uint16_t *pal) {
@@ -84,11 +99,14 @@ static void draw_kirby(int s) { // only from the ROM
 }
 
 static void draw_cursor(void) {
+    static const uint8_t from[STAR_SHOTS] = {0, 1, 2, 4, 6}; // the glow is there after every picture of the star
     uint16_t pal[16] = {0};
     if (rom_art) sprite_palette((Anim){ANIM_CURSOR, 2}, pal);
     for (int i = 0; i < STAR_SHOTS; i++) {
-        if (rom_art) put_shot(SHOT_STAR + i, ANIM_CURSOR, 2, i, 0, 0, pal);
-        else wipe(SPR, cell(SHOT_STAR + i)), draw_star(cell(SHOT_STAR + i));
+        Box c = cell(SHOT_STAR + i);
+        if (rom_art) put_shot(SHOT_STAR + i, ANIM_CURSOR, 2, from[i], 0, 0, pal);
+        else if (wipe(SPR, c), i == 1) draw_glow(c);
+        else draw_star(c, i ? i : 1);
     }
 }
 
@@ -545,10 +563,22 @@ static void walk(void) {
     }
 }
 
+// As in the original's own menu: a round takes its 12 frames and one more to begin again, and a cursor that
+// moves is a frame ahead.
+static void turn_star(const UiView *v) {
+    if (!drawn || v->kind != now.kind || !now.rows) {
+        star_step = 0;
+        return;
+    }
+    star_step = star_step < STAR_STEPS - 1 ? star_step + 1 : 0;
+    if (v->cursor != now.cursor && star_step < STAR_STEPS - 1) star_step++;
+}
+
 int ui_update(const UiView *v, const MapInput *touch) {
     int was = held, tapped = UI_NOTHING;
     frame++;
     walk();
+    turn_star(v);
     if (!drawn || memcmp(v, &now, sizeof now) != 0) {
         if (drawn && !redo && v->kind == UI_PLAY && now.kind == UI_PLAY) {
             change_play(v);
@@ -596,11 +626,8 @@ UiList ui_list(bool bottom) {
     add(&l, bottom ? LOW : TOP, (Box){0, 0, bottom ? LOW_W : TOP_W, H}, 0, 0, false);
     if (now.kind == UI_BLACK) return l;
     if (bottom) {
-        static const uint8_t turn[4] = {0, 2, 4, 2}; // up, right, down, left
-        int i = (int)(frame / 10 % 4);
-        if (star_shown()) {
-            add(&l, SPR, cell(SHOT_STAR + turn[i]), STAR_X + (rom_art && i == 3), row_y(now.cursor) + (BAR_H - CELL) / 2, i == 3); // the mirrored one a pixel on: same middle
-        }
+        static const uint8_t shown[STAR_STEPS] = {0, 0, 1, 2, 2, 1, 3, 3, 1, 4, 4, 1, 1}; // the game's own timing
+        if (star_shown()) add(&l, SPR, cell(SHOT_STAR + shown[star_step]), SPACE, row_y(now.cursor) - STAR_UP, false);
         return l;
     }
     if (!rom_art || (now.alert[0] && now.kind != UI_LOBBY)) return l;

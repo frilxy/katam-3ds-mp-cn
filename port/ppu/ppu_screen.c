@@ -57,6 +57,70 @@ typedef struct {
     const PpuScreen *s;
 } Plan;
 
+// Two pixels at once: for a byte of a tile both colours, for tiles without a transparent pixel. A table
+// is made for a palette that many tiles use, and only for this picture.
+enum { PAIR_SETS = 4, PAIR_TABLES = 12, PAIR_WORTH = 48 };
+typedef struct {
+    const uint16_t *pal;        // of the layer: as it is, faded or marked
+    const uint32_t *table[16];
+    uint8_t used[16];
+} Pairs;
+static Pairs sPairs[PAIR_SETS];
+static uint32_t sPairTable[PAIR_TABLES][256] __attribute__((aligned(32)));
+static int sPairSets, sPairTables;
+
+static Pairs *pairs_of(const uint16_t *pal) {
+    for (int i = 0; i < sPairSets; i++) if (sPairs[i].pal == pal) return &sPairs[i];
+    if (sPairSets == PAIR_SETS) return NULL;
+    Pairs *new = &sPairs[sPairSets++];
+    memset(new, 0, sizeof *new);
+    new->pal = pal;
+    return new;
+}
+
+static __attribute__((noinline)) void make_pairs(Pairs *in, uint32_t n) {
+    if (sPairTables == PAIR_TABLES) return;
+    uint32_t *t = sPairTable[sPairTables++];
+    const uint16_t *pal = in->pal + n * 16;
+    in->table[n] = t;
+    for (int b = 0; b < 16; b++) {
+        uint32_t right = (uint32_t)pal[b] << 16;
+        for (int a = 0; a < 16; a++) *t++ = right | pal[a];
+    }
+}
+
+// Whole tiles of four bits, PLAIN: what text_tile() draws. odd: x is.
+INLINE void plain_cells(int odd, const Paint *p, Pairs *pairs, const uint8_t *chars, uint32_t row, int x, const uint16_t *e,
+                        const uint16_t *stop) {
+    uint32_t ones = 0x11111111u;
+    IN_REGISTER(ones);
+    for (uint16_t *q = p->line + x; e < stop; q += 8) {
+        uint32_t c = *e++, off = (c & 0x3FF) * 32 + row, n = c >> 12;
+        if (c == PPU_SCREEN_NO_TILE) continue;
+        if (c & 0x800) off ^= 7 * 4;
+        uint32_t w = *(const Word *)(const void *)(chars + off);
+        if (!w) continue;
+        if (c & 0x400) w = flip4(w);
+        if (LIKELY(!((w - ones) & ~w & ones << 3))) { // no pixel is 0
+            const uint32_t *two = pairs->table[n];
+            if (LIKELY(two)) {
+                if (odd) {
+                    Word *z = (Word *)(void *)(q + 1);
+                    *q = (uint16_t)two[w & 15];
+                    z[0] = two[w >> 4 & 255], z[1] = two[w >> 12 & 255], z[2] = two[w >> 20 & 255];
+                    q[7] = (uint16_t)two[w >> 28];
+                } else {
+                    Word *z = (Word *)(void *)q;
+                    z[0] = two[w & 255], z[1] = two[w >> 8 & 255], z[2] = two[w >> 16 & 255], z[3] = two[w >> 24];
+                }
+                continue;
+            }
+            if (++pairs->used[n] == PAIR_WORTH) make_pairs(pairs, n);
+        }
+        row4(PLAIN, p, (Spot){q, NULL}, w, p->pal + n * 16, 0);
+    }
+}
+
 // Pixels x0 to x1 - 1. Tiles at the ends hang over; the line has room for that at the edges of the
 // picture, and at those of a window the caller cuts them off with a mask.
 INLINE void cells_bg(int kind, int is256, const PpuFrame *f, uint32_t cnt, const PpuScreenTiles *in, int y,
@@ -70,7 +134,16 @@ INLINE void cells_bg(int kind, int is256, const PpuFrame *f, uint32_t cnt, const
     if (end > some) end = some;
     const uint16_t *e = &in->cell[row][col], *stop = &in->cell[row][end];
     int cut = x0 != 0 || x1 != PPU_W;
-    for (x += col * 8; e < stop; e++, x += 8) {
+    x += col * 8;
+    if (kind == PLAIN && !is256 && !cut) {
+        Pairs *pairs = pairs_of(p->pal);
+        if (pairs) {
+            if (x & 1) plain_cells(1, p, pairs, t.chars, t.row, x, e, stop);
+            else plain_cells(0, p, pairs, t.chars, t.row, x, e, stop);
+            return;
+        }
+    }
+    for (; e < stop; e++, x += 8) {
         if (*e == PPU_SCREEN_NO_TILE) continue;
         uint64_t mask = ~0ull;
         if (UNLIKELY(cut)) {
@@ -84,6 +157,20 @@ INLINE void cells_bg(int kind, int is256, const PpuFrame *f, uint32_t cnt, const
     }
 }
 
+// Pixels x to end - 1 of a picture of palette numbers.
+INLINE void numbers(int kind, const Paint *p, const uint8_t *z, int x, int end) {
+    Spot at = spot(kind, p, 0);
+    for (; x < end && (uintptr_t)z & 3; x++) {
+        uint32_t i = *z++;
+        if (i) put(kind, p, at, x, p->pal, i * 2, p->deep);
+    }
+    for (; x + 4 <= end; x += 4, z += 4) row8(kind, p, spot(kind, p, x), 0, *(const Word *)(const void *)z, p->pal, p->deep);
+    for (; x < end; x++) {
+        uint32_t i = *z++;
+        if (i) put(kind, p, at, x, p->pal, i * 2, p->deep);
+    }
+}
+
 INLINE void fill_bg(int kind, const PpuScreenFill *in, int shift, int y, int x0, int x1, const Paint *p) {
     int row = y - in->y, x = in->x + shift, from = x0, to = x1;
     if (in->round_y) row &= in->h - 1;
@@ -91,7 +178,6 @@ INLINE void fill_bg(int kind, const PpuScreenFill *in, int shift, int y, int x0,
     int inside = (unsigned)(row - in->hole_y) < (unsigned)in->hole_h, a = x + in->hole_x, b = a + in->hole_w;
     if (inside && in->round_x) return; // the tiles go round, too
     const uint8_t *px = in->px + row * in->w;
-    Spot at = spot(kind, p, 0);
     if (!in->round_x) {
         if (from < x) from = x;
         if (to > x + in->w) to = x + in->w;
@@ -100,44 +186,129 @@ INLINE void fill_bg(int kind, const PpuScreenFill *in, int shift, int y, int x0,
         int c = part ? (inside && b > from ? b : from) : from, end = !part ? (inside ? (a < to ? a : to) : to) : to;
         if (part && !inside) break;
         if (in->round_x) {
-            for (; c < end; c++) {
-                uint32_t i = px[(c - x) & (in->w - 1)];
-                if (i) put(kind, p, at, c, p->pal, i * 2, p->deep);
+            while (c < end) { // up to where it begins again
+                int q = (c - x) & (in->w - 1), stop = c + in->w - q;
+                if (stop > end) stop = end;
+                numbers(kind, p, px + q, c, stop);
+                c = stop;
             }
         } else {
-            for (const uint8_t *q = px + (c - x); c < end; c++) {
-                uint32_t i = *q++;
-                if (i) put(kind, p, at, c, p->pal, i * 2, p->deep);
-            }
+            numbers(kind, p, px + (c - x), c, end);
         }
     }
 }
 
-INLINE void turned_bg(int kind, const PpuFrame *f, uint32_t cnt, const PpuScreenTurned *in, int y, int x0, int x1,
-                      const Paint *p) {
+// Which cells of a turned background are not empty. Found anew for each picture, from the memory that the
+// picture is drawn from: so it can never be of another one, whatever happened to the memory before.
+typedef struct {
+    int x0, y0, x1, y1;         // all of them are in here
+    uint8_t first[128], end[128]; // in each row
+    uint8_t empty[256];         // tiles: 1: empty, 2: not, 0: not in the map
+    int16_t edge[129];          // if it is only enlarged: the first column of the picture that shows a cell, or one after it
+    int upright;
+} Turned;
+static Turned sTurned[2];
+
+static void look_at_turned(Turned *t, const PpuFrame *f, uint32_t cnt, const PpuScreenTurned *in) {
     const uint8_t *chars = f->vram + (cnt >> 2 & 3) * 0x4000, *map = f->vram + (cnt >> 8 & 31) * 0x800;
-    uint32_t shift = 4 + (cnt >> 14), mask = (128u << (cnt >> 14)) - 1, outside = cnt & 0x2000 ? 0 : ~mask;
+    int cells = 16 << (cnt >> 14);
+    uint32_t none = 0; // four empty cells
+    int some = 0;
+    memset(t->empty, 0, sizeof t->empty);
+    t->x0 = t->y0 = cells, t->x1 = t->y1 = 0;
+    for (int y = 0; y < cells; y++) {
+        int first = cells, end = 0;
+        for (int x = 0; x < cells; x += 4, map += 4) {
+            if (some && *(const Word *)(const void *)map == none) continue;
+            for (int i = 0; i < 4; i++) {
+                uint32_t c = map[i];
+                if (!t->empty[c]) {
+                    const Word *z = (const Word *)(const void *)(chars + c * 64);
+                    int k = 0;
+                    while (k < 16 && !z[k]) k++;
+                    t->empty[c] = k < 16 ? 2 : 1;
+                    if (k == 16) none = c * 0x01010101u, some = 1;
+                }
+                if (t->empty[c] == 1) continue;
+                if (first > x + i) first = x + i;
+                end = x + i + 1;
+            }
+        }
+        t->first[y] = (uint8_t)first, t->end[y] = (uint8_t)end;
+        if (!end) continue;
+        if (first < t->x0) t->x0 = first;
+        if (end > t->x1) t->x1 = end;
+        if (y < t->y0) t->y0 = y;
+        t->y1 = y + 1;
+    }
+    t->upright = !(cnt & 0x2000) && !in->pc && !in->pb && in->pa > 0;
+    if (t->upright) {
+        int32_t cx = in->x, next = 0;
+        int n = 0;
+        for (int x = 0; x < PPU_W && n <= cells; x++, cx += in->pa)
+            while (n <= cells && cx >= next) t->edge[n++] = (int16_t)x, next += 8 << 8;
+        while (n <= cells) t->edge[n++] = PPU_W;
+    }
+}
+
+// The steps n from *from to *to - 1 for which 0 <= c + n * d < size.
+static void within(int32_t c, int32_t d, int32_t size, int *from, int *to) {
+    int a = *from, b = *to;
+    if (d < 0) c = size - 1 - c, d = -d; // from the other end
+    if (!d || c >= size) {
+        if (c < 0 || c >= size) *to = a;
+        return;
+    }
+    if (c < 0) {
+        int n = (-c + d - 1) / d;
+        if (n > a) a = n;
+    }
+    int n = (size - c + d - 1) / d;
+    if (n < b) b = n;
+    *from = a, *to = b < a ? a : b;
+}
+
+INLINE void turned_bg(int kind, const PpuFrame *f, uint32_t cnt, const PpuScreenTurned *in, const Turned *t, int y, int x0,
+                      int x1, const Paint *p) {
+    const uint8_t *chars = f->vram + (cnt >> 2 & 3) * 0x4000, *map = f->vram + (cnt >> 8 & 31) * 0x800;
+    uint32_t shift = 4 + (cnt >> 14), mask = (128u << (cnt >> 14)) - 1;
     int32_t pa = in->pa, pc = in->pc, cx = in->x + in->pb * y + pa * x0, cy = in->y + in->pd * y + pc * x0;
     Spot at = spot(kind, p, 0);
-    if (!pc) { // only enlarged, as the maps are: one row of the background for the whole line
-        uint32_t ty = (uint32_t)(cy >> 8);
-        if (ty & outside) return;
-        ty &= mask;
-        const uint8_t *cells = map + (ty >> 3 << shift), *row = chars + (ty & 7) * 8;
-        for (int x = x0; x < x1; x++, cx += pa) {
-            uint32_t tx = (uint32_t)(cx >> 8);
-            if (tx & outside) continue;
-            tx &= mask;
-            uint32_t i = row[cells[tx >> 3] * 64u + (tx & 7)];
+    if (cnt & 0x2000) { // goes round
+        for (int x = x0; x < x1; x++, cx += pa, cy += pc) {
+            uint32_t tx = (uint32_t)(cx >> 8) & mask, ty = (uint32_t)(cy >> 8) & mask;
+            uint32_t i = chars[map[(ty >> 3 << shift) + (tx >> 3)] * 64u + (ty & 7) * 8 + (tx & 7)];
             if (i) put(kind, p, at, x, p->pal, i * 2, p->deep);
         }
         return;
     }
-    for (int x = x0; x < x1; x++, cx += pa, cy += pc) {
-        uint32_t tx = (uint32_t)(cx >> 8), ty = (uint32_t)(cy >> 8);
-        if ((tx | ty) & outside) continue;
-        tx &= mask;
-        ty &= mask;
+    if (t->upright) { // only enlarged, as the maps are: one row of the background for the whole line
+        uint32_t ty = (uint32_t)(cy >> 8);
+        if (ty > mask) return;
+        const uint8_t *cells = map + (ty >> 3 << shift), *row = chars + (ty & 7) * 8;
+        for (int c = t->first[ty >> 3], end = t->end[ty >> 3]; c < end; c++) {
+            const uint8_t *z = row + cells[c] * 64u;
+            const Word *all = (const Word *)(const void *)z;
+            if (!(all[0] | all[1])) continue;
+            int x = t->edge[c], stop = t->edge[c + 1];
+            if (x < x0) x = x0;
+            if (stop > x1) stop = x1;
+            int32_t from = in->x + pa * x;
+            for (; x < stop; x++, from += pa) {
+                uint32_t i = z[from >> 8 & 7];
+                if (i) put(kind, p, at, x, p->pal, i * 2, p->deep);
+            }
+        }
+        return;
+    }
+    // Only the part of the line where something of the background is.
+    int from = 0, to = x1 - x0;
+    within(cx - (t->x0 << 11), pa, (t->x1 - t->x0) << 11, &from, &to);
+    within(cy - (t->y0 << 11), pc, (t->y1 - t->y0) << 11, &from, &to);
+    if (from >= to) return;
+    cx += pa * from, cy += pc * from;
+    for (int x = x0 + from, stop = x0 + to; x < stop; x++, cx += pa, cy += pc) {
+        uint32_t tx = (uint32_t)cx >> 8, ty = (uint32_t)cy >> 8;
         uint32_t i = chars[map[(ty >> 3 << shift) + (tx >> 3)] * 64u + (ty & 7) * 8 + (tx & 7)];
         if (i) put(kind, p, at, x, p->pal, i * 2, p->deep);
     }
@@ -149,7 +320,7 @@ INLINE void turned_bg(int kind, const PpuFrame *f, uint32_t cnt, const PpuScreen
 #define CELLS(kind, is256) \
     if (s->fill.px && s->fill.bg == bg) fill_bg(kind, &s->fill, s->tiles[bg].shift ? s->tiles[bg].shift[y] : 0, y, x0, x1, p); \
     cells_bg(kind, is256, f, cnt, &s->tiles[bg], y, x0, x1, p)
-#define TURNED(kind) turned_bg(kind, f, cnt, &s->turn[bg - 2], y, x0, x1, p)
+#define TURNED(kind) turned_bg(kind, f, cnt, &s->turn[bg - 2], &sTurned[bg - 2], y, x0, x1, p)
 SCREEN_FN(cells4_plain, PLAIN, CELLS(PLAIN, 0))
 SCREEN_FN(cells4_mix, MIX, CELLS(MIX, 0))
 SCREEN_FN(cells4_deep, DEEP, CELLS(DEEP, 0))
@@ -336,5 +507,8 @@ void ppu_screen_draw(const PpuWideScene *in, const PpuScreen *s, uint16_t *out, 
     if (lp->evb > 16) lp->evb = 16;
     if (lp->evy > 16) lp->evy = 16;
     lp->one_d = io[R_DISPCNT] >> 6 & 1;
+    sPairSets = sPairTables = 0;
+    for (int bg = 2; bg < 4; bg++)
+        if (s->layers & s->turned & 1u << bg && !(io[R_BGCNT + bg] & 0x2000)) look_at_turned(&sTurned[bg - 2], f, io[R_BGCNT + bg], &s->turn[bg - 2]);
     for (int y = 0; y < PPU_H; y++) line(&sWork, &plan, y, out + (size_t)y * stride, y == PPU_H - 1 || stride != PPU_W);
 }

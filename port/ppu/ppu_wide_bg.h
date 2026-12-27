@@ -35,64 +35,129 @@ INLINE void copy_words(Word *o, const uint16_t *from, int n) {
     }
 }
 
-// --- kept tiles of the room -----------------------------------------------
+// Kept tiles are for ppu_wide.c alone, and only for a format with a spare value for HOLE.
+#if defined PPU_WIDE_ROOMS && PPU_FORMAT != PPU_FMT_RGBA5551
+#define KEEPS_ROOM
+// --- two pixels at once -----------------------------------------------------
 
 #define HOLE 0x80008000u // marks pixels without a colour, two at once; not a colour of BGR555
 
-static void keep_tile(PpuWideTileCache *c, const PpuFrame *f, uint32_t slot, uint32_t e, const Word *in) {
-    const uint16_t *pal = f->pal + (e >> 12) * 16;
-    uint16_t *px = c->pixel[slot];
-    uint32_t full = 0, none = 0;
+// For every byte of a tile of 16 colours both pixels. One table for each of the 32 palettes, made in
+// ppu_wide_begin when enough tiles use it, and then right for as long as its colours stay the same.
+typedef struct {
+    uint32_t two[256];
+    uint16_t colour[16]; // it was made from these
+    uint32_t made;
+} __attribute__((aligned(32))) WidePairs;
+
+INLINE int same_colours(const uint16_t *a, const uint16_t *b) {
+    const Word *p = (const Word *)(const void *)a, *q = (const Word *)(const void *)b;
+    return !((p[0] ^ q[0]) | (p[1] ^ q[1]) | (p[2] ^ q[2]) | (p[3] ^ q[3]) | (p[4] ^ q[4]) | (p[5] ^ q[5]) | (p[6] ^ q[6]) |
+             (p[7] ^ q[7]));
+}
+
+static __attribute__((noinline)) const uint32_t *wide_pairs(WidePairs *t, const uint16_t *pal) {
+    uint32_t left[16], *o = t->two;
+    if (t->made && same_colours(t->colour, pal)) return t->two;
+    memcpy(t->colour, pal, sizeof t->colour);
+    t->made = 1;
+    for (int i = 0; i < 16; i++) left[i] = i ? pal[i] : 0x8000;
+    for (int b = 0; b < 16; b++) {
+        uint32_t right = left[b] << 16;
+        for (const uint32_t *l = left; l < left + 16; l += 4, o += 4) {
+            uint32_t p = l[0], q = l[1], r = l[2], v = l[3];
+            o[0] = right | p, o[1] = right | q, o[2] = right | r, o[3] = right | v;
+        }
+    }
+    return t->two;
+}
+
+// --- kept tiles of the room -----------------------------------------------
+
+// What the kept tiles make of the cells of the last picture, and still of this one if neither the cells nor
+// the tiles have changed. Like the kept tiles it is only written in ppu_wide_begin.
+enum { RUN_NONE = 0, RUN_FULL = 0x40, RUN_SOME = 0x80, RUN_LENGTH = 0x3F };
+typedef struct {
+    const PpuWideTileCache *cache; // whose, and at which picture
+    uint32_t now;
+    const uint8_t *tiles;          // in video memory, of the picture that is being made
+    uint32_t slots;
+    uint16_t slot[PPU_WIDE_KEPT];  // the tiles that were in use, each once
+    PpuWideTiles room;
+    uint16_t kept[PPU_WIDE_ROWS][PPU_WIDE_COLS];   // slot of each cell
+    uint8_t run[PPU_WIDE_ROWS][PPU_WIDE_COLS + 1]; // cells of a kind next to each other, ends with 0
+    uint64_t hidden[PPU_WIDE_ROWS];                // cells that hide the background
+    int16_t open[PPU_WIDE_ROWS][2 * PPU_WIDE_SPANS]; // where it can be seen, in pixels
+    uint8_t opens[PPU_WIDE_ROWS];
+} KeptRoom;
+static KeptRoom sRoom __attribute__((aligned(32)));
+static WidePairs sWidePairs[32]; // backgrounds, then sprites
+
+static __attribute__((noinline)) void keep_tile(PpuWideTileCache *c, const PpuFrame *f, uint32_t slot, uint32_t e, const Word *in) {
+    const uint32_t *two = wide_pairs(&sWidePairs[e >> 12], f->pal + (e >> 12) * 16);
+    uint32_t full = 0, none = 0, turn = e & 0x800 ? 7 : 0, ones = 0x11111111u;
+    Word *o = (Word *)(void *)c->pixel[slot];
+    IN_REGISTER(ones);
     for (uint32_t y = 0; y < 8; y++) {
-        uint32_t w = in[y], some;
+        uint32_t w = in[y], bit = 1u << (y ^ turn);
         c->from[slot][y] = w;
-        uint16_t *o = px + (e & 0x800 ? 7 - y : y) * 8;
-        some = w | w >> 1;
-        some |= some >> 2;
-        uint32_t bit = 1u << (e & 0x800 ? 7 - y : y);
         if (!w) none |= bit;
-        if (!(~some & 0x11111111)) full |= bit;
+        if (!((w - ones) & ~w & ones << 3)) full |= bit;
         if (e & 0x400) w = flip4(w);
-        for (int x = 0; x < 8; x++, w >>= 4) o[x] = w & 15 ? pal[w & 15] : 0x8000;
+        Word *q = o + (y ^ turn) * 4;
+        q[0] = two[w & 255], q[1] = two[w >> 8 & 255], q[2] = two[w >> 16 & 255], q[3] = two[w >> 24];
     }
     c->cell[slot] = (uint16_t)e;
     c->lines[slot] = (uint16_t)(full | none << 8);
     c->colours[slot] = c->bank[e >> 12];
 }
 
-// Finds or makes the kept tile of every cell in the picture, and where tiles hide the background.
-static int keep_room(PpuFrame *f, const PpuWideScene *s) {
-#if PPU_FORMAT == PPU_FMT_RGBA5551
-    (void)f; (void)s;
-    return 0;
-#else
-    PpuWideTileCache *c = s->tiles;
-    uint32_t cnt = s->io[R_BGCNT + 3];
-    if (!c || cnt & 0x80) return 0;
-    const uint8_t *tiles = f->vram + (cnt >> 2 & 3) * 0x4000u;
-    uint32_t now = ++c->now;
-    for (int b = 0; b < 16; b++) {
-        const Word *a = (const Word *)(const void *)(f->pal + b * 16);
-        Word *was = (Word *)(void *)(c->pal + b * 16);
-        uint32_t d = 0;
-        for (int i = 0; i < 8; i++) d |= a[i] ^ was[i], was[i] = a[i];
-        if (d) c->bank[b] = now;
+// Whether a kept tile is still what the video memory and the palette have.
+INLINE int still_right(const PpuWideTileCache *c, uint32_t slot, uint32_t e, const Word *in) {
+    const uint32_t *was = c->from[slot];
+    return c->colours[slot] == c->bank[e >> 12] &&
+           !((in[0] ^ was[0]) | (in[1] ^ was[1]) | (in[2] ^ was[2]) | (in[3] ^ was[3]) | (in[4] ^ was[4]) | (in[5] ^ was[5]) |
+             (in[6] ^ was[6]) | (in[7] ^ was[7]));
+}
+
+// Brings the tiles of the last picture up to date. Returns 0 if one of them has other full or empty lines now.
+static int same_tiles(PpuWideTileCache *c, const PpuFrame *f) {
+    uint32_t now = c->now, moved = 0;
+    for (uint32_t i = 0; i < sRoom.slots; i++) {
+        uint32_t slot = sRoom.slot[i], e = c->cell[slot];
+        const Word *in = (const Word *)(const void *)(sRoom.tiles + (e & 0x3FF) * 32);
+        c->seen[slot] = now;
+        if (LIKELY(still_right(c, slot, e, in))) continue;
+        uint32_t lines = c->lines[slot];
+        keep_tile(c, f, slot, e, in);
+        moved |= lines ^ c->lines[slot];
     }
-    for (int r = 0; r < PPU_WIDE_ROWS; r++) {
-        const PpuWideTiles *t = &s->room;
-        uint64_t hidden = 0;
-        uint32_t last = ~0u, slot = 0;
-        for (int i = t->first[r], end = t->end[r]; i < end; i++) {
-            uint32_t e = t->cell[r][i];
-            if (e == last) { // often the same tile again
-                f->kept[r][i] = (uint16_t)slot;
-                hidden |= (hidden >> (i - 1) & 1) << i;
-                continue;
-            }
+    return !moved;
+}
+
+INLINE int same_row(const PpuWideTiles *a, const PpuWideTiles *b, int r) {
+    const Word *p = (const Word *)(const void *)a->cell[r], *q = (const Word *)(const void *)b->cell[r];
+    if (a->first[r] != b->first[r] || a->end[r] != b->end[r]) return 0;
+    for (int i = 0; i < (PPU_WIDE_COLS + 1) / 2; i += 2)
+        if ((p[i] ^ q[i]) | (p[i + 1] ^ q[i + 1])) return 0;
+    return 1;
+}
+
+// The kept tiles of one row of cells.
+static __attribute__((noinline)) void keep_row(PpuWideTileCache *c, const PpuFrame *f, const PpuWideTiles *t, int r) {
+    uint32_t now = c->now, last = ~0u, slot = 0, kind = 0, was = 0, n = 0;
+    const uint16_t *cell = &t->cell[r][t->first[r]], *end = &t->cell[r][t->end[r]];
+    uint16_t *kept = &sRoom.kept[r][t->first[r]];
+    uint8_t *run = sRoom.run[r];
+    uint64_t hidden = 0;
+    int at = t->first[r];
+    for (; cell < end; kept++) {
+        uint32_t e = *cell++;
+        if (e != last) { // often the same tile again
             last = e;
             slot = c->slot[e];
             if (c->cell[slot] != e || c->seen[slot] != now) {
-                const Word *in = (const Word *)(const void *)(tiles + (e & 0x3FF) * 32);
+                const Word *in = (const Word *)(const void *)(sRoom.tiles + (e & 0x3FF) * 32);
                 if (c->cell[slot] != e || !c->seen[slot]) {
                     do {
                         if (++c->next == PPU_WIDE_KEPT) c->next = 0;
@@ -100,69 +165,183 @@ static int keep_room(PpuFrame *f, const PpuWideScene *s) {
                     slot = c->next;
                     c->slot[e] = (uint16_t)slot;
                     keep_tile(c, f, slot, e, in);
-                } else {
-                    const uint32_t *was = c->from[slot];
-                    if (c->colours[slot] != c->bank[e >> 12] || (in[0] ^ was[0]) | (in[1] ^ was[1]) | (in[2] ^ was[2]) |
-                        (in[3] ^ was[3]) | (in[4] ^ was[4]) | (in[5] ^ was[5]) | (in[6] ^ was[6]) | (in[7] ^ was[7]))
-                        keep_tile(c, f, slot, e, in);
+                } else if (!still_right(c, slot, e, in)) {
+                    keep_tile(c, f, slot, e, in);
                 }
                 c->seen[slot] = now;
+                sRoom.slot[sRoom.slots++] = (uint16_t)slot;
             }
-            f->kept[r][i] = (uint16_t)slot;
-            if (c->lines[slot] == 0x00FF) hidden |= 1ull << i;
+            uint32_t lines = c->lines[slot];
+            kind = lines == 0x00FF ? RUN_FULL : lines == 0xFF00 ? RUN_NONE : RUN_SOME;
+        }
+        *kept = (uint16_t)slot;
+        if (kind != was && n) {
+            *run++ = (uint8_t)(was | n);
+            if (was == RUN_FULL) hidden |= ((1ull << n) - 1) << at;
+            at += (int)n;
+            n = 0;
+        }
+        was = kind;
+        n++;
+    }
+    if (n) {
+        *run++ = (uint8_t)(was | n);
+        if (was == RUN_FULL) hidden |= ((1ull << n) - 1) << at;
+    }
+    *run = 0;
+    sRoom.hidden[r] = hidden;
+}
+
+// Finds or makes the kept tile of every cell in the picture, and where tiles hide the background.
+static int keep_room(PpuFrame *f, const PpuWideScene *s) {
+    PpuWideTileCache *c = s->tiles;
+    const PpuWideTiles *t = &s->room;
+    uint32_t cnt = s->io[R_BGCNT + 3];
+    if (!c || cnt & 0x80) return 0;
+    const uint8_t *tiles = f->vram + (cnt >> 2 & 3) * 0x4000u;
+    // Too many tiles that are no longer in the picture: once without the last picture.
+    int steady = sRoom.cache == c && sRoom.now == c->now && sRoom.slots < PPU_WIDE_KEPT / 2;
+    int narrow = steady && sRoom.room.fine_x == t->fine_x;
+    c->now++;
+    for (int b = 0; b < 16; b++) {
+        if (same_colours(f->pal + b * 16, c->pal + b * 16)) continue;
+        memcpy(c->pal + b * 16, f->pal + b * 16, 32);
+        c->bank[b] = c->now;
+    }
+    sRoom.tiles = tiles;
+    if (steady) steady = same_tiles(c, f);
+    else sRoom.slots = 0;
+    for (int r = 0; r < PPU_WIDE_ROWS; r++) {
+        int same = steady && same_row(t, &sRoom.room, r);
+        if (same && narrow) continue;
+        if (!same) {
+            if (sRoom.slots > PPU_WIDE_KEPT - PPU_WIDE_COLS) { // no room for the tiles of a row: from the start
+                c->now++;
+                sRoom.slots = 0;
+                steady = narrow = 0;
+                r = -1;
+                continue;
+            }
+            keep_row(c, f, t, r);
         }
         // The spans of pixels that are not hidden, in pairs. Short breaks between them do not pay.
         int n = 0;
-        for (uint64_t shown = ~hidden & ((1ull << PPU_WIDE_COLS) - 1); shown;) {
+        int16_t *open = sRoom.open[r];
+        for (uint64_t shown = ~sRoom.hidden[r] & ((1ull << PPU_WIDE_COLS) - 1); shown;) {
             int i = __builtin_ctzll(shown), end = i + __builtin_ctzll(~(shown >> i));
             int x0 = (i * 8 - t->fine_x) & ~1, x1 = (end * 8 - t->fine_x + 1) & ~1;
             shown &= ~0ull << end;
             if (x0 < 0) x0 = 0;
             if (x1 > PPU_W) x1 = PPU_W;
             if (x0 >= x1) continue;
-            if (n && (x0 - f->open[r][n * 2 - 1] < 40 || n == PPU_WIDE_SPANS)) f->open[r][n * 2 - 1] = (int16_t)x1;
-            else f->open[r][n * 2] = (int16_t)x0, f->open[r][n * 2 + 1] = (int16_t)x1, n++;
+            if (n && (x0 - open[n * 2 - 1] < 40 || n == PPU_WIDE_SPANS)) open[n * 2 - 1] = (int16_t)x1;
+            else open[n * 2] = (int16_t)x0, open[n * 2 + 1] = (int16_t)x1, n++;
         }
-        f->opens[r] = (uint8_t)n;
+        sRoom.opens[r] = (uint8_t)n;
     }
+    memcpy(&sRoom.room, t, sizeof sRoom.room);
+    sRoom.cache = c;
+    sRoom.now = c->now;
     return 1;
+}
+
+// n whole tiles. odd: o is one pixel past a word.
+INLINE uint16_t *full_tiles(int odd, uint16_t *o, const uint16_t *pixel, const uint16_t *cell, uint32_t n) {
+    if (!odd) {
+#ifdef __arm__
+        const uint16_t *a, *b;
+        uint32_t two = n >> 1;
+        if (two)
+            __asm__ volatile("1:\n\tldrh %[a], [%[cell]], #2\n\tldrh %[b], [%[cell]], #2\n\tsubs %[two], %[two], #1\n\t"
+                             "add %[a], %[px], %[a], lsl #7\n\tldmia %[a], {r4, r5, r6, r7}\n\t"
+                             "add %[b], %[px], %[b], lsl #7\n\tstmia %[o]!, {r4, r5, r6, r7}\n\t"
+                             "ldmia %[b], {r4, r5, r6, r7}\n\tstmia %[o]!, {r4, r5, r6, r7}\n\tbne 1b"
+                             : [a] "=&r"(a), [b] "=&r"(b), [cell] "+&r"(cell), [two] "+&r"(two), [o] "+&r"(o)
+                             : [px] "r"(pixel) : "r4", "r5", "r6", "r7", "cc", "memory");
+        n &= 1;
 #endif
+        for (; n > 0; n--, o += 8) {
+            const Word *s = (const Word *)(const void *)(pixel + *cell++ * 64u);
+            Word *q = (Word *)(void *)o;
+            uint32_t a = s[0], b = s[1], c = s[2], d = s[3];
+            q[0] = a, q[1] = b, q[2] = c, q[3] = d;
+        }
+        return o;
+    }
+    const Word *s = (const Word *)(const void *)(pixel + *cell++ * 64u);
+    uint32_t a = s[0], b = s[1], c = s[2], d = s[3];
+    *o = (uint16_t)a;
+    Word *q = (Word *)(void *)(o + 1);
+    for (;; q += 4) {
+        q[0] = a >> 16 | b << 16;
+        q[1] = b >> 16 | c << 16;
+        q[2] = c >> 16 | d << 16;
+        b = d >> 16;
+        if (--n == 0) break;
+        s = (const Word *)(const void *)(pixel + *cell++ * 64u);
+        a = s[0];
+        q[3] = b | a << 16;
+        b = s[1], c = s[2], d = s[3];
+    }
+    o = (uint16_t *)(void *)q;
+    o[6] = (uint16_t)b;
+    return o + 7;
+}
+
+INLINE void kept_line(int odd, uint16_t *o, const PpuWideTileCache *c, uint32_t row, uint32_t line) {
+    const uint16_t *cell = &sRoom.kept[row][sRoom.room.first[row]], *pixel = c->pixel[0] + line * 8, *lines = c->lines;
+    uint32_t full = 1u << line, none = 0x100u << line;
+    for (const uint8_t *run = sRoom.run[row]; *run; run++) {
+        uint32_t n = *run & RUN_LENGTH, kind = *run & ~RUN_LENGTH;
+        if (kind == RUN_NONE) {
+            cell += n, o += n * 8;
+            continue;
+        }
+        if (kind == RUN_FULL) {
+            o = full_tiles(odd, o, pixel, cell, n);
+            cell += n;
+            continue;
+        }
+        for (; n > 0; n--, o += 8) {
+            uint32_t slot = *cell++, l = lines[slot];
+            if (l & none) continue;
+            const Word *s = (const Word *)(const void *)(pixel + slot * 64);
+            uint32_t a = s[0], b = s[1], d = s[2], e = s[3];
+            if (l & full) {
+                if (!odd) {
+                    Word *q = (Word *)(void *)o;
+                    q[0] = a, q[1] = b, q[2] = d, q[3] = e;
+                } else {
+                    Word *q = (Word *)(void *)(o + 1);
+                    o[0] = (uint16_t)a;
+                    q[0] = a >> 16 | b << 16;
+                    q[1] = b >> 16 | d << 16;
+                    q[2] = d >> 16 | e << 16;
+                    o[7] = (uint16_t)(e >> 16);
+                }
+                continue;
+            }
+#define TWO(i, v) { \
+            if (!((v) & 0x8000)) o[i] = (uint16_t)(v); \
+            if (!((v) & 0x80000000)) o[i + 1] = (uint16_t)((v) >> 16); }
+            TWO(0, a) TWO(2, b) TWO(4, d) TWO(6, e)
+#undef TWO
+        }
+    }
 }
 
 static __attribute__((noinline)) void kept_room(const PpuFrame *f, int y, const Paint *p) {
     const PpuWideTiles *in = &f->scene->room;
-    const PpuWideTileCache *c = f->scene->tiles;
-    uint32_t sy = (uint32_t)y + in->fine_y, row = sy >> 3, line = sy & 7, full = 1u << line, none = 0x100u << line;
-    const uint16_t *cell = &f->kept[row][in->first[row]], *end = &f->kept[row][in->end[row]];
-    const uint16_t *pixel = c->pixel[0] + line * 8, *lines = c->lines;
+    uint32_t sy = (uint32_t)y + in->fine_y, row = sy >> 3;
     uint16_t *o = p->line + in->first[row] * 8 - in->fine_x;
-    int odd = in->fine_x & 1;
-    for (; cell < end; o += 8) {
-        uint32_t slot = *cell++, l = lines[slot];
-        if (l & none) continue;
-        const Word *s = (const Word *)(const void *)(pixel + slot * 64);
-        uint32_t a = s[0], b = s[1], d = s[2], e = s[3];
-        if (l & full) {
-            if (!odd) {
-                Word *q = (Word *)(void *)o;
-                q[0] = a, q[1] = b, q[2] = d, q[3] = e;
-            } else {
-                Word *q = (Word *)(void *)(o + 1);
-                o[0] = (uint16_t)a;
-                q[0] = a >> 16 | b << 16;
-                q[1] = b >> 16 | d << 16;
-                q[2] = d >> 16 | e << 16;
-                o[7] = (uint16_t)(e >> 16);
-            }
-            continue;
-        }
-#define TWO(i, v) { \
-        if (!((v) & 0x8000)) o[i] = (uint16_t)(v); \
-        if (!((v) & 0x80000000)) o[i + 1] = (uint16_t)((v) >> 16); }
-        TWO(0, a) TWO(2, b) TWO(4, d) TWO(6, e)
-#undef TWO
-    }
+    if (in->fine_x & 1) kept_line(1, o, f->scene->tiles, row, sy & 7);
+    else kept_line(0, o, f->scene->tiles, row, sy & 7);
 }
+
+#else
+static int keep_room(PpuFrame *f, const PpuWideScene *s) { (void)f; (void)s; return 0; }
+static void kept_room(const PpuFrame *f, int y, const Paint *p) { (void)f; (void)y; (void)p; }
+#endif
 
 INLINE void tiles_bg(int kind, int is256, const PpuFrame *f, const PpuLine *l, int bg, int y, const Paint *p) {
     const PpuWideTiles *in = bg == 1 ? &f->scene->front : &f->scene->room;
@@ -262,34 +441,41 @@ static __attribute__((noinline)) void far_decode(uint16_t *out, const PpuFrame *
     }
 }
 
+// The lower half of a below the lower half of b, and the upper half of a below the upper half of b.
+#ifdef __arm__
+INLINE uint32_t lows(uint32_t a, uint32_t b) { __asm__("pkhbt %0, %1, %2, lsl #16" : "=r"(a) : "r"(a), "r"(b)); return a; }
+INLINE uint32_t highs(uint32_t a, uint32_t b) { __asm__("pkhtb %0, %1, %2, asr #16" : "=r"(a) : "r"(b), "r"(a)); return a; }
+#else
+INLINE uint32_t lows(uint32_t a, uint32_t b) { return (a & 0xFFFF) | b << 16; }
+INLINE uint32_t highs(uint32_t a, uint32_t b) { return a >> 16 | (b & 0xFFFF0000); }
+#endif
+
 // Enlarges whole double steps up to end. odd: o is one pixel past a word.
 INLINE void far_steps(int scale, int odd, uint16_t *to, const uint16_t *end, const Word *s) {
     Word *o = (Word *)(void *)(to - odd);
     uint32_t old = odd ? to[-1] : 0;
-#define LOW 0xFFFFu
 #define PUT(i, v) { uint32_t v_ = (v); if (odd) o[i] = old | v_ << 16, old = v_ >> 16; else o[i] = v_; }
     if (scale == PPU_FAR_3_2) { // ab cd  ->  a ab | b c | cd d
         for (; (const uint16_t *)(const void *)o + odd < end; o += 3, s += 2) {
-            uint32_t ab = s[0], cd = s[1], m = halfway2((ab & LOW) | cd << 16, ab >> 16 | (cd & ~LOW));
-            PUT(0, (ab & LOW) | m << 16)
+            uint32_t ab = s[0], cd = s[1], m = halfway2(lows(ab, cd), highs(ab, cd));
+            PUT(0, lows(ab, m))
             PUT(1, ab >> 16 | cd << 16)
-            PUT(2, m >> 16 | (cd & ~LOW))
+            PUT(2, highs(m, cd))
         }
     } else { // ab cd ef  ->  a ab | b bc | c d | de e | ef f
         for (; (const uint16_t *)(const void *)o + odd < end; o += 5, s += 3) {
             uint32_t ab = s[0], cd = s[1], ef = s[2];
-            uint32_t m = halfway2((ab & LOW) | cd << 16, ab >> 16 | (ab & ~LOW)); // ab, cb
-            uint32_t k = halfway2(cd >> 16 | (ef & ~LOW), (ef & LOW) | ef << 16); // de, fe
-            PUT(0, (ab & LOW) | m << 16)
-            PUT(1, ab >> 16 | (m & ~LOW))
+            uint32_t m = halfway2(lows(ab, cd), highs(ab, ab)); // ab, cb
+            uint32_t k = halfway2(highs(cd, ef), lows(ef, ef)); // de, fe
+            PUT(0, lows(ab, m))
+            PUT(1, highs(ab, m))
             PUT(2, cd)
-            PUT(3, (k & LOW) | ef << 16)
-            PUT(4, k >> 16 | (ef & ~LOW))
+            PUT(3, lows(k, ef))
+            PUT(4, highs(k, ef))
         }
     }
     if (odd) *(uint16_t *)(void *)o = (uint16_t)old;
 #undef PUT
-#undef LOW
 }
 
 // Division by the length of a step, which is a constant in each case.
@@ -392,10 +578,16 @@ static void far_begin(PpuWork *w, const PpuFrame *f, const Paint *p, int y, uint
         for (int x = 0; x < PPU_W; x++) p->deep_line[x] = v;
         far_paint(w, f, w->far_line + 8, y, f->pal, 0, all, 1);
     } else {
+        const int16_t *span = all;
+        int spans = 1;
+        (void)layers;
+#ifdef KEEPS_ROOM
         // Nothing shines through the room in this case, so only the rest is needed.
-        uint32_t row = ((uint32_t)y + f->scene->room.fine_y) >> 3;
-        int some = f->keeps && p->kind == PLAIN && layers & 8;
-        far_paint(w, f, p->line, y, fading && first ? w->fade_pal[0] : f->pal, second ? MARK : 0,
-                  some ? f->open[row] : all, some ? f->opens[row] : 1);
+        if (f->keeps && p->kind == PLAIN && layers & 8) {
+            uint32_t row = ((uint32_t)y + f->scene->room.fine_y) >> 3;
+            span = sRoom.open[row], spans = sRoom.opens[row];
+        }
+#endif
+        far_paint(w, f, p->line, y, fading && first ? w->fade_pal[0] : f->pal, second ? MARK : 0, span, spans);
     }
 }

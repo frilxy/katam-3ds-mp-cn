@@ -15,6 +15,7 @@ const wav = fourth, data = fs.readFileSync(file), RATE = 32731;
     const r = await Ref.open(), c = await Core.open(), s = new Sound(r, c), slot = kind === 'tour' ? +(third || 0) : 0;
     const tour = kind === 'tour', frames = tour ? data.readUInt32LE(4) : +third, pcm = [], songs = new Map(), table = at('gSongTable');
     const list = tour ? [] : data.toString().trim().split('\n').map((l) => l.split(' ')).map(([f, k]) => [+f, parseInt(k, 16)]);
+    if (process.env.WIDE) c.m.HEAPU8[c.m._gPortWideView] = 1;
     s.reset();
     c.m._SndCount();
     if (tour) c.start(data.readUInt32LE(12), slot, data.readUInt32LE(8));

@@ -23,8 +23,6 @@ extern "C" {
 #define PPU_EDGE 8
 #endif
 #define PPU_VRAM_SIZE 0x18000
-#define PPU_PAL_SIZE 0x400
-#define PPU_OAM_SIZE 0x400
 
 // Output format, chosen when compiling.
 //

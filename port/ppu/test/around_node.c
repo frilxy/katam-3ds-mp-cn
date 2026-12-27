@@ -9,4 +9,5 @@ int AroundRoom(int room, const u16 *map, int w, int h)
     return PpuWideAround(&sLevel, map, w, h);
 }
 int AroundCell(int x, int y) { return PpuWideAroundCell(x, y); }
+int AroundSolid(int x, int y) { return PpuWideAroundSolid(x, y); }
 int AroundOwn(int x, int y, int cell) { return PpuWideAroundOwn(x, y, cell); }

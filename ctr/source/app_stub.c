@@ -13,7 +13,6 @@
 #define SAMPLES_MAX 560
 
 const bool app_is_stub = true;
-const char app_name[] = "Test pattern (the game is not in this build)";
 
 static struct {
     uint32_t frame, rng, audio_rest, phase[APP_PLAYERS];

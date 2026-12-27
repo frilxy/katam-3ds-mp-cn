@@ -9,7 +9,6 @@ void menu_music_fade(void); // to silence, in a third of a second
 // Before anything else of the game is called: waits for the block in work, a few ms at most. The music fades on.
 void menu_music_stop(void);
 void menu_sound_play(MenuSound s); // any time, also in a game; nothing while there is none
-uint32_t menu_music_gaps(void);
 
 // For sound.c.
 void menu_music_step(void); // on the ndsp thread, about every 4.9 ms

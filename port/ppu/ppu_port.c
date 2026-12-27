@@ -1,7 +1,7 @@
 // Runs the 160 visible scanlines for the game and has ppu_fast.c draw them. Takes the place of
 // katam-port's platform/ppu.c: same entry points, same effects on the game in the same order.
 //
-// Compile with PPU_PORT_RGBA32=0 on the 3DS: gPortFramebuffer then stays black and only the
+// Compile with PPU_PORT_RGBA32=0 on the 3DS: gPortFramebuffer is then left out and only the
 // 16-bit picture is made.
 #include <string.h>
 
@@ -26,7 +26,9 @@ typedef vu32 *Reg32;
 #define REG(off) (*(Reg16)(GBA_IO_BASE + (off)))
 #define REG_WORD(off) (*(Reg32)(GBA_IO_BASE + (off)))
 
+#if PPU_PORT_RGBA32
 u32 gPortFramebuffer[PORT_SCREEN_W * PORT_SCREEN_H];
+#endif
 u32 gPortLayerMask = 0x1F;
 u32 gPortLayerForce = 0;
 
@@ -63,7 +65,11 @@ const uint16_t *PpuPortPicture(size_t *stride)
 void PpuPortSetDraw(PpuPortDraw *draw, void *user) { sDraw = draw; sDrawUser = user; }
 void PpuPortSetEnd(void (*end)(void)) { sEnd = end; }
 void PpuPortSetFixes(uint32_t fix) { sFix = fix; }
-const PpuCapture *PpuPortCapture(void) { return sCapture.vram ? &sCapture : NULL; }
+const PpuCapture *PpuPortCapture(void)
+{
+    ppu_capture_fill(&sCapture);
+    return sCapture.vram ? &sCapture : NULL;
+}
 
 void PpuPortCounts(uint32_t *captured, uint32_t *immediate)
 {
@@ -110,6 +116,21 @@ static int MemoryIsStill(void)
          && REG_WORD(REG_OFFSET_DMA0 + i * 12 + 4) >> 24 != 0x04)
             return 0;
     }
+    return 1;
+}
+
+// Does nothing at all happen at the end of the lines: no HBlank DMA and no interrupt that is let through?
+static int LinesAreStill(void)
+{
+    u32 on = REG(REG_OFFSET_IME) & 1 ? REG(REG_OFFSET_IE) : 0, status = REG(REG_OFFSET_DISPSTAT);
+    int i;
+
+    if (((status & DISPSTAT_HBLANK_INTR) && (on & INTR_FLAG_HBLANK))
+     || ((status & DISPSTAT_VCOUNT_INTR) && (on & INTR_FLAG_VCOUNT)))
+        return 0;
+    for (i = 0; i < 4; i++)
+        if ((REG_WORD(REG_OFFSET_DMA0 + i * 12 + 8) >> 16 & (DMA_ENABLE | 0x3000)) == (DMA_ENABLE | DMA_START_HBLANK))
+            return 0;
     return 1;
 }
 
@@ -190,7 +211,23 @@ static void RenderFrame(void)
                                (const void *)GBA_OAM_BASE);
     }
 
-    for (y = 0; y < PORT_SCREEN_H; y++) {
+    if (draw != SKIP)
+        sCapture.same = PPU_LINES_OWN;
+    if (draw != NOW && LinesAreStill()) {
+        // All lines at once, with the same outcome.
+        REG(REG_OFFSET_VCOUNT) = 0;
+        REG(REG_OFFSET_DISPSTAT) &= (u16)~(DISPSTAT_VBLANK | DISPSTAT_HBLANK);
+        if (draw != SKIP) {
+            ppu_capture_line(&sCapture.line[0], (const volatile void *)GBA_IO_BASE, EffectiveDispcnt(), sAffine.x, sAffine.y);
+            sCapture.same = PPU_LINES_SAME;
+        }
+        for (bg = 0; bg < 2; bg++) {
+            sAffine.x[bg] += PORT_SCREEN_H * (s16)REG(REG_OFFSET_BG2PB + bg * 16);
+            sAffine.y[bg] += PORT_SCREEN_H * (s16)REG(REG_OFFSET_BG2PD + bg * 16);
+        }
+        REG(REG_OFFSET_VCOUNT) = PORT_SCREEN_H - 1;
+        REG(REG_OFFSET_DISPSTAT) |= DISPSTAT_HBLANK;
+    } else for (y = 0; y < PORT_SCREEN_H; y++) {
         REG(REG_OFFSET_VCOUNT) = (u16)y;
         REG(REG_OFFSET_DISPSTAT) &= (u16)~(DISPSTAT_VBLANK | DISPSTAT_HBLANK);
         if (draw != SKIP)
@@ -209,6 +246,7 @@ static void RenderFrame(void)
         sCaptured++;
         if (sDraw && sDraw(&sCapture, sDrawUser))
             return;
+        ppu_capture_fill(&sCapture);
         bitmap = ppu_capture_draw(&sCapture, &sFrame, &sWork, sFix, sOut, sStride);
     }
     if (bitmap)

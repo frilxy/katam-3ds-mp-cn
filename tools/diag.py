@@ -802,6 +802,8 @@ def run_game(log, ops, game, rom=None, node="node"):
     start = {"init": {"save": base64.b64encode(save.data).decode() if save else None,
                       "seed": log.number("seed"), "player_mask": log.number("player_mask", 1),
                       "local_slot": log.number("local_slot"), "online": log.number("online"),
+                      # From version 10 on, single play goes by the wide picture; 0 is a test build.
+                      "wide": log.header.get("picture") == "wide" and log.number("version") not in range(1, 10),
                       "rom_sha1": log.header.get("rom_sha1"), "rom": str(rom) if rom else None,
                       "build_hash": log.header.get("build_hash")}}
     text = json.dumps(start) + "\n" + "\n".join(json.dumps(o) for o in ops) + "\n"

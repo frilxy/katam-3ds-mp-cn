@@ -24,7 +24,6 @@ enum { MAP_TEX_BACK, MAP_TEX_ATLAS, MAP_TEX_COUNT };
 #define MAP_BACK_H 256
 #define MAP_ATLAS_W 512
 #define MAP_ATLAS_H 256
-#define MAP_TEXEL_BYTES (2 * (MAP_BACK_W * MAP_BACK_H + MAP_ATLAS_W * MAP_ATLAS_H))
 
 typedef struct {
     bool down; // a finger or the stylus is on the screen

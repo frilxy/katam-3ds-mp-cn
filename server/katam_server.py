@@ -107,7 +107,8 @@ CHUNK_RESEND = 0.500     # longer than an overseas round trip
 TIMEOUT = 5.0
 STALL = 15.0             # without progress, while the others wait for it
 HOLD_SLOT = 2.0          # how long a slot waits for the first packet with the token
-MAX_JOINING = 64         # clients remembered that have not sent one yet
+MAX_JOINING = 2048       # clients remembered that have not sent one yet
+NEVER = float("-inf")
 PROBE_COPIES = 3         # PINGs to a new address after each packet from it
 MAX_PROBES = 4           # new addresses tried at a time, per player
 
@@ -217,7 +218,11 @@ class Relay:
         self.rand = rand
         self.log = log
         self.slots = [None] * MAX_PLAYERS
-        self.joining = []               # clients that have not shown yet that WELCOME arrived
+        # Clients that have not shown yet that WELCOME arrived, oldest first. Strangers can fill
+        # this up, so nothing may search through it.
+        self.joining = {}               # address -> client
+        self.joining_tokens = {}        # token -> the same client
+        self.held_since = [NEVER] * MAX_PLAYERS     # when each slot was last given to one
         self.lobby_seq = 0
         self.next_lobby = 0.0
         self.log_allowance = Allowance(LOG_BURST)
@@ -357,7 +362,8 @@ class Relay:
             return
         if data[6] != SERVER_SLOT or data[8:16] != bytes(8):
             return
-        for c in self.clients + self.joining:
+        earlier = self.joining.get(addr)
+        for c in self.clients + ([earlier] if earlier else []):
             if c.nonce == nonce and addr in (c.hello_addr, c.addr):
                 self.welcome(c, addr)
                 return
@@ -379,25 +385,33 @@ class Relay:
             return
         # Anyone can send a HELLO with a forged source address. Until the client has used its
         # token it gets nothing but WELCOME, decides nothing, and its slot can go to another.
-        self.joining = [c for c in self.joining if c.addr != addr][1 - MAX_JOINING:]
-        held = {c.slot: c.joined_at for c in self.joining if now - c.joined_at < HOLD_SLOT}
+        if earlier:
+            self.forget_joining(earlier)
+        elif len(self.joining) >= MAX_JOINING:
+            self.forget_joining(next(iter(self.joining.values())))
         slot = min((i for i, c in enumerate(self.slots) if c is None),
-                   key=lambda i: (held.get(i, float("-inf")), i))
+                   key=lambda i: (self.held_since[i] if now - self.held_since[i] < HOLD_SLOT
+                                  else NEVER, i))
         token = self.rand(8)
-        while token == bytes(8) or any(token == c.token for c in self.clients + self.joining):
+        while (token == bytes(8) or token in self.joining_tokens
+               or any(token == c.token for c in self.clients)):
             token = self.rand(8)
         client = Client(slot, addr, nonce, tag[:tag_len], token, rom, build, now)
-        self.joining.append(client)
+        self.joining[addr] = self.joining_tokens[token] = client
+        self.held_since[slot] = now
         self.welcome(client, addr)
+
+    def forget_joining(self, client):
+        del self.joining[client.addr], self.joining_tokens[client.token]
+        if self.held_since[client.slot] == client.joined_at:
+            self.held_since[client.slot] = NEVER
 
     def confirm(self, slot, token, now):
         """The first packet with the token of a joining client makes it a player."""
-        for client in self.joining:
-            if client.slot == slot and hmac.compare_digest(token, client.token):
-                break
-        else:
+        client = self.joining_tokens.get(token)
+        if client is None or client.slot != slot:
             return None
-        self.joining.remove(client)
+        self.forget_joining(client)
         if (self.state != IN_LOBBY or self.slots[slot] is not None
                 or (self.rom is not None and client.rom != self.rom)
                 or (self.build is not None and client.build != self.build)):
@@ -730,8 +744,11 @@ class Relay:
                 c.progress_at = now
             self.remove(stuck, "was removed (no new inputs for %d seconds)" % STALL, now)
             self.say_goodbye(stuck, TIMED_OUT, now)
-        if self.joining:
-            self.joining = [c for c in self.joining if now - c.joined_at < TIMEOUT]
+        while self.joining:
+            oldest = next(iter(self.joining.values()))
+            if now - oldest.joined_at < TIMEOUT:
+                break
+            self.forget_joining(oldest)
         if self.goodbyes:
             self.repeat_goodbyes(now)
         if self.empty:
@@ -925,7 +942,8 @@ def lan_addresses():
 
 LEASE = 3600                    # seconds; the router forgets the opening after that
 MAX_LEASE = 86400               # a router may choose a longer time, but not an endless one
-RETRY_AFTER = 60
+RETRY_AFTER = 60                # when a port that was open could not be renewed
+AGAIN_AFTER = 300               # when it could not be opened; the router may only be restarting
 OUR_LABEL = "katam-3ds"
 MAX_REPLY = 100000              # bytes of one router reply over HTTP
 HTTP_TIMEOUT = 3.0
@@ -1427,21 +1445,40 @@ MAY_STAY_OPEN = ("Could not confirm that the router closed the port. It may stay
 class PortOpener:
     """Opens the port, keeps it open and closes it. say(line) gets plain text.
 
-    ended(seconds) waits up to that long and returns True when the server is stopping. locate(),
-    if given, returns the current (gateway, local) or None.
+    ended(seconds) waits up to that long and returns True when the server is stopping. place is
+    (gateway, local), or None if only locate() knows it. locate(), if given, returns the current
+    place and None, or None and the problem, like way_out().
     """
 
-    def __init__(self, gateway, local, port, say, pmp_port=5351, ssdp=None,
+    def __init__(self, place, port, say, pmp_port=5351, ssdp=None,
                  ended=lambda seconds: False, locate=None):
-        self.place = (gateway, local)
+        self.place = place
         self.port, self.say = port, say
         self.pmp_port, self.ssdp = pmp_port, ssdp
         self.ended, self.locate = ended, locate
         self.method = None
         self.outside = None
+        self.troubles = set()           # what was said since the port was last known to be open
+
+    def complain(self, text):
+        """Say what is wrong, but not again at every attempt."""
+        if text not in self.troubles:
+            self.troubles.add(text)
+            self.say(text)
+
+    def not_open(self, why):
+        self.complain(why)
+        self.complain("The server works, but friends outside your home need UDP port %d forwarded "
+                      "by hand." % self.port)
+
+    def try_later(self, why):
+        self.not_open(why)
+        self.complain("The server asks the router again every %d minutes and says so here if the "
+                      "port opens." % (AGAIN_AFTER // 60))
+        return AGAIN_AFTER
 
     def open(self):
-        """Try every way. Returns seconds until the next call, or None if there is no hope."""
+        """Try every way. Returns seconds until renew(), or None if there is no hope."""
         refused, clean = None, True
         gateway, local = self.place
         for way in (Pcp, NatPmp, Upnp):
@@ -1457,22 +1494,23 @@ class PortOpener:
                     refused = error
             else:
                 self.method, self.outside = method, outside
+                self.troubles.clear()
                 self.say("Your router has %s UDP port %d." % (
                     "a rule for" if getattr(method, "keep", False) else "opened", self.port))
                 for line in describe_outside(outside):
                     self.say(line)
                 return self.pause(lifetime)
         if not clean:
-            self.say(MAY_STAY_OPEN)
+            self.complain(MAY_STAY_OPEN)
         if self.ended(0):
             return None
-        if refused:
-            self.say("Your router refused to open the port: %s." % refused)
-        else:
-            self.say("Your router does not support opening ports by itself, or this is switched "
-                     "off.")
-        self.say("The server works, but friends outside your home need UDP port %d forwarded by "
-                 "hand." % self.port)
+        if refused is None:
+            return self.try_later("Your router does not support opening ports by itself, or this "
+                                  "is switched off.")
+        why = "Your router refused to open the port: %s." % refused
+        if str(refused) != ONLY_PERMANENT:
+            return self.try_later(why)
+        self.not_open(why)              # each attempt could leave the port open for good
         return None
 
     @staticmethod
@@ -1480,13 +1518,18 @@ class PortOpener:
         return max(30, min(lifetime, LEASE) / 2)
 
     def renew(self):
-        place = self.locate() if self.locate else self.place
-        if place is None:
-            self.say("The connection to the router is gone. Trying again in %d seconds."
-                     % RETRY_AFTER)
+        """Keep the port open, or open it if it is not. Returns the same as open()."""
+        place, problem = self.locate() if self.locate else (self.place, None)
+        if problem and self.method is None:
+            return self.try_later("Cannot open the port: %s." % problem)
+        if problem:
+            self.complain("The connection to the router is gone. Trying again every %d seconds."
+                          % RETRY_AFTER)
             return RETRY_AFTER
         if place != self.place:
-            return self.move(place)
+            self.move(place)
+        if self.method is None:
+            return self.open()
         try:
             outside, lifetime = self.method.open()
         except Stopped:
@@ -1495,9 +1538,12 @@ class PortOpener:
             if isinstance(self.method, Upnp):
                 self.method.service = None      # a restarted router may have moved it
             why = " (%s)" % error if isinstance(error, Refused) else ""
-            self.say("The router did not renew the open port%s. Trying again in %d seconds."
-                     % (why, RETRY_AFTER))
+            self.complain("The router did not renew the open port%s. Trying again every %d "
+                          "seconds." % (why, RETRY_AFTER))
             return RETRY_AFTER
+        if self.troubles:
+            self.troubles.clear()
+            self.say("The router has renewed the open port.")
         if outside != self.outside:
             self.outside = outside
             for line in describe_outside(outside):
@@ -1505,13 +1551,13 @@ class PortOpener:
         return self.pause(lifetime)
 
     def move(self, place):
-        """This computer has another address now, and the open port still leads to the old one."""
-        self.say("This computer's address in the home network is now %s. Players in your home "
-                 "need the new one." % private(place[1], "another one"))
+        """This computer has another address now, and an open port still leads to the old one."""
+        if self.place is not None:
+            self.say("This computer's address in the home network is now %s. Players in your home "
+                     "need the new one." % private(place[1], "another one"))
         self.close()
         self.method = None
         self.place = place
-        return self.open()
 
     def close(self):
         if self.method is None or getattr(self.method, "keep", False):
@@ -1538,15 +1584,11 @@ def port_helper(port, bind, test_router):
 
     if test_router:                     # simulated router; can only be this machine
         pmp_port, ssdp_port = map(int, test_router.split(":"))
-        opener = PortOpener("127.0.0.1", "127.0.0.1", port, say, pmp_port,
+        opener = PortOpener(("127.0.0.1", "127.0.0.1"), port, say, pmp_port,
                             [("127.0.0.1", ssdp_port)], ended)
     else:
-        place, problem = way_out(bind)
-        if problem:
-            say("Cannot open the port: %s." % problem)
-            return 0
-        opener = PortOpener(*place, port, say, ended=ended, locate=lambda: way_out(bind)[0])
-    pause = opener.open()
+        opener = PortOpener(None, port, say, ended=ended, locate=lambda: way_out(bind))
+    pause = opener.renew()
     while pause is not None and not ended(pause):
         pause = opener.renew()
     opener.close()

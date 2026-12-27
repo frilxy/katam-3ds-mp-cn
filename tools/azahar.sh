@@ -16,8 +16,10 @@
 #                  of -o (repeatable), e.g. '3ds/katam/diag/*.kdg'; also after a failed run
 #     -o DIR       that folder; it is made if needed and has to be inside the project
 #     -i SCRIPT    button script, put at 3ds/katam/input.txt (see probe/autoinput.h)
+#     -k MOVIE     buttons for any program, also a release: an input recording of the emulator (.ctm)
 #     -s FACTOR    speed limit in percent, 0 = unlimited (default 100)
 #     -v PERCENT   volume (default 0)
+#     -m old       as an Old 3DS (default: new). Memory and cores, not the speed
 #
 # Several people and programs share the two instances. -d, -p, -g and the run itself all
 # happen while this script has the instance to itself. Whatever is deleted, put or copied
@@ -44,18 +46,22 @@ MAX_MB=4096 # per instance; stop it rather than push the Mac into swap
 
 die() { echo "azahar.sh: $*" >&2; exit 2; }
 
-name= wait=900 limit=60 result= until= script= speed=100 volume=0 puts=() dels=() gets=() out=
-while getopts n:w:t:r:u:p:d:g:o:i:s:v: o; do
+name= wait=900 limit=60 result= until= script= speed=100 volume=0 model=new puts=() dels=() gets=() out= movie=
+while getopts n:w:t:r:u:p:d:g:o:i:k:s:v:m: o; do
     case $o in
         n) name=$OPTARG ;; w) wait=$OPTARG ;; t) limit=$OPTARG ;; r) result=$OPTARG ;; u) until=$OPTARG ;;
-        p) puts+=("$OPTARG") ;; d) dels+=("$OPTARG") ;; g) gets+=("$OPTARG") ;; o) out=$OPTARG ;; i) script=$OPTARG ;; s) speed=$OPTARG ;; v) volume=$OPTARG ;;
+        p) puts+=("$OPTARG") ;; d) dels+=("$OPTARG") ;; g) gets+=("$OPTARG") ;; o) out=$OPTARG ;; i) script=$OPTARG ;; k) movie=$OPTARG ;; s) speed=$OPTARG ;; v) volume=$OPTARG ;; m) model=$OPTARG ;;
         *) die "see the top of this file for usage" ;;
     esac
 done
 shift $((OPTIND - 1))
 [ $# -eq 1 ] && [ -f "$1" ] || die "give one .3dsx or .cia file"
+case $model in old|new) ;; *) die "the model must be old or new" ;; esac
 case $name in a|b|"") ;; *) die "the instance must be a or b: never more than two" ;; esac
 file=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+if [ -n "$movie" ]; then
+    [ -f "$movie" ] && movie=$(cd "$(dirname "$movie")" && pwd -P)/$(basename "$movie") || die "cannot read $movie"
+fi
 [ -x "$APP" ] || die "no emulator at $APP"
 for p in ${dels[@]+"${dels[@]}"} ${gets[@]+"${gets[@]}"}; do
     case /$p/ in */../*|*//*) die "a path on the emulated SD card, please, not $p" ;; /3ds/*/?*) ;; *) die "only files in folders of 3ds/, not $p" ;; esac
@@ -135,14 +141,14 @@ trap stop EXIT
 trap 'exit 2' INT TERM HUP
 
 # Settings are written fresh so that every run is the same.
-python3 - "$data/config/qt-config.ini" "$speed" "$volume" <<'PY'
+python3 - "$data/config/qt-config.ini" "$speed" "$volume" "$model" <<'PY'
 import sys
-path, speed, volume = sys.argv[1:]
+path, speed, volume, model = sys.argv[1:]
 want = {
     "Audio": {"volume": str(int(volume) / 100)},
     "Miscellaneous": {"check_for_update_on_start": "false", "log_filter": "*:Info"},
     "Renderer": {"frame_limit": speed, "use_vsync": "false"},
-    "System": {"is_new_3ds": "true"},
+    "System": {"is_new_3ds": "true" if model == "new" else "false"},
     "UI": {"firstStart": "false", "confirmClose": "false", "enable_discord_presence": "false",
            "pauseWhenInBackground": "false", "calloutFlags": "1"},
 }
@@ -194,7 +200,7 @@ fi
 rm -f "$data/log/azahar_log.txt"
 marker=$BASE/$name/started
 touch "$marker"
-start "$BASE/$name/console.log" "$limit" "$file"
+start "$BASE/$name/console.log" "$limit" ${movie:+-p "$movie"} "$file"
 
 begun=$SECONDS peak=0 why="time limit of ${limit}s reached" status=1
 [ -n "$result" ] || status=0
