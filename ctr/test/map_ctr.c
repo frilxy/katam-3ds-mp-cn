@@ -4,9 +4,12 @@
 #include "../source/console/map_draw.c"
 #include "../source/map/map_int.h"
 #include "map_view.h"
+#include "diag.h"
 #include <sys/stat.h>
 
 #define DIR "sdmc:/3ds/katam/"
+
+void diag_event(enum diag_event e, int32_t a, int32_t b, const char *text) { (void)e, (void)a, (void)b, (void)text; } // video.c reports there
 
 static u8 *load(const char *name, size_t *size) {
     FILE *f = fopen(name, "rb");
@@ -88,14 +91,16 @@ int main(void) {
             gspWaitForVBlank(), gspWaitForVBlank();
             memset(&want, 255, sizeof want);
             view_draw(&want, &l, NULL);
-            int worst = 0, seen = grab();
+            int worst = 0, shown = 0, seen = grab();
             u32 bad = 320 * 240;
             for (int i = 0; i < seen; i++) {
                 u32 b = wrong(&want, screens[i], &worst);
-                if (b < bad) bad = b;
+                if (b < bad) bad = b, shown = i;
             }
+            u32 sum = 2166136261u; // of the screen itself: two builds that show the same say the same
+            for (u32 i = 0; i < sizeof screens[0]; i++) sum = (sum ^ screens[shown][i]) * 16777619u;
             failed |= bad > 0;
-            n += snprintf(said + n, sizeof said - (size_t)n, "%s: %d quads, %lu wrong pixels, worst accepted difference %d\n", act[k].what, l.count, bad, worst);
+            n += snprintf(said + n, sizeof said - (size_t)n, "%s: %d quads, %lu wrong pixels, worst accepted difference %d, screen %08lx\n", act[k].what, l.count, bad, worst, sum);
         }
         MapTimes t = map_draw_times();
         s64 v = 0;

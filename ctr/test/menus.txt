@@ -7,13 +7,13 @@
 170 wait online
 190 shot online 02_online_empty
 195 type 300.1.2.3
-200 touch 160 69
+200 touch 160 84
 208 wait message
 228 shot message 03_message
 233 type 203.0.113.5:6000
 238 touch 160 210
 246 wait online
-266 touch 160 69
+266 touch 160 84
 286 shot online 04_online
 291 type Kirby Fan
 296 touch 160 69
@@ -55,7 +55,7 @@
 1302 touch 160 84
 1310 wait copy
 1330 shot copy 23_copy
-1335 touch 160 99
+1335 touch 160 84
 1343 wait sure
 1363 shot sure 24_sure
 1368 touch 160 114

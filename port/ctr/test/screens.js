@@ -1,6 +1,6 @@
 // The screens without a room, for the test program's step `screens NAME`: every part of port/ppu/test/screens.js
 // with its buttons, what it writes to memory, and the check sum of every drawn wide picture.
-//   node screens.js OUTDIR [part ...]            without a part: all, four at a time
+//   node screens.js OUTDIR [part ...]            without a part: all, JOBS=4 at a time
 // Needs port/locked.sh make -C port/ppu -f test/screens.mk. Writes OUTDIR/scr-NAME.bin and OUTDIR/scr.sav.
 // File: "SCR1", frames, seed, player mask, slot, with save; then per frame buttons, CPU mask, drawn, number of
 // operations, 12 parts of the desync check, check sum of the picture, and per operation kind and two values:
@@ -80,6 +80,6 @@ async function record(dir, name) {
     const todo = names.length ? names : Object.keys(PARTS);
     let bad = 0;
     const next = () => { const a = todo.shift(); return a && new Promise((done) => spawn(process.execPath, [__filename, dir, a], { stdio: 'inherit' }).on('exit', (e) => { bad += e ? 1 : 0; done(next()); })); };
-    await Promise.all([next(), next(), next(), next()]);
+    await Promise.all(Array.from({ length: Number(process.env.JOBS || 4) }, next));
     process.exitCode = bad ? 1 : 0;
 })();

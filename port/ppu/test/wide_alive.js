@@ -355,6 +355,8 @@ const NAMED = {
     'slides SHOOTY 220': 'its shots', 'slides SMALL_BUTTON 209': 'stands, only this test moves it when the picture shakes', 'slides BIG_CHEST 209': 'the same', 'slides BRONTO_BURT 503': 'dives',
     'slides SCARFY 534': 'falls', 'slides GOLEM_3 711': 'trembles before it strikes', 'slides other 421': 'a shot', 'slides SOARAR 136': 'its shots',
     'slides SWORD_KNIGHT 413': 'its leap ends', 'slides MOLEY_BARREL 516': 'rolls to a stop', 'goes BLOCKIN 211': 'breaks into pieces',
+    'goes SCARFY_FALLING 222': 'bursts, in the same frame with the original\'s rule', 'slides other 142': 'the small stars that fall when a warp star takes off',
+    'jumps LASER_BALL 220': 'two pictures next to each other, no object there moves 9 pixels in a frame',
 };
 
 function report(detail, ...files) {

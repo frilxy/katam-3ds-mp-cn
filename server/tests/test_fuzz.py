@@ -110,6 +110,9 @@ class Fuzz(unittest.TestCase):
         self.assertLessEqual(len(relay.refuse_logged), ks.REFUSE_LOG_MAX)
         if relay.state == 1:
             self.assertGreaterEqual(len(present), 2)
+        frames = sorted(c.next_frame for c in relay.clients)
+        if len(frames) > 1:
+            self.assertLessEqual(frames[-1] - frames[0], ks.MAX_AHEAD)
 
     def test_fuzz(self):
         r, relay = self.rng, self.b.relay

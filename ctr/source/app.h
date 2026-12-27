@@ -72,7 +72,9 @@ bool app_session_over(void) __attribute__((weak));
 
 // Whole simulation state, for rollback. The size is constant after app_init().
 size_t app_state_size(void);
-void app_state_save(void *dst);
+void app_state_save(void *dst); // whole, whatever dst holds
+// Shorter, for a ring: dst is all zero or holds what one of the two wrote there last. Only app_state_load() can read it.
+void app_state_save_again(void *dst);
 void app_state_load(const void *src);
 uint64_t app_state_hash(void); // leaves out anything that may differ per console (camera, local view)
 

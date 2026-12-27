@@ -22,6 +22,19 @@ void over_look(OverTrack *t, uint32_t frame); // frames run so far. Sets from
 #define SAVETRACK_SETTLE 30 // frames; more than the longest rollback
 #define SAVETRACK_RETRY 300 // frames until a failed write is tried again
 
+// Online: what the memory was after each frame that can still turn out to be a guess, and after the last one that
+// cannot. So a save is known the moment its frame is confirmed, even if the memory has changed again since.
+#define SAVEPAST_COUNT 16 // more than the frames that can be unconfirmed
+
+typedef struct {
+    struct {
+        uint8_t *mem;
+        uint32_t frame, version; // it was this from so many frames on
+    } was[SAVEPAST_COUNT];       // [0]: after the last confirmed frame
+    int count, dated;            // from [dated] on, frame counts from the last load or look
+    uint32_t ran, confirmed;     // ran: frames since then
+} SavePast;
+
 typedef struct {
     // size bytes each, owned by the caller. saved: contents that were confirmed and are on the card, unless `lost`.
     uint8_t *saved, *copy;
@@ -29,9 +42,17 @@ typedef struct {
     uint32_t copy_frame, saved_frame, retry_at, version;
     bool pending, look; // look: compare even if the version is the same
     bool lost;          // the card does not hold `saved`
+    bool online;        // savetrack_online() was called: only what `past` knows to be confirmed counts
+    SavePast past;
 } SaveTrack;
 
 void savetrack_init(SaveTrack *t, uint8_t *saved, uint8_t *copy, size_t size, const uint8_t *current);
+// For an online game, right after savetrack_init(). mem: SAVEPAST_COUNT * size bytes, owned by the caller. After this,
+// savetrack_poll() and _finish() go by the past and not by the arguments, and need no savetrack_rolled_back().
+void savetrack_online(SaveTrack *t, uint8_t *mem, uint32_t version, const uint8_t *current);
+void savetrack_ran(SaveTrack *t, uint32_t version, const uint8_t *current); // after every frame, also a repeated one
+void savetrack_loaded(SaveTrack *t, uint32_t version);                 // the state was put back
+void savetrack_look(SaveTrack *t, uint32_t frame, uint32_t confirmed); // then: frames run so far, and how many are final
 // frame: frames run so far. confirmed: how many of them are final (offline: the same).
 // version: differs from the last call's if the memory may have changed.
 // True: write t->copy, then call savetrack_written() if the write was accepted.

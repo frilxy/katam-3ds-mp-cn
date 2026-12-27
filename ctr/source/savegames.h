@@ -43,6 +43,10 @@ bool savegames_repair(const char *path, uint8_t save[KATAM_SAVE_SIZE], char *new
 // refused: for SaveSession.
 const char *savegames_host(const SavePaths *p, GameSource from, int file, uint8_t *out, uint32_t *refused);
 
+// Is this what savegames_host() makes, so that the game can start from it as it is? For a save that came over the
+// network: every console asks this about the same bytes. buf: KATAM_SAVE_SIZE bytes to work in.
+bool savegames_ready(const uint8_t *save, size_t len, uint8_t *buf);
+
 typedef enum { COPY_DONE, COPY_NO_SOURCE, COPY_UNREADABLE, COPY_DAMAGED, COPY_NOT_KEPT, COPY_NOT_WRITTEN } CopyResult;
 // Puts the game of an online save (GAME_OWN or GAME_GROUP, with this crc) into a file of the single player save.
 // The old one is kept first: kept (SAVEINFO_PATH) is its new name, "" if there was none. Unless the result is

@@ -34,11 +34,12 @@ void menu_game_over(Menu *m, bool online, const char *why) {
 
 int menu_rows(const Menu *m, const Config *cfg) {
     switch (m->screen) {
-    case SCR_MAIN: case SCR_ONLINE: return 3;
+    case SCR_MAIN: return 3;
+    case SCR_ONLINE: return cfg->server[0] ? 3 : 2; // nothing to edit without an address
     case SCR_SETTINGS: return 6;
     case SCR_LOBBY: return m->host ? m->games : 0;
     case SCR_LINK: return cfg->mac_link ? 3 : 2;
-    case SCR_COPY: return 3;
+    case SCR_COPY: return 4; // the files, and back
     case SCR_COPY_SURE: return 2;
     default: return 0;
     }
@@ -53,7 +54,7 @@ void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t 
         bool both = m->games > 1 && m->game[1].from == GAME_GROUP;
         if (g == GAME_SINGLE) snprintf(out, size, "My file %d", m->game[row].file + 1);
         else snprintf(out, size, "%s", g == GAME_NEW ? "New game" : !both ? "Multiplayer" : g == GAME_OWN ? "You hosted" : "You joined");
-    } else if (m->screen == SCR_COPY) {
+    } else if (m->screen == SCR_COPY && row < 3) {
         snprintf(out, size, "File %d", row + 1);
     } else if (m->screen == SCR_COPY_SURE) {
         if (row == 0) snprintf(out, size, "Cancel");
@@ -250,6 +251,10 @@ static unsigned choose(Menu *m, Config *cfg) {
         else go(m, SCR_FORGET);
         return 0;
     case SCR_COPY:
+        if (last) {
+            go_back(m);
+            return 0;
+        }
         m->copy_file = row;
         go(m, SCR_COPY_SURE); // on "Cancel"
         return 0;
@@ -348,7 +353,6 @@ int menu_sound(const Menu *was, const Menu *now, const Config *cfg, unsigned key
     if (keys & MK_B && moved) return MENU_BACK;
     if (keys & MK_A && (moved || actions)) {
         bool back = rows && moved && !(actions & ~ACT_LOOK) && was->screen != SCR_MAIN && was->cursor == menu_rows(was, cfg) - 1;
-        if (was->screen == SCR_COPY) back = false; // a file
         if (was->screen == SCR_COPY_SURE) back = !was->cursor;
         return back ? MENU_BACK : MENU_OK;
     }

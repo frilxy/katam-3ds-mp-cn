@@ -6,15 +6,22 @@
 //            [--corrupt-at F] [--quit-start 1] [--rom N] [--build N] [--save N]
 //            [--games N]     play N games, joining again after each, also after an error
 //            [--joins N]     first join and leave N times, at any moment
+//            [--leave-step N] leave that much later in each further game
+//            [--spoil N]     damage this byte of the save it would send
+//            [--print-save 1] only write the save it would send to stdout
 //            [--hitch-at F]  stand still for 100 ms once
 //            [--speed-from F] report the speed correction in the second after F, and 8 s later
 //            [--no-memory 1] the snapshots do not fit
 //            [--part N]      the hash part that --corrupt-at damages, 1 to 11
 //            [--log DIR]     with REAL_DIAG: write the console's log files there
+// The save memory goes to a made-up card in the way of console/main.c. In the end the card must hold what the
+// memory was after the last confirmed frame, also when the player leaves right after a save.
 #include "../../port/diag/diag.h"
 #include "app.h"
 #include "net_if.h"
 #include "pacing.h"
+#include "savegames.h"
+#include "savetrack.h"
 #include <fcntl.h>
 #include <sanitizer/allocator_interface.h>
 #include <stdio.h>
@@ -136,6 +143,18 @@ static void log_start(const AppInit *in, const uint8_t *rom) { (void)in, (void)r
 static void log_close(void) {}
 #endif
 
+// --- The card ---
+
+static SaveTrack track;
+static uint8_t *card;
+static struct { uint32_t frame; uint8_t number; } written[FRAMES_MAX / SAVETRACK_SETTLE + 2];
+static int writes;
+
+static void write_card(void) {
+    memcpy(card, track.copy, track.size);
+    written[writes].frame = track.copy_frame, written[writes++].number = card[0];
+}
+
 // --- The game as the netcode sees it: also checks which frames are drawn ---
 
 static uint32_t drawn, runs, redrawn;
@@ -147,13 +166,19 @@ static void run(const uint16_t keys[APP_PLAYERS], uint8_t cpu, uint32_t flags) {
     last_silent = flags & APP_NO_AUDIO;
     drawn += last_drawn;
     app_run_frame(keys, cpu, flags | APP_NO_VIDEO);
+    savetrack_ran(&track, app_sram_version(), app_sram());
+}
+
+static void load(const void *src) {
+    app_state_load(src);
+    savetrack_loaded(&track, app_sram_version());
 }
 
 static size_t state_size(void) { return no_memory ? (size_t)1 << 44 : app_state_size(); }
 
 // One picture per call at most: of the new frame, or while waiting, of the last corrected one.
 static bool advance(uint16_t keys) {
-    static const NifGame game = {run, state_size, app_state_save, app_state_load, app_state_hash};
+    static const NifGame game = {run, state_size, app_state_save, load, app_state_hash};
     NifStats st;
     drawn = runs = 0;
     bool ran = nif_advance(keys, 0, &game);
@@ -212,15 +237,19 @@ static void join_often(const NifConnect *c, uint32_t times) {
            seen[NIF_LOBBY], seen[NIF_STARTING], seen[NIF_ERROR]);
 }
 
-static void again(const AppInit *in) {
+static void again(const AppInit *in, uint32_t confirmed) {
     char err[100];
+    int w = 0, untrue = 0;
     app_exit();
     if (!app_init(in, err, sizeof err)) failed = printf("BAD %s\n", err);
     int h = 0, bad = 0;
-    for (uint32_t f = 0; h < hash_count; f++) {
+    for (uint32_t f = 0; h < hash_count || f <= confirmed; f++) {
         uint8_t cpu = 0;
         uint16_t keys[APP_PLAYERS] = {0};
-        if (f == hashes[h].frame && app_state_hash() != hashes[h++].hash) bad++;
+        for (; w < writes && written[w].frame == f; w++) untrue += app_sram()[0] != written[w].number;
+        if (f == confirmed)
+            printf("CARD %d writes, %d never true, %s\n", writes, untrue + (w < writes), memcmp(card, app_sram(), app_sram_size()) ? "SAVE LOST" : "whole");
+        if (h < hash_count && f == hashes[h].frame && app_state_hash() != hashes[h++].hash) bad++;
         for (int i = 0; i < APP_PLAYERS; i++) {
             if (f >= cpu_from[i]) cpu |= (uint8_t)(1 << i);
             else keys[i] = truth[f][i];
@@ -231,13 +260,22 @@ static void again(const AppInit *in) {
 }
 
 static struct {
-    uint32_t players, frames, leave_at, vanish_at, corrupt_at, quit_start, rom, build, save, games, joins, hitch_at, speed_from, no_memory, part;
+    uint32_t players, frames, leave_at, vanish_at, corrupt_at, quit_start, rom, build, save, games, joins, hitch_at, speed_from, no_memory, part, leave_step, print_save, spoil;
 } o = {.part = 11, .players = 2, .frames = 600, .rom = 1, .build = 1, .save = 7, .games = 1};
+
+#define MARK 0x7000 // nothing of the game lies there
+
+static void make_save(uint8_t *save, size_t size) { // as savegames_host() does
+    memset(save, 0xFF, size);
+    if (!katam_save_finish_tutorial(save)) failed = printf("BAD no save\n");
+    save[MARK] = (uint8_t)o.save;
+    if (o.spoil) save[o.spoil] ^= 0x55;
+}
 
 static void play(const NifConnect *c) {
     size_t size = app_sram_size();
-    uint8_t *save = malloc(size), *start_save = malloc(size);
-    memset(save, (int)o.save, size);
+    uint8_t *save = malloc(size), *start_save = malloc(size), *saved = malloc(size), *copy = malloc(size), *past = malloc(SAVEPAST_COUNT * size);
+    make_save(save, size);
     AppInit in = {0};
     Pacer pacer;
     NifStats st = {0};
@@ -280,7 +318,10 @@ static void play(const NifConnect *c) {
         if (s == NIF_STARTING && o.quit_start) _exit(0);
         uint32_t present = 0;
         for (int i = 0; i < APP_PLAYERS; i++) present += l.player[i].present;
-        if (l.can_start && present >= o.players && !news) nif_request_start(save, size);
+        if (l.can_start && present >= o.players && !news && !nif_request_start(save, size)) {
+            printf("NOT SENT, state %d\n", nif_state());
+            break;
+        }
         if (s == NIF_PLAYING && was != NIF_PLAYING) {
             NifStart start;
             char err[100];
@@ -294,11 +335,15 @@ static void play(const NifConnect *c) {
             me = start.local_slot;
             for (int i = 0; i < APP_PLAYERS; i++)
                 if (!(start.player_mask >> i & 1)) cpu_from[i] = 0; // others may have left already
-            printf("START mask %d save %d\n", start.player_mask, start.save[0]);
+            printf("START mask %d save %d\n", start.player_mask, start.save[MARK]);
             if (!app_init(&in, err, sizeof err)) {
                 failed = printf("BAD %s\n", err);
                 break;
             }
+            card = malloc(size), writes = 0;
+            memcpy(card, app_sram(), size);
+            savetrack_init(&track, saved, copy, size, app_sram());
+            savetrack_online(&track, past, app_sram_version(), app_sram());
             log_start(&in, c->rom_sha1);
             pacer_reset(&pacer);
             began = t;
@@ -315,6 +360,7 @@ static void play(const NifConnect *c) {
             diag_frame_end();
             waits += !ran;
             nif_stats(&st);
+            savetrack_look(&track, st.frame, st.confirmed);
             pacer_set_speed(&pacer, st.speed_ppm);
             for (uint32_t w = 0; w < 2; w++)
                 if (ran && o.speed_from && st.frame - (o.speed_from + w * 480) < 60) speed[w] += st.speed_ppm;
@@ -324,6 +370,7 @@ static void play(const NifConnect *c) {
             }
             if (o.corrupt_at && st.frame >= o.corrupt_at && st.frame < o.corrupt_at + 30) damage(o.part);
         }
+        if (savetrack_poll(&track, st.frame, st.confirmed, app_sram_version(), app_sram())) write_card(), savetrack_written(&track);
         if (o.vanish_at && st.frame >= o.vanish_at) _exit(0);
         if ((o.leave_at && st.frame >= o.leave_at) || st.frame >= o.frames + SETTLE) break;
     }
@@ -337,7 +384,12 @@ static void play(const NifConnect *c) {
            packets[DIAG_C_PKT_LOST]);
     if (!logging && (packets[DIAG_C_REPLAYED] != st.replayed || packets[DIAG_C_STALL] != st.stalls)) failed = printf("BAD counts\n");
     leave();
-    if (hash_count && !o.corrupt_at) again(&in);
+    if (card && savetrack_finish(&track, st.frame, st.confirmed, app_sram())) write_card();
+    if (hash_count && !o.corrupt_at) again(&in, st.confirmed);
+    free(card), card = NULL;
+    free(saved);
+    free(copy);
+    free(past);
     free(save);
     free(start_save);
 }
@@ -347,7 +399,7 @@ int main(int argc, char **argv) {
         {"--players", &o.players}, {"--frames", &o.frames}, {"--leave-at", &o.leave_at}, {"--vanish-at", &o.vanish_at},
         {"--corrupt-at", &o.corrupt_at}, {"--quit-start", &o.quit_start}, {"--rom", &o.rom}, {"--build", &o.build}, {"--save", &o.save},
         {"--games", &o.games}, {"--joins", &o.joins}, {"--hitch-at", &o.hitch_at}, {"--speed-from", &o.speed_from},
-        {"--no-memory", &o.no_memory}, {"--part", &o.part}};
+        {"--no-memory", &o.no_memory}, {"--part", &o.part}, {"--leave-step", &o.leave_step}, {"--print-save", &o.print_save}, {"--spoil", &o.spoil}};
     const char *log = NULL;
     NifConnect c = {.ip = {127, 0, 0, 1}};
     if (argc < 3) return 2;
@@ -355,6 +407,11 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--log")) log = argv[i + 1];
         for (size_t k = 0; k < sizeof options / sizeof *options; k++)
             if (!strcmp(argv[i], options[k].name)) *options[k].v = (uint32_t)strtoul(argv[i + 1], NULL, 10);
+    }
+    if (o.print_save) {
+        static uint8_t save[KATAM_SAVE_SIZE];
+        make_save(save, sizeof save);
+        return fwrite(save, sizeof save, 1, stdout) != 1;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     c.port = (uint16_t)strtoul(argv[1], NULL, 10);
@@ -372,6 +429,7 @@ int main(int argc, char **argv) {
         if (i) idle(1500);
         printf("GAME %u\n", i + 1);
         play(&c);
+        o.leave_at += o.leave_step;
         app_exit();
         if (i % 2 == 0) check_leftovers(files, bytes, "a game");
     }

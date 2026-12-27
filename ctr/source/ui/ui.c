@@ -121,14 +121,12 @@ static int step_of_walk(uint32_t t) {
 
 #ifndef __3DS__
 char ui_misfit[256]; // for the test: a text that was cut off, or lacks a letter
-#endif
 static void must_fit(bool fits, const char *text) {
-#ifndef __3DS__
     if (!fits) snprintf(ui_misfit, sizeof ui_misfit, "%s", *text ? text : "(empty)");
-#else
-    (void)fits, (void)text;
-#endif
 }
+#else
+#define must_fit(fits, text) ((void)sizeof((fits) && (text))) // not worked out on the console
+#endif
 
 static int middle_of(int h, Font f) { return (h + 1 - font_ink(f)) / 2; } // where letters begin in something h high
 

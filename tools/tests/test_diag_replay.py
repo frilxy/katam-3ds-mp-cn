@@ -61,6 +61,22 @@ class Replay(unittest.TestCase):
         self.assertEqual(int.from_bytes((out / "state.bin").read_bytes()[-4:], "little"), 1000)
         self.assertEqual((out / "picture.ppm").read_bytes(), b"P6\n2 1\n255\n\xff\0\0\0\0\xff")
 
+    def test_ends_with_the_state_that_the_report_holds(self):
+        """It is copied some frames after the report's own frame. Replayed as it happened, it is the same byte for byte."""
+        r, state = self.good.reports[-1], self.good.find_blob(diag.BLOB_STATE)
+        end = diag.reported_end(self.good)
+        self.assertGreater(end, int(r["frame"]))
+        self.assertEqual(end, max(int(r["frame"]) + 1, state.frame))
+        out = util.folder()
+        self.assertEqual(diag.replay(self.good, util.TOY, True, state.frame, outdir=out).frame, state.frame)
+        self.assertEqual((out / "state.bin").read_bytes(), state.data)
+        text = []
+        diag.report(self.good, out=text.append)
+        self.assertIn("  its state is the one before frame %d" % state.frame, text)
+        log = diag.load(self.good.path)     # half written: not a state to aim at
+        log.blobs = [b._replace(unsafe=True, frame=b.frame + 9) for b in log.blobs]
+        self.assertEqual(diag.reported_end(log), int(r["frame"]) + 1)
+
     def test_gap(self):
         log = diag.load(self.good.path)
         log.inputs = [i for i in log.inputs if i.frame != 500]

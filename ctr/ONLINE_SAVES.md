@@ -92,5 +92,10 @@ on for several sessions, it can end in rule 4.
 - The first write of a session keeps the online save that lies there, unless the session began with it. If that fails,
   nothing is written, the notice "not saved" appears, and it is tried again.
 - The save is written first, then its `.info`.
-- Known limit: if the save changes twice within about 42 frames and the player leaves right after that, the first of the two
-  may not be written.
+- Online, only what the memory was after a confirmed frame is written. The app remembers it for every frame that is still a
+  guess (`SavePast` in `source/savetrack.h`), so a save that was confirmed is there when the player leaves, however shortly
+  before it was made. What was never confirmed is not written: a save from the last moment before leaving, about one trip to
+  the other players, can be missing on this console.
+- A received save is checked before the start (`savegames_ready()`): it must be what `savegames_host()` makes. The game would
+  wait forever at a damaged one. Every console finds the same, so if one refuses it, all but player 1 leave with a message,
+  no game begins, and no file on any card changes. Player 1's own app does not send such a save.

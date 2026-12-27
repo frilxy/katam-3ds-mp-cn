@@ -338,7 +338,7 @@ static struct {
     bool log_view; // on the bottom screen: the log instead of the map. Every game begins with the map
     const char *save_path;
     SaveTrack track;
-    uint8_t *saved, *copy;
+    uint8_t *saved, *copy, *past; // past: online only
     NifLobby lobby;
     NifStats net;
     Pacer pacer;
@@ -385,11 +385,12 @@ static void run_timed(const uint16_t keys[APP_PLAYERS], uint8_t cpu_mask, uint32
     app_run_frame(keys, cpu_mask, flags);
     diag_timer_stop(t);
     over_ran(&g.over, app_session_over && app_session_over());
+    savetrack_ran(&g.track, sram_version(), app_sram());
 }
 
 static void save_timed(void *dst) {
     diag_timer_start(DIAG_T_SNAPSHOT);
-    app_state_save(dst);
+    app_state_save_again(dst); // the netcode clears its ring before the first
     diag_timer_stop(DIAG_T_SNAPSHOT);
 }
 
@@ -398,6 +399,7 @@ static void load_timed(const void *src) {
     app_state_load(src);
     diag_timer_stop(DIAG_T_RESTORE);
     over_rolled_back(&g.over);
+    savetrack_loaded(&g.track, sram_version());
 }
 
 static const NifGame net_game = {run_timed, app_state_size, save_timed, load_timed, app_state_hash};
@@ -678,7 +680,8 @@ static void play_start(bool online) {
     g.saved = malloc(size);
     g.copy = online ? malloc(size) : single.data;
     AppInit in = {.rom = rom, .rom_size = rom_size, .online = online, .player_mask = 1};
-    bool ok = g.saved && g.copy;
+    g.past = online ? malloc(SAVEPAST_COUNT * size) : NULL;
+    bool ok = g.saved && g.copy && (g.past || !online);
     if (ok && online) {
         NifStart st;
         ok = nif_start_info(&st);
@@ -710,6 +713,7 @@ static void play_start(bool online) {
     if (!ok) {
         free(g.saved);
         free(g.copy);
+        free(g.past);
         single.data = NULL;
         if (online) end_session();
         menu_game_over(&menu, online, err);
@@ -719,6 +723,7 @@ static void play_start(bool online) {
     }
     single.data = NULL; // it is g.copy now
     savetrack_init(&g.track, g.saved, g.copy, size, app_sram());
+    if (online) savetrack_online(&g.track, g.past, sram_version(), app_sram());
     map_draw_reset();
     g.map = (MapView){.again = true, .ignore = true, .hint_until = platform_ms() + 4000, .since = svcGetSystemTick()};
     fade_out_from(&g.lobby_fade, &menu_fade);
@@ -830,7 +835,8 @@ static void play_stop(const char *why) {
     save_lost = false;
     free(g.saved);
     free(g.copy);
-    g.saved = g.copy = NULL;
+    free(g.past);
+    g.saved = g.copy = g.past = NULL;
     fade_begin(&menu_fade, false);
     menu_music_start(rom, rom_size);
     menu_game_over(&menu, g.online, why);
@@ -1032,11 +1038,9 @@ static bool simulate(uint32_t flags) {
 #endif
     uint16_t own = read_buttons();
     if (g.online) {
-        NifStats was = g.net;
         bool ran = nif_advance(own, flags, &net_game);
         nif_stats(&g.net);
-        bool back = g.net.rollbacks != was.rollbacks;
-        if (back) savetrack_rolled_back(&g.track, was.frame - (uint32_t)g.net.rollback_last);
+        savetrack_look(&g.track, g.net.frame, g.net.confirmed);
         over_look(&g.over, g.net.frame);
         pacer_set_speed(&g.pacer, g.net.speed_ppm);
         sound_set_speed(g.pacer.ppm);

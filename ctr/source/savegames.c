@@ -137,6 +137,12 @@ const char *savegames_host(const SavePaths *p, GameSource from, int file, uint8_
     return why;
 }
 
+bool savegames_ready(const uint8_t *save, size_t len, uint8_t *buf) {
+    if (len != SIZE) return false;
+    memcpy(buf, save, SIZE);
+    return make_ready(buf) && !memcmp(buf, save, SIZE);
+}
+
 // --- From an online save to a file of the single player save ----------------------------------
 
 static CopyResult copy(const SavePaths *p, const char *source, uint32_t crc, int file, char *kept, uint8_t *from, uint8_t *old, uint8_t *next) {

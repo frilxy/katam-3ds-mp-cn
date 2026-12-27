@@ -19,6 +19,7 @@
 #include "../ppu/ppu_port.h"
 #include "../ppu/ppu_wide_game.h"
 #include "../core/katam_core.h"
+#include "../core/katam_lean.h"
 
 // probe/gbamap.h needs <3ds.h>, whose types clash with the game's.
 bool gbamap_init(int route);
@@ -83,7 +84,7 @@ void CtrCleanZeroPage(void)
 // ---- Start and stop --------------------------------------------------------------------------
 
 static u8 *sFirst; // katam_state as the program file has it, for a second game
-static u32 sSramVersion, sSramNext;
+static u32 sSramVersion, sSramNext, sGame; // sGame: counts the starts
 static bool sRunning;
 static AppInit sInit;
 static u16 sKeys[APP_PLAYERS];
@@ -151,6 +152,8 @@ bool app_init(const AppInit *in, char *err, size_t err_size)
         return false; // checked above
     PortRomLoaded(in->rom_size);
     PortMemInit();
+    KatamLeanStart();
+    sGame++;
     PortLoadRomDataCopies();
     PortPatchRomFunctionPointers();
     gbamap_protect_rom(true);
@@ -334,11 +337,13 @@ uint32_t app_sram_version(void) { return sSramVersion; } // equal numbers mean e
 // ---- Snapshots -------------------------------------------------------------------------------
 
 struct StateHead {
-    u32 magic, sram_version;
+    u32 magic, sram_version, game, whole;
+    struct KatamLean lean; // which parts of EWRAM the image holds
     u32 native[56]; // DMA channels, frame counter, affine counters
     u32 psg[4]; // gCtrPsgStart
 };
 #define MAGIC 0x4B53544Bu
+const u32 gCtrStateOwn = offsetof(struct StateHead, native) / 4; // so many words may differ between images of the same state
 #define UP32(n) (((n) + 31u) & ~31u)
 
 static const struct { u32 base, size; } kRegions[] = {
@@ -357,14 +362,18 @@ size_t app_state_size(void)
     return n;
 }
 
-void app_state_save(void *dst)
+// again: leaves out what the image in the same place holds already, if it is of this game, and what the game never wrote to.
+static void Save(void *dst, bool again)
 {
     struct StateHead *h = dst;
     u8 *p = (u8 *)dst + UP32(sizeof *h), *n = (u8 *)h->native;
-    bool same_sram = h->magic == MAGIC && h->sram_version == sSramVersion;
+    bool ours = again && h->magic == MAGIC && h->game == sGame, same_sram = ours && h->sram_version == sSramVersion;
     u32 i;
 
+    if (!ours)
+        memset(&h->lean, 0, sizeof h->lean);
     h->magic = MAGIC;
+    h->game = sGame;
     h->sram_version = sSramVersion;
     PortDmaStateSave(n), n += PortDmaStateSize();
     PortFrameStateSave(n), n += PortFrameStateSize();
@@ -373,13 +382,24 @@ void app_state_save(void *dst)
     memcpy(h->psg, gCtrPsgStart, sizeof h->psg);
     memcpy(p, __start_katam_state, STATE_BYTES);
     p += UP32(STATE_BYTES);
-    for (i = 0; i < NREGIONS; i++) {
+    h->whole = !again;
+    if (again) {
+        KatamLeanSave(p, &h->lean, (KatamCopy *)ctr_copy32); // EWRAM, the first region
+    } else {
+        ctr_copy32(p, (const void *)GBA_EWRAM_BASE, GBA_EWRAM_SIZE);
+        h->lean = gKatamLean;
+    }
+    p += kRegions[0].size;
+    for (i = 1; i < NREGIONS; i++) {
         ctr_copy32(p, (const void *)kRegions[i].base, kRegions[i].size);
         p += kRegions[i].size;
     }
     if (!same_sram)
         ctr_copy32(p, (const void *)GBA_SRAM_BASE, CTR_SRAM_SIZE);
 }
+
+void app_state_save(void *dst) { Save(dst, false); }
+void app_state_save_again(void *dst) { Save(dst, true); }
 
 void app_state_load(const void *src)
 {
@@ -393,7 +413,14 @@ void app_state_load(const void *src)
     memcpy(gCtrPsgStart, h->psg, sizeof h->psg);
     memcpy(__start_katam_state, p, STATE_BYTES);
     p += UP32(STATE_BYTES);
-    for (i = 0; i < NREGIONS; i++) {
+    if (h->whole) {
+        ctr_copy32((void *)GBA_EWRAM_BASE, p, GBA_EWRAM_SIZE);
+        gKatamLean = h->lean;
+    } else {
+        KatamLeanLoad(p, &h->lean, (KatamCopy *)ctr_copy32);
+    }
+    p += kRegions[0].size;
+    for (i = 1; i < NREGIONS; i++) {
         ctr_copy32((void *)kRegions[i].base, p, kRegions[i].size);
         p += kRegions[i].size;
     }

@@ -92,15 +92,30 @@
 7661 hold RIGHT
 7740 shot game 407_on
 7741 hold -
-7750 warp 918 7 3
-8070 shot game 918_in
+7750 warp 219 4 9
+8070 shot game 219_in
 8071 hold RIGHT
-8150 shot game 918_on
+8150 shot game 219_on
 8151 hold -
-8160 stats
-8162 hold ZL+ZR+START+SELECT
-8166 hold -
-8190 touch 175 225
-8230 touch 82 210
-8240 wait main
-8270 START
+8160 warp 690 4 9
+8480 shot game 690_in
+8481 hold RIGHT
+8560 shot game 690_on
+8561 hold -
+8570 warp 710 5 5
+8890 shot game 710_in
+8891 hold RIGHT
+8970 shot game 710_on
+8971 hold -
+8980 warp 918 7 3
+9300 shot game 918_in
+9301 hold RIGHT
+9380 shot game 918_on
+9381 hold -
+9390 stats
+9392 hold ZL+ZR+START+SELECT
+9396 hold -
+9420 touch 175 225
+9460 touch 82 210
+9470 wait main
+9500 START

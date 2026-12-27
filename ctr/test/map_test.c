@@ -499,6 +499,30 @@ static void test_read_only(void) {
     printf("read only: RAM and ROM unchanged after %d updates\n", n);
 }
 
+// The rooms pulse and the shard turns, each in its own time and now and then in the same frame. Only
+// what changed is drawn again. The map chest of the area is opened while the map shows it.
+bool rooms_fresh(void);
+static void test_animation(void) {
+    int n = 0, opened = 0;
+    for (int a = 1; a <= 9; a++) {
+        use(a);
+        m.wanted = (View){VIEW_AREA, (uint8_t)a}, m.alone = 10000;
+        for (int k = 0; k < 1500; k++, n++) {
+            if (k == 300) put16(0x0203897C, 0x3FF & ~(1u << a));
+            if (k == 700) {
+                CHECK(m.shown.area == a && !mapped((uint8_t)a));
+                put16(0x0203897C, 0x3FF);
+            }
+            m.far = k / 200 % 2;
+            frame(NULL, &four);
+            CHECK(rooms_fresh());
+        }
+        CHECK(m.shown.area == a && mapped((uint8_t)a) && paths);
+        opened++;
+    }
+    printf("animation: %d frames in %d areas, every room up to date, chest opened in view\n", n, opened);
+}
+
 static void test_flicker(void) {
     use(1);
     frames(60, &four);
@@ -960,6 +984,7 @@ int main(int argc, char **argv) {
     test_touch();
     test_scenes();
     test_looks();
+    test_animation();
     test_flicker();
     test_read_only();
     test_damage();

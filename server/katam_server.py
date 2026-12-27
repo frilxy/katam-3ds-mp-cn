@@ -91,7 +91,8 @@ INPUT_HEAD = HEAD + S_INPUT.size
 
 CHUNK_SIZE = 1024
 MAX_SAVE = 131072
-MAX_KEYS = 64            # inputs in one packet, and how far a packet may run ahead
+MAX_KEYS = 64            # inputs in one packet
+MAX_AHEAD = 32           # frames ahead of the slowest other player; a console stops at 12
 KEEP_FRAMES = 1024       # inputs kept per player, to check repeats against
 MAX_CHECKSUMS = 32       # unmatched checksums kept per player
 
@@ -596,9 +597,13 @@ class Relay:
             return
         keys = data[INPUT_HEAD:]
         end = first + count
-        # count <= 64 was checked already, so no packet can run further ahead than that.
         if (max(keys[1::2]) > 3 or first > client.next_frame or first < client.base
                 or end > 0xFFFFFFFF):
+            return
+        # A DROP repeats only the last 64 inputs. Whoever leaves must not be so far ahead that
+        # the others miss older ones.
+        others = [c.next_frame for c in self.clients if c is not client]
+        if others and end > min(others) + MAX_AHEAD:
             return
         # The first value received for a frame is final.
         known = 2 * (min(end, client.next_frame) - first)

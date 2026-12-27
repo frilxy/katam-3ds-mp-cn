@@ -49,7 +49,7 @@ its reports on SD, to be sent as a file. Details: `port/diag/LINK.md`.
 
 - `tools/diag.py report <bundle>`: a plain summary, with likely causes first.
 - `tools/diag.py replay <bundle>`: runs it in the build for the computer, checks each hash, stops at the first
-  difference or at the reported frame, and can write pictures and state.
+  difference or at the frame of the state in the report, and can write pictures and state.
 - `tools/diag.py symbolize <bundle>`: addresses to function, file and line, using the ELF kept for
   that build hash in `build/symbols/`.
 - `tools/diag.py compare <a> <b>`: two consoles from one session side by side.

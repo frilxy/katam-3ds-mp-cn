@@ -298,6 +298,10 @@ class Log:
     def region_name(self, i):
         return self.header.get("region.%d" % i, "region %d" % i)
 
+    def copied(self, report):
+        """What a report copied, by kind. A copy is made a few frames after the report's own frame."""
+        return {b.kind: b for b in self.blobs if str(b.report) == report.get("id") and b.kind != BLOB_SAVE}
+
     def find_blob(self, kind):
         return next((b for b in reversed(self.blobs) if b.kind == kind), None)
 
@@ -565,6 +569,13 @@ def report(log, symbols=None, events=20, out=print):
     for r in log.reports:
         out("reported at %s, frame %s: %s" % (at_time(int(r.get("time_us", "0") or 0)), r.get("frame", "?"),
                                               r.get("reason", "?")))
+        got = log.copied(r)
+        if BLOB_STATE in got:
+            out("  its state is the one before frame %d%s" % (got[BLOB_STATE].frame, "; copied in a crash or a hang, so it may be half a frame"
+                                                              if got[BLOB_STATE].unsafe else ""))
+        shots = [(n, got[k].frame) for k, n in ((BLOB_TOP, "top"), (BLOB_BOTTOM, "bottom")) if k in got]
+        if shots:
+            out("  its pictures: " + ", ".join("%s screen in frame %d" % x for x in shots))
     out("")
     found = analyse(log, symbols)
     if not found:
@@ -819,6 +830,13 @@ def run_game(log, ops, game, rom=None, node="node"):
     return lines
 
 
+def reported_end(log):
+    """Where a replay stops by itself: the frame of the last report has run, and the state is the one the report holds."""
+    r = log.reports[-1]
+    at, state = int(r.get("frame", "0") or 0) + 1, log.copied(r).get(BLOB_STATE)
+    return max(at, state.frame) if state and not state.unsafe else at
+
+
 def replay(log, game=None, rollbacks=False, until=None, rom=None, outdir=None):
     """Runs the session again. The mismatch, if any, is the first recorded hash that differs."""
     if not log.inputs:
@@ -983,7 +1001,7 @@ def main(argv=None):
     p = sub.add_parser("replay")
     p.add_argument("file")
     p.add_argument("--rollbacks", action="store_true", help="repeat every rollback as it happened")
-    p.add_argument("--until", type=int, help="stop before this frame (default: the reported frame)")
+    p.add_argument("--until", type=int, help="stop before this frame (default: that of the state in the last report)")
     p.add_argument("--all", action="store_true", help="do not stop at the reported frame")
     p.add_argument("--out", help="folder for the picture and state at the end")
     p.add_argument("--rom", help="ROM file, if the game needs one")
@@ -1008,7 +1026,7 @@ def main(argv=None):
             log = load(a.file)
             until = a.until
             if until is None and not a.all and log.reports:
-                until = int(log.reports[-1].get("frame", "0") or 0) + 1
+                until = reported_end(log)
             r = replay(log, a.game, a.rollbacks, until, a.rom, a.out)
             print_replay(r, log)
             return 1 if r.mismatch is not None else 0

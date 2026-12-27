@@ -235,10 +235,20 @@ static const Glyph *glyph(Font f, char c) {
     return g->w ? g : &letter[FONT_TEXT][shown(f, c) & 127];
 }
 
+// Whether the typeface itself has the letter, by the tables: also without a ROM, when one typeface stands in for all.
+static bool in_tables(Font f, char c) {
+    if (f == FONT_TEXT) return own[c & 127][0] || own[c & 127][1];
+    for (size_t i = 0; i < sizeof by_hand / sizeof *by_hand; i++)
+        if (by_hand[i].font == f && by_hand[i].c == c) return true;
+    for (size_t i = 0; i < sizeof in_rom / sizeof *in_rom; i++)
+        if (in_rom[i].font == f && in_rom[i].c == c) return true;
+    return false;
+}
+
 bool font_has(Font f, const char *s) {
     const uint16_t *g;
     for (; *s; s++)
-        if (*s != ' ' && *s != '\n' && !(f == FONT_SMALL ? text_columns(*s, &g) > 0 : letter[face_of(f)][shown(f, *s) & 127].w > 0)) return false;
+        if (*s != ' ' && *s != '\n' && !(f == FONT_SMALL ? text_columns(*s, &g) > 0 : in_tables(f, shown(f, *s)))) return false;
     return true;
 }
 

@@ -83,8 +83,9 @@ REFUSE reasons: 1 protocol version, 2 wrong ROM, 3 wrong build, 4 session full,
 - INPUT carries every local frame not yet acked by all live peers, oldest first, newest last, and is
   sent every frame. ack[s] is one past the highest contiguous frame held from slot s.
 - The server checks token, game_id, count, and that the packet joins on to what it holds
-  (first_frame <= next[slot]) and does not run more than 64 frames past it. It stores the new
-  inputs and forwards the packet at once, with the token replaced by each recipient's own token.
+  (first_frame <= next[slot]) and does not end more than 32 frames past the slowest other live
+  player; clients stop at 12. The last player left has no such limit. It stores the new inputs and
+  forwards the packet at once, with the token replaced by each recipient's own token.
   A frame's first received value is final; a packet that contradicts it is dropped.
 - keys uses only the low 10 bits (GBA KEYINPUT order, 1 = pressed). Other bits set: drop the packet.
 - advantage is (local frame - newest frame known from the furthest-ahead peer), clamped; used for

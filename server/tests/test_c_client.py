@@ -373,6 +373,63 @@ class CClient(unittest.TestCase):
                     self.assertTrue(w.run(5, lambda: x.state == IN_LOBBY))
                 self.assertTrue(w.run(5, lambda: a.can_start or b.can_start or late.can_start))
 
+    # ---- how far one player is ahead of the others --------------------------
+
+    def test_player_who_sent_far_ahead_and_left_does_not_end_the_game(self):
+        for ahead in (16, 64, 192, 1000):
+            with self.subTest(ahead=ahead):
+                w, a, b, changed = self.world("A", "B", "C")
+                self.assertTrue(a.start())
+                self.assertTrue(w.run(5, lambda: {x.state for x in (a, b, changed)} == {PLAYING}))
+                w.run(2)
+                changed.on = False      # its packets are made here from now on
+                c = w.relay.slots[changed.slot]
+                token = int.from_bytes(c.token, "little")
+                first = c.next_frame
+                for at in range(first, first + ahead, 16):
+                    w.relay.handle(pack(INPUT, c.slot, token, input_body(
+                        w.relay.game_id, at, [1] * 16)), changed.addr, w.now)
+                w.relay.handle(pack(BYE, c.slot, token, b"\0"), changed.addr, w.now)
+                w.run(2)
+                self.assert_same_game([a, b])
+
+    def test_real_clients_stay_far_below_the_limit(self):
+        """Four players, 200 ms, 2 % loss, and every kind of standstill."""
+        w, *players = self.world("A", "B", "C", "D")
+        for c in players:
+            for link in (c.up, c.down):
+                link.delay, link.jitter, link.loss = .1, .015, .01
+        leads, on_input = [], ks.Relay.on_input
+
+        def watch(relay, client, data, now):
+            p = Packet(data)
+            end = p.first + len(p.keys)
+            others = [c.next_frame for c in w.relay.clients if c is not client]
+            on_input(relay, client, data, now)
+            if others:
+                leads.append(end - min(others))
+                self.assertGreaterEqual(client.next_frame, end, "an honest input was refused")
+        w.relay.HANDLERS = {**ks.Relay.HANDLERS, INPUT: watch}
+        self.assertTrue(players[0].start())
+        self.assertTrue(w.run(20, lambda: {c.state for c in players} == {PLAYING}))
+        w.run(20)
+        for c in players[:2]:
+            for blocked in (lambda up, data: None, lambda up, data: None if up else data,
+                            lambda up, data: data if up else None):
+                c.filter = blocked
+                w.run(3)
+                c.filter = None
+                w.run(3)
+        self.assert_same_game(players)
+        players[3].leave()
+        w.run(3)
+        players[2].on = False           # pulled the plug
+        w.run(8)
+        self.assert_same_game(players[:2])
+        self.assertGreater(len(leads), 10000)
+        self.assertGreater(max(leads), 6)
+        self.assertLessEqual(max(leads), 12)
+
     # ---- everything at once -----------------------------------------------
 
     def test_random_sessions(self):

@@ -28,6 +28,7 @@
 //   60 lose online.sav     deletes that file
 //   110 event home         calls the handler for HOME; also back, lid, open. The program itself runs on
 //   120 wait players 2     ... until that many are in the lobby
+//   120 wait frame 900     ... until the game has come to that frame of its own
 //   200 wait measured      ... until the speed test has its results and only the graphics chip is left
 //   200 wait tested        ... until all of the speed test is over
 //   120 shot lobby name   both screens to sdmc:/3ds/katam/shots/name_{top,bottom}.bmp
@@ -45,6 +46,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "../source/app.h"
+#include "../source/app_wide.h"
 #include "../source/menu.h"
 #include "../source/net_if.h"
 #include "../source/console/speedtest_ctr.h"
@@ -237,8 +239,11 @@ void autotest_state(int screen, bool paused, uint32_t frames, const uint16_t *pi
         log_line(s);
         hashed = frames;
     }
+    AppPicture p;
+    app_picture(&p);
     u32 h = 0;
-    for (int i = 0; i < APP_FB_W * APP_FB_H; i += 7) h = h * 31 + picture[i];
+    for (int y = 0; y < p.height; y++)
+        for (int x = y % 7; x < p.width; x += 7) h = h * 31 + p.pixels[y * p.stride + x];
     changes += h != picture_hash;
     picture_hash = h;
 }
@@ -248,7 +253,9 @@ static bool count_black;
 
 static bool reached(void) {
     int players, here = 0;
+    unsigned long game_frame;
     if (!waited_for[0]) return true;
+    if (sscanf(waited_for, "frame %lu", &game_frame) == 1) return in_game && next_game_frame >= game_frame;
     if (!strcmp(waited_for, "tested")) return !speedtest_page_busy();
     if (!strcmp(waited_for, "measured")) return !speedtest_running();
     if (sscanf(waited_for, "players %d", &players) != 1) return !strcmp(on, waited_for);

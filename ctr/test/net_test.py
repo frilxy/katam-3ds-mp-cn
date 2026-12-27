@@ -25,6 +25,7 @@ ERRORS = {
     "lost": "The connection to the server was lost.",
     "closed": "The server was closed.",
     "memory": "Not enough memory for online play.",
+    "save": "The save for this game is damaged, so you left. Player 1 has to choose another game.",
     "removed": "The server dropped the connection. Try joining again.",
 }
 
@@ -115,6 +116,100 @@ def play(count, last=None, frames=None, **net):
     s = [re.search(r"rollbacks (\d+) replayed (\d+) max (\d+) stalls (\d+) waits \d+ ping (-?\d+) fps ([\d.]+)", o) for o in stay]
     return "hash %s at frame %d; rollbacks %s, deepest %s, stalls %s, ping %s, fps %s" % (
         first[str(frames)][:8], frames, *("/".join(m[i] for m in s) for i in (1, 3, 4, 5, 6)))
+
+
+def leave_at_any_time():
+    """Everybody leaves at another moment. What was confirmed by then is on each card, and nothing else ever was."""
+    games = lost = never = writes = 0
+    for delay in (30, 100, 160):
+        g = Game(delay=delay, jitter=10, loss=1)
+        for i in range(2):
+            g.join("Peer%d" % (i + 1), players=2, frames=60000, games=10, leave_at=130 + 7 * i, leave_step=11)
+        outs, log = g.finish(150)
+        for o in outs:
+            found = re.findall(r"^CARD (\d+) writes, (\d+) never true, (SAVE LOST|whole)", o, re.M)
+            expect(len(found) == 10, "ten games", outs, log)
+            games += len(found)
+            writes += sum(int(f[0]) for f in found)
+            never += sum(int(f[1]) for f in found)
+            lost += sum(f[2] != "whole" for f in found)
+        healthy(outs, log)
+    expect(not lost and not never, "%d of %d games lost a save, %d writes of %d were never true" % (lost, games, never, writes), [])
+    return "%d games, %d writes, nothing lost" % (games, writes)
+
+
+def odd_saves():
+    """A changed player 1 sends a save that a console of this build never sends: the others refuse it before the start."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(SERVER)), "tests"))
+    import helpers
+    good = subprocess.run([PEER, "0", "Me", "--print-save", "1"], stdout=subprocess.PIPE, env=ENV).stdout
+    expect(len(good) == 32768, "a save to begin with", [str(len(good))])
+
+    def changed(*at):
+        b = bytearray(good)
+        for i in at:
+            b[i] ^= 0x55
+        return bytes(b)
+
+    file = 24 + 300                         # the first file's data; its second copy lies 788 bytes later
+    saves = [("whole", good, True), ("elsewhere", changed(0x7100), True), ("second copy", changed(file + 788), True),
+             ("first copy", changed(file), False), ("both copies", changed(file, file + 788), False),
+             ("last file", changed(24 + 4 * 788 + 300, 24 + 5 * 788 + 300), False), ("head", changed(10, 22), False),
+             ("blank", b"\xff" * 32768, False), ("noise", random.Random(1).randbytes(32768), False),
+             ("short", good[:-1], False), ("long", good + good, False)]
+    for name, save, fine in saves:
+        g = Game()
+        with udp() as s:
+            s.connect(("127.0.0.1", g.port))
+            s.setblocking(False)
+
+            def send(data):
+                if data[5] == helpers.HELLO:
+                    data = helpers.hello(77, b"\1" * 20, b"\1" * 16, b"Host")
+                s.send(data)
+
+            host = helpers.SimClient(0, send, save, 3)
+            for i in range(2):
+                if i == 0:                  # the host gets the first place
+                    while host.token is None:
+                        host.step(time.monotonic())
+                        time.sleep(0.05)
+                        for data in iter(lambda: receive(s), None):
+                            host.receive(data)
+                g.join("Peer%d" % (i + 2), players=9, frames=60000, leave_at=60)
+            end = time.monotonic() + 15
+            while time.monotonic() < end and any(p.poll() is None for p in g.peers):
+                for data in iter(lambda: receive(s), None):
+                    host.receive(data)
+                host.step(time.monotonic())
+                time.sleep(0.016)
+            outs, log = g.finish(5)
+        healthy(outs, log)
+        for o in outs:
+            if fine:
+                expect("START mask 7 save 7\n" in o, "%s: accepted" % name, outs, log)
+            else:
+                expect("START" not in o, "%s: no game begins" % name, outs, log)
+                one_error(o, "save", [log])
+        if not fine:
+            expect(host.start is None, "%s: nor for player 1" % name, outs, log)
+            expect(log.count("left because of an error") == 2, "%s: the server is told at once" % name, outs, log)
+    g = Game()                              # player 1 of this build does not even ask
+    g.join("Peer1", players=2, spoil=324)
+    g.join("Peer2", players=9, frames=60)
+    time.sleep(2)
+    g.server.send_signal(signal.SIGINT)
+    outs, log = g.finish(10)
+    healthy(outs, log)
+    expect("NOT SENT, state 2\n" in outs[0] and "STATE 3" not in outs[1] and "pressed Start" not in log, "never sent", outs, log)
+    return "%d saves, %d refused by all before the start" % (len(saves), sum(not s[2] for s in saves))
+
+
+def receive(s):
+    try:
+        return s.recv(2048)
+    except OSError:
+        return None
 
 
 def desync():
@@ -327,6 +422,8 @@ CASES = [
     ("4 players, one leaves", play, (4, {"leave_at": 700}), dict(delay=100, jitter=10, loss=2)),
     ("3 players, one vanishes", play, (3, {"vanish_at": 700}), dict(delay=100, jitter=10, loss=2)),
     ("2 players, one leaves", play, (2, {"leave_at": 500}), dict(delay=60, jitter=5, loss=1)),
+    ("leaving at any time", leave_at_any_time, (), {}),
+    ("odd saves", odd_saves, (), {}),
     ("desync", desync, (), {}),
     ("desync, from the logs", desync_in_logs, (), {}),
     ("refusals", refusals, (), {}),

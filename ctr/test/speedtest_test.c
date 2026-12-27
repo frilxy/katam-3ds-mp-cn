@@ -20,6 +20,7 @@ static unsigned long checks;
 static struct {
     uint64_t now;            // microseconds
     double frame, replay, save, load; // milliseconds
+    double save_lean, load_lean;
     uint64_t state, sram_reads;
     bool running, started, refuse, leaky; // leaky: something outside the snapshot matters
     uint64_t outside;
@@ -85,8 +86,15 @@ size_t app_audio(const int16_t **pcm) { *pcm = NULL; return 0; }
 size_t app_sram_size(void) { return 0x10000; }
 const uint8_t *app_sram(void) { f.sram_reads++; return NULL; }
 size_t app_state_size(void) { return f.size; }
-void app_state_save(void *p) { memcpy(p, &f.state, 8); memcpy((uint8_t *)p + 8, &f.scene, 4); ((uint8_t *)p)[f.size - 1] = 1; spend(f.save); }
-void app_state_load(const void *p) { memcpy(&f.state, p, 8); memcpy(&f.scene, (const uint8_t *)p + 8, 4); f.loads++; spend(f.load); }
+// The last byte says how an image was made: 1 whole, 2 lean. The time to load it depends on that.
+static void save(uint8_t *p, uint8_t kind, double ms) { memcpy(p, &f.state, 8); memcpy(p + 8, &f.scene, 4); p[f.size - 1] = kind; spend(ms); }
+void app_state_save(void *p) { save(p, 1, f.save); }
+void app_state_save_again(void *p) { CHECK(((uint8_t *)p)[f.size - 1] <= 2); save(p, 2, f.save_lean); } // cleared or written before
+void app_state_load(const void *p) {
+    uint8_t kind = ((const uint8_t *)p)[f.size - 1];
+    CHECK(kind == 1 || kind == 2);
+    memcpy(&f.state, p, 8); memcpy(&f.scene, (const uint8_t *)p + 8, 4); f.loads++; spend(kind == 1 ? f.load : f.load_lean);
+}
 uint64_t app_state_hash(void) { return f.state; }
 
 // --- The host ----------------------------------------------------------------------
@@ -126,7 +134,7 @@ static SpeedGame game;
 
 static void reset(void) {
     memset(&f, 0, sizeof f);
-    f.frame = 3, f.replay = 0.5, f.save = 0.4, f.load = 0.4, f.size = 1003, f.busy_scene = -1;
+    f.frame = 3, f.replay = 0.5, f.save = 0.4, f.load = 0.4, f.save_lean = 0.4, f.load_lean = 0.4, f.size = 1003, f.busy_scene = -1;
     f.wide_scenes = 0x5C, f.wide_extra = 1, f.zero = 7;
     host = (SpeedHost){.ticks = ticks, .ticks_per_ms = 1000, .write = write_log, .hardware = hardware, .scenes = SPEED_SCENES,
                        .scene = scene, .picture = show_picture, .picture_ticks = picture_ticks, .renderer = renderer, .wide_set = wide_set,
@@ -183,7 +191,7 @@ static void test_verdicts(void) {
     }
     // Everything slow at once.
     reset();
-    f.frame = 40, f.replay = 30, f.save = f.load = 5, f.wide_extra = 20, f.zero = 900, f.middle_scenes = 4;
+    f.frame = 40, f.replay = 30, f.save = f.load = f.save_lean = f.load_lean = 5, f.wide_extra = 20, f.zero = 900, f.middle_scenes = 4;
     double slowest = run_all();
     if (slowest >= 90) printf("%.1f s\n", slowest);
     CHECK(slowest < 90);
@@ -209,6 +217,7 @@ static void test_numbers(void) {
     CHECK(logged("400x240, conversion    0.03 / 0.03") && logged("268x160, cache flush   0.01 / 0.01"));
     CHECK(logged("Busiest moment, 268x160: scene 3,"));
     CHECK(logged("Restore                0.40 / 0.40 / 0.40 ms, 100 samples"));
+    CHECK(logged("Lean snapshot          0.40 / 0.40 / 0.40 ms, 200 samples") && logged("Lean restore           0.40 / 0.40 / 0.40 ms, 100 samples"));
     CHECK(logged("Rollback 12, classic  12.04 / 12.04 / 12.04 ms, 150 samples") && logged("Rollback 8, classic    9.64 /"));
     CHECK(logged("Rollback 12, wide     13.04 / 13.04 / 13.04 ms, 150 samples"));
     CHECK(logged("Old way 12, classic   14.24 / 14.24 / 14.24 ms, 50 samples") && logged("Old way 8, wide       11.64 /"));
@@ -237,6 +246,28 @@ static void test_numbers(void) {
     f.busy_scene = 1; // too small for the wide view
     run_all();
     CHECK(logged("Busiest moment, classic: scene 2,") && logged("Busiest moment, 400x240: scene 3,"));
+}
+
+// The heavy scenes come last and have numbers of their own: all the others stay the same.
+static void with_heavy(void) {
+    host.heavy = 3, host.heavy_name[0] = "Room 918", host.heavy_name[1] = "Rooms A", host.heavy_name[2] = "Rooms B";
+    f.wide_scenes |= 7 << SPEED_SCENES;
+}
+
+// Lean and whole copies: which line shows which. The whole ones are 2 and 3 ms slower here.
+static void test_lean(void) {
+    reset();
+    with_heavy();
+    f.save = 2.4, f.load = 3.4;
+    run_all();
+    CHECK(logged("Snapshot               2.40 / 2.40 / 2.40 ms, 200 samples") && logged("Restore                3.40 / 3.40 / 3.40 ms, 100 samples"));
+    CHECK(logged("Lean snapshot          0.40 / 0.40 / 0.40 ms, 200 samples") && logged("Lean restore           0.40 / 0.40 / 0.40 ms, 100 samples"));
+    CHECK(logged("Replayed frame         0.50 / 0.50 / 0.50 ms, 200 samples"));
+    CHECK(shown("Lean snapshot\t0.40 / 0.40 / 0.40") && shown("Lean restore\t0.40 / 0.40 / 0.40"));
+    CHECK(logged("Rollback 12, classic  12.04 / 12.04 / 12.04 ms, 150 samples") && logged("Rollback 12, wide     13.04 / 13.04 / 13.04 ms, 150 samples"));
+    CHECK(logged("Rollback 12, Room 918, classic 12.04 /"));
+    CHECK(logged("Old way 12, classic   41.24 / 41.24 / 41.24 ms,") && logged("Old way 8, wide       30.64 /"));
+    CHECK(speedtest_line_count() < SPEED_LINES); // none is lost
 }
 
 static void test_wide(void) {
@@ -374,12 +405,6 @@ static void test_late_scenes(void) {
     attempts = 4;
 }
 
-// The heavy scenes come last and have numbers of their own: all the others stay the same.
-static void with_heavy(void) {
-    host.heavy = 3, host.heavy_name[0] = "Room 918", host.heavy_name[1] = "Rooms A", host.heavy_name[2] = "Rooms B";
-    f.wide_scenes |= 7 << SPEED_SCENES;
-}
-
 static void test_heavy(void) {
     static char without[sizeof log_text];
     reset();
@@ -434,7 +459,7 @@ static void test_heavy(void) {
     // Everything slow at once: below two minutes.
     reset();
     with_heavy();
-    f.frame = 40, f.replay = 30, f.save = f.load = 5, f.wide_extra = 20, f.zero = 900, f.middle_scenes = 4;
+    f.frame = 40, f.replay = 30, f.save = f.load = f.save_lean = f.load_lean = 5, f.wide_extra = 20, f.zero = 900, f.middle_scenes = 4;
     double slowest = run_all();
     if (slowest >= 120) printf("%.1f s\n", slowest);
     CHECK(slowest < 120);
@@ -445,10 +470,10 @@ static void test_old(void) {
     reset();
     with_heavy();
     game.old = true;
-    f.frame = 10, f.replay = 1.5, f.save = 4.6, f.load = 6.5, f.wide_extra = 4;
+    f.frame = 10, f.replay = 1.5, f.save = 4.6, f.load = 6.5, f.save_lean = 2.3, f.load_lean = 3.2, f.wide_extra = 4;
     double secs = run_all();
     if (getenv("SHOW")) printf("%s%.0f s\n", log_text, secs);
-    CHECK(secs > 40 && secs < 120 && !renders);
+    CHECK(secs > 40 && secs < 120 && !renders && speedtest_line_count() < SPEED_LINES);
     CHECK(shown("As an Old 3DS: 268 MHz, no L2 cache") && starts(0, "Classic view: not even 2 frames back fit") && starts(1, "Wide view: not even 2"));
     CHECK(logged("AS AN OLD 3DS") && logged("rollbacks of 2, 4, 8 and 12 frames") && !logged("Old way") && !logged("For comparison") && !logged("PASS") && !logged("FAIL"));
     CHECK(logged("Rollback 2, classic") && logged("Rollback 4, wide") && logged("Rollback 8, classic") && logged("Rollback 12, wide"));
@@ -463,7 +488,7 @@ static void test_old(void) {
     reset();
     with_heavy();
     game.old = true;
-    f.frame = 5, f.replay = 1, f.save = 1, f.load = 1.5, f.wide_extra = 3;
+    f.frame = 5, f.replay = 1, f.save = 9, f.load = 9, f.save_lean = 1, f.load_lean = 1.5, f.wide_extra = 3;
     run_all();
     CHECK(starts(0, "Classic view: up to 4 frames back fit") && starts(1, "Wide view: up to 2 frames back fit"));
     CHECK(shown("Heavy rooms, 4: classic 3/3, wide 0/3"));
@@ -508,6 +533,7 @@ static void test_cancel(void) {
 int main(void) {
     test_verdicts();
     test_numbers();
+    test_lean();
     test_wide();
     test_zero();
     test_running_game();

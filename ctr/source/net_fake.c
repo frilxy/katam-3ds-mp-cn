@@ -136,7 +136,7 @@ bool nif_advance(uint16_t local_keys, uint32_t flags, const NifGame *g) {
     if (n.state != NIF_PLAYING) return false;
     if (!n.ring) {
         n.state_size = g->state_size();
-        n.ring = malloc(n.state_size * RING);
+        n.ring = calloc(RING, n.state_size); // a snapshot may look at what its place held before
         if (!n.ring) {
             fail("Not enough memory for online play.");
             return false;

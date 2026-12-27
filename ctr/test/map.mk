@@ -48,7 +48,7 @@ console: ../build/ctr/map_test.3dsx
 ../build/ctr/map_test.3dsx: $(SHOW) source/console/map_draw.c $(SRC) $(wildcard source/map/*.h) test/map_view.h
 	@mkdir -p $(TMP) ../build/ctr
 	$(DEVKITPRO)/devkitARM/bin/arm-none-eabi-gcc -std=gnu11 -O2 -Wall -Wextra -Wshadow $(ARCH) -mword-relocations -D__3DS__ \
-		-isystem $(CTRULIB)/include -specs=3dsx.specs -Wl,--no-enum-size-warning $(SHOW) $(SRC) \
+		-I../port/diag -isystem $(CTRULIB)/include -specs=3dsx.specs -Wl,--no-enum-size-warning $(SHOW) $(SRC) \
 		-L$(CTRULIB)/lib -lcitro2d -lcitro3d -lctru -lm -o $(TMP)/map_test.elf
 	$(DEVKITPRO)/tools/bin/3dsxtool $(TMP)/map_test.elf $@
 

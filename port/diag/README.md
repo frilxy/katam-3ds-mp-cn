@@ -95,7 +95,9 @@ diag_shutdown();
 - `link_app.c` connects the app's `link_if.h` to the link.
 
 The game thread only writes to memory. A writer thread on another core does the rest. A report copies the
-state and one screen per frame on the game thread, over three frames, so a frame may be late then.
+state and one screen per frame on the game thread, over three frames, so a frame may be late then. The copies are therefore
+from a few frames after the report's own frame (2 to 6 so far). Each says from which: `diag.py report` prints it, and
+`diag.py replay` ends with the frame of the state. Online that state may hold guesses: compare it with `replay --rollbacks`.
 
 `diag_init` does not touch the SD card. The writer thread first looks through the folder; until then everything
 is kept in memory (the frame thread's ring lasts at least 13 s) and `diag_ready` returns 0. Ask it before

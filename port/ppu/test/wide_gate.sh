@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# All tests of the wide view, JOBS at a time. Builds first, so run it through port/locked.sh only where nothing
+# else needs the lock for long; it takes the lock itself for the steps that build.
+#   wide_gate.sh          everything
+#   wide_gate.sh quick    without the life test, the memory scan and the tests of the renderer
+# Prints the last line of each test. The full output is in tmp/ppu/gate.
+set -u
+here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../.." && pwd)
+. "$root/port/env.sh"
+unset R T B WIDE_BUILD ORIGINAL FORGET SCAN
+JOBS=${JOBS:-3} out=$root/tmp/ppu/gate full=1 locked=$root/port/locked.sh
+[ "${1:-}" = quick ] && full=
+mkdir -p "$out"
+cd "$here" || exit 2
+bad=0
+list=()
+add() { list+=("$1"); printf '%s\n' "$2" > "$out/$1.cmd"; rm -f "$out/$1.txt" "$out/$1.code"; }
+run() { # everything added so far
+    printf '%s\n' "${list[@]}" | OUT=$out xargs -P "$JOBS" -n 1 bash -c 'bash "$OUT/$0.cmd" > "$OUT/$0.txt" 2>&1; echo $? > "$OUT/$0.code"'
+    local n code
+    for n in "${list[@]}"; do
+        code=$(cat "$out/$n.code")
+        # Named must_...: a planted fault, which the test has to report.
+        case $n in must_*) grep -q '^FAIL' "$out/$n.txt" && code=0 || code=1 ;; esac
+        [ "$code" = 0 ] || bad=$((bad + 1))
+        printf '%-4s %-14s %s\n' "$([ "$code" = 0 ] && echo ok || echo FAIL)" "$n" "$(tail -1 "$out/$n.txt" | cut -c1-190)"
+        rm -f "$out/$n.cmd" "$out/$n.code"
+    done
+    list=()
+}
+"$locked" make -s -C "$here/.." wide-node ${full:+wide-scan} || exit 1
+walls=$(node -p "Object.keys(require('./around_walls.js').walls).join()")
+recordings="random abilities doors stars"
+for p in $recordings; do [ -f "$out/$p.bin" ] || add "record_$p" "node '$root/port/ctr/test/tour.js' '$out/$p.bin' 20000 2 $p"; done
+[ ${#list[@]} = 0 ] || run
+
+for s in "1 3000 1" "2 3000 4" "3 6000 1"; do add "back_${s%% *}" "node wide_back.js $s"; done
+add back_abilities "node wide_back.js 0 9000 0 '$out/abilities.bin'"
+add must_forget "FORGET=1 node wide_back.js 1 3000 1"
+for m in state rollback latency jump still bottom empty switch; do add "$m" "node wide_state.js $m"; done
+add behind "node wide_behind.js"
+add behind_walls "node wide_behind.js $walls"
+for i in 0 1 2; do add "rooms_$i" "node wide_rooms.js '' $i 3"; done
+add wind "node wide_wind.js"
+add must_wind "ORIGINAL=1 node wide_wind.js"
+add motion "node wide_motion.js 60"
+add glide "node wide_glide.js"
+run
+if [ -n "$full" ]; then
+    add fuzz "cd ..; sh test/wide_fuzz.sh"
+    for p in random doors; do add "scan_$p" "SCAN=1 node wide_tour.js '$out/$p.bin' 6000"; done
+    run
+    for i in 0 1 2; do add "learn_$i" "node wide_alive.js learn '$out/l$i.json' $i 3"; add "walk_$i" "node wide_alive.js rooms '$out/r$i.json' $i 3"; done
+    for p in $recordings; do add "tour_$p" "node wide_alive.js tour '$out/p_$p.json' '$out/$p.bin'"; done
+    run
+    first="'$out'/l?.json '$out'/r?.json '$out'/p_*.json"
+    rm -f "${out:?}"/w??.json
+    # Each round looks at the places that the one before could not judge.
+    bash -c "FAULTS='$out/faults.json' node wide_alive.js report 1 $first" > "$out/alive_0.txt"
+    for n in 1 2 3; do
+        for i in 0 1 2; do add "witness_$n$i" "node wide_alive.js witness '$out/w$n$i.json' '$out/faults.json' $i 3"; done
+        run
+        bash -c "FAULTS='$out/faults.json' node wide_alive.js report 60 '$out'/w??.json $first" > "$out/alive_$n.txt" && break
+    done
+    add alive "FAULTS='$out/faults.json' node wide_alive.js report 60 '$out'/w??.json $first"
+    add around "'$locked' make -s -C .. -f Makefile -f test/around.mk around-check"
+    add renderer "'$locked' make -s -C .. test"
+    JOBS=1 run
+fi
+echo "$([ $bad = 0 ] && echo ok || echo FAIL) gate: $bad wrong"
+[ $bad = 0 ]

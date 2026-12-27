@@ -17,6 +17,7 @@ HERE  := $(R)/port/ctr
 # SAN=1: the test program with alignment and NULL checks, in a folder of its own.
 O     := $(R)/build/game3ds$(if $(SAN),/san)
 LIB   ?= libkatam.a
+include $(R)/port/core/lean.mk
 SCR   := $(R)/tmp/game3ds
 
 # No temporary file may leave the project folder.
@@ -63,7 +64,7 @@ GEN  := $(filter-out %/stubs.c,$(wildcard $(WEB)/generated/*.c))
 PLAT := $(filter-out $(addprefix $(PORT)/platform/,gba_layout_check.c main.c m4a_mixer.c audio.c audio_out.c ppu.c bios.c dma.c),\
           $(wildcard $(PORT)/platform/*.c))
 # katam_loop.c is included by gameloop.c. katam_core.c holds simulation state, so it counts as game.
-CORE := $(addprefix $(R)/port/core/,katam_hash.c katam_frame.c)
+CORE := $(addprefix $(R)/port/core/,katam_hash.c katam_frame.c katam_lean.c)
 SESSION := $(R)/port/core/katam_core.c
 PPU  := $(addprefix $(R)/port/ppu/,ppu_fast.c ppu_capture.c ppu_port.c ppu_bench.c ppu_wide.c ppu_wide_game.c ppu_wide_screens.c \
           ppu_wide_around.c ppu_screen.c)
@@ -74,6 +75,7 @@ CTRS := $(wildcard $(HERE)/*.s)
 ORIG := $(addprefix $(DEC)/asm/,code_0802E57C.s prank.s shotzo.s sub_0800F044.s)
 GLUE := ArcTan2 ObjectSetFunc ObjectSetBounds sub_0803E2B0 sub_08097E9C
 
+CFLAGS += -DKATAM_LEAN=1 # snapshots leave out what cannot have changed
 obj = $(patsubst $(R)/%,$(O)/obj/%.o,$(1))
 GAMEOBJS := $(call obj,$(GAME) $(GEN) $(SESSION) $(HERE)/gameloop.c)
 ifneq ($(SAN),)
@@ -164,7 +166,7 @@ $(TESTOBJ):
 	@mkdir -p $(@D)
 	@$(CC) $(TCFLAGS) -c $< -o $@
 $(O)/test/test.elf: $(TESTOBJ) $(O)/$(LIB)
-	@$(CC) -pipe -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning,-Map,$(O)/test/test.map \
+	@$(CC) -pipe -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning,-Map,$(O)/test/test.map $(KATAM_LEAN_LINK) \
 	    $^ -L$(CTRULIB)/lib -lctru -lm -o $@
 	@$(T)size $@
 test: $(O)/test/test.elf
@@ -176,7 +178,7 @@ $(O)/test/main_diag.o: $(HERE)/test/main.c
 	@$(CC) $(TCFLAGS) -DREAL_DIAG -c $< -o $@
 diagtest: $(O)/test/main_diag.o $(filter-out %/main.o,$(TESTOBJ)) $(O)/$(LIB)
 	@$(MAKE) -s -C $(R)/port/diag all
-	@$(CC) -pipe -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning \
+	@$(CC) -pipe -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning $(KATAM_LEAN_LINK) \
 	    $^ $(R)/build/diag/libdiag.a -L$(CTRULIB)/lib -lctru -lm -o $(O)/test/diag.elf
 	@/opt/devkitpro/tools/bin/3dsxtool $(O)/test/diag.elf $(O)/test/diag.3dsx && echo "$(O)/test/diag.3dsx"
 

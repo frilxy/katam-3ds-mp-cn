@@ -3,6 +3,7 @@
 #include "../source/ui/ui_menu.h"
 #include "../source/ui/ui_tag.h"
 #include "../source/ui/ui_int.h"
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,6 +150,60 @@ static void check_texts(const char *name) {
     ui_misfit[0] = 0;
 }
 
+// Every title that is written in the program, taken from its source: the literals in argument `at` of each call of `call`.
+static int titles_of(const char *text, const char *call, int at, const char *file) {
+    int found = 0;
+    for (const char *p = text; (p = strstr(p, call));) {
+        const bool other = p > text && (p[-1] == '_' || (p[-1] >= 'a' && p[-1] <= 'z')); // the end of a longer name
+        p += strlen(call);
+        for (int depth = 0, arg = 0; !other && *p && depth >= 0 && arg <= at; p++) {
+            if (*p == '(') depth++;
+            else if (*p == ')') depth--;
+            else if (*p == ',' && !depth) arg++;
+            else if (*p == '"') {
+                char title[200];
+                size_t n = 0;
+                for (p++; *p && *p != '"'; p++)
+                    if (n < sizeof title - 1) title[n++] = *p;
+                title[n] = 0;
+                if (!*p) return found;
+                if (arg != at || !n) continue;
+                char where[300];
+                snprintf(where, sizeof where, "title in %s", file);
+                expect(n < sizeof view.title, "a title is longer than its field");
+                ui_page(&view, title, "Text", "Back", NULL), run(1), check_texts(where);
+                found++;
+            }
+        }
+    }
+    return found;
+}
+
+static void check_titles(void) { // hosttest runs in ctr/
+    static const char *const folder[] = {"source", "source/console", "source/ui"};
+    static char code[1 << 18];
+    int found = 0;
+    for (size_t i = 0; i < sizeof folder / sizeof *folder; i++) {
+        DIR *d = opendir(folder[i]);
+        expect(d != NULL, "the source is there");
+        for (struct dirent *e; d && (e = readdir(d));) {
+            const size_t n = strlen(e->d_name);
+            char name[400];
+            if (n < 3 || strcmp(e->d_name + n - 2, ".c")) continue;
+            snprintf(name, sizeof name, "%s/%s", folder[i], e->d_name);
+            FILE *f = fopen(name, "rb");
+            const size_t got = f ? fread(code, 1, sizeof code - 1, f) : 0;
+            if (f) fclose(f);
+            code[got] = 0;
+            expect(got && got < sizeof code - 1, "a source file is read whole");
+            found += titles_of(code, "ui_page(", 1, e->d_name) + titles_of(code, "page(", 0, e->d_name) + titles_of(code, "begin(", 3, e->d_name);
+        }
+        if (d) closedir(d);
+    }
+    printf("%d titles in the source\n", found);
+    expect(found >= 20, "the titles were found");
+}
+
 // The empty scene behind the pages has no mirror image and no repetition: how much of what is not plain stands again
 // at the other side of a line, or further on, in percent of the worst case.
 static uint16_t scene[240][400];
@@ -240,7 +295,7 @@ static void check_letters(void) {
             memcpy(all[i], letter_dots, sizeof letter_dots);
         }
     }
-    expect(!ui_art_ready() || !font_has(FONT_ENTRY, "&"), "a missing letter is found");
+    expect(!font_has(FONT_ENTRY, "&") && !font_has(FONT_TITLE, ","), "a missing letter is found"); // also without a ROM
 }
 
 // The measures that all pages share, see ui.c.
@@ -639,6 +694,9 @@ int main(int n, char **arg) {
 #define SHOT(name) ui_from_menu(&view, &m, &s), run(20), save(arg[2], name), check_touch(name), check_looks(name)
     SHOT("01_main");
     m.screen = SCR_ONLINE; SHOT("02_multiplayer");
+    cfg.server[0] = 0; SHOT("02b_no_address"); m.cursor = 1; SHOT("02c_no_address_back"); m.cursor = 0;
+    expect(view.rows == 2 && menu_rows(&m, &cfg) == 2 && !strcmp(view.row[0].label, "ENTER ADDRESS") && !strcmp(view.row[1].label, "BACK"), "nothing to edit without an address");
+    strcpy(cfg.server, "203.0.113.5:27885");
     m.screen = SCR_CONNECTING; SHOT("03_connecting");
     Saves saves = {.last = GAME_OWN, .own = {.there = true, .file = {{true, true, 34}}, .info = {.ok = true, .names = "Ann and Mr. Yellow_9"}},
                    .single = {.there = true, .file = {{true, true, 12}, {true, true, 43}, {false, true, 0}}}};
@@ -661,12 +719,16 @@ int main(int n, char **arg) {
     menu_saves(&m, &saves);
     m.screen = SCR_COPY, m.cursor = 0; SHOT("40_copy_longest");
     strcpy(m.saves.group.info.names, "Ann, Ben and Cleo"), m.cursor = 1; SHOT("41_copy");
+    m.cursor = 3; SHOT("41b_copy_back"); m.cursor = 1;
+    expect(view.rows == 4 && !strcmp(view.row[3].label, "Back") && !view.row[3].value[0] && !view.button[0].label[0], "one way back");
     m.screen = SCR_COPY_SURE, m.cursor = 0, m.copy_file = 0; SHOT("42_sure");
     m.copy_file = 1; SHOT("43_sure_empty");
     m.copy_file = 2, m.cursor = 0; SHOT("44_sure_damaged");
     m.screen = SCR_COPYING; SHOT("45_copying");
     m.copy_file = 0, menu_copied(&m, COPY_DONE, "sdmc:/3ds/katam/single-kept-123.sav"); SHOT("46_copied");
+    expect(view.icon == UI_ICON_SETTINGS, "no warning sign for good news");
     menu_copied(&m, COPY_NOT_WRITTEN, ""); SHOT("47_not_copied");
+    expect(view.icon == UI_ICON_NOTICE, "a warning sign for an error");
     m.screen = SCR_SETTINGS; m.cursor = 1; SHOT("07_settings");
     m.screen = SCR_LINK; m.cursor = 0; SHOT("08_link");
     s.number = 482913, s.number_early = true; SHOT("09b_number_early"); s.number_early = false; SHOT("09_number");
@@ -674,7 +736,8 @@ int main(int n, char **arg) {
     menu_message(&m, SCR_ONLINE, "The server is full: four players are in the game already."); SHOT("11_notice");
     menu_init(&m); m.cursor = 2; s.alert = "The settings could not be saved. Check that the SD card is not full or locked."; SHOT("12_alert"); s.alert = NULL;
     ui_page(&view, "Speed test", "Step 3 of 6: playing back 12 frames", NULL, "Cancel"); view.icon = UI_ICON_SETTINGS; view.progress = 47; run(20); save(arg[2], "13_speedtest"); check_looks("13_speedtest");
-    ui_page(&view, "Speed test", "Classic view: PASS, 8 frames (target 12)\nWide view: FAIL, 8 frames do not fit\nHeavy rooms, 12: classic 3/3, wide 3/3\nPage at address 0: yes\nEverything is in /3ds/katam/speedtest.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14_speedresult"); check_looks("14_speedresult");
+    ui_page(&view, "Speed test", "Classic view: PASS, 8 frames (target 12)\nWide view: FAIL, 8 frames do not fit\nHeavy rooms, 12: classic 3/3, wide 3/3\nPage at address 0: yes\nFile: /3ds/katam/speedtest.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14_speedresult"); check_looks("14_speedresult");
+    ui_page(&view, "Speed test as an Old 3DS", "Classic view: not even 2 frames back fit\nWide view: not even 2 frames back fit\nHeavy rooms, 4: classic 0/3, wide 0/3\nPage at address 0: yes\nA real Old 3DS can only be slower.\nFile: /3ds/katam/speedtest-old3ds.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14b_speedresult_old"); check_looks("14b_speedresult_old");
     ui_page(&view, "ROM problem", "No ROM found. Copy your own USA version to the SD card, as\n/3ds/katam/katam.gba", "Try again", NULL); run(20); save(arg[2], "15_rom_missing"); check_looks("15_rom_missing");
     lobby.player[3].present = false;
     ui_leave(&view, &lobby);
@@ -698,6 +761,7 @@ int main(int n, char **arg) {
         expect(font_has(FONT_TEXT, one) && font_has(FONT_SMALL, one), one);
     }
     check_letters();
+    check_titles();
     // The longest messages of the program, each where it can appear.
     static const char *const message[] = {
         "The server uses a different version of the network protocol. Update this app or the server.",

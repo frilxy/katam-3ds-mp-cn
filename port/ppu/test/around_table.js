@@ -139,7 +139,8 @@ function solid(id, cells) {
         }
         return any;
     };
-    const bits = [], add = (x, y) => bits.push(y < r.bh && (ground(x, y) || edge(x, y)) ? 1 : 0);
+    const front = ((HAND.edges[id] || {}).front || []), before = (x, y) => front.some(([a, b, w, h]) => x >= a && x < a + w && y >= b && y < b + h);
+    const bits = [], add = (x, y) => bits.push(y < r.bh && !before(x, y) && (ground(x, y) || edge(x, y)) ? 1 : 0);
     for (let y = -EDGE; y < 1; y++) for (let x = -EDGE; x < r.bw + EDGE; x++) add(x, y);
     for (let y = 1; y < r.bh; y++) for (const from of [-EDGE, r.bw - 1]) for (let x = 0; x <= EDGE; x++) add(from + x, y);
     return Array.from({ length: Math.ceil(bits.length / 8) }, (_, i) => bits.slice(i * 8, i * 8 + 8).reduce((a, b, j) => a | b << j, 0));

@@ -430,15 +430,15 @@ class Latency(unittest.TestCase):
                 socks[0].sendto(packet, target)
                 while True:
                     data = socks[reader].recv(2048)
-                    if data[5] == INPUT and int.from_bytes(data[20:24], "little") == first \
-                            and data[41] == frame - first + 1:
+                    if (data[5] == INPUT and data[6] == 0 and data[41] == frame - first + 1
+                            and int.from_bytes(data[20:24], "little") == first):
                         break
                 took[reader].append(time.perf_counter() - begin)
                 for s in socks:         # keep the other queues empty
                     self.drain(s)
-                if frame % 200 == 0:
+                if frame % 8 == 7:      # the others follow, or the server stops player 1
                     for i in (1, 2, 3):
-                        send(i, PING, bytes(4))
+                        send(i, INPUT, input_body(game_id, frame - 7, [0] * 8))
                 time.sleep(rng.random() * 0.002)    # land at any point of the server's timers
 
             direct = []                 # the same hop without a server, for comparison

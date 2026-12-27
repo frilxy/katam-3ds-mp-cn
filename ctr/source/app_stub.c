@@ -135,6 +135,7 @@ bool app_player_pos(int slot, AppPlayerPos *out) {
 
 size_t app_state_size(void) { return sizeof st; }
 void app_state_save(void *dst) { memcpy(dst, &st, sizeof st); }
+void app_state_save_again(void *dst) { app_state_save(dst); }
 void app_state_load(const void *src) { memcpy(&st, src, sizeof st); }
 
 uint64_t app_state_hash(void) { // FNV-1a

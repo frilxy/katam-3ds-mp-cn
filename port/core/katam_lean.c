@@ -17,6 +17,12 @@
 struct KatamLean gKatamLean = { MAGIC, GBA_EWRAM_BASE + 32, 0, 1 };
 static u32 sLevels = 1; // never goes back, so that no number stands for two different maps
 
+// The number is new, so no image of an earlier game can pass for one with the maps of this.
+void KatamLeanStart(void)
+{
+    gKatamLean = (struct KatamLean){ MAGIC, GBA_EWRAM_BASE + 32, FALSE, ++sLevels };
+}
+
 static void Touch(uintptr_t from, uintptr_t to)
 {
     if (from < LEVEL_END && to > LEVEL)

@@ -618,18 +618,44 @@ class Playing(Case):
 
     def test_input_rules(self):
         self.b.play(self.players[0], self.id, 0, [1, 2, 3])
+        for first, count in ((0, 32), (32, 3)):
+            self.b.play_all(self.players[1:], self.id, first, [0] * count)
         self.refused(input_body(self.id, 1, [2, 9]))                # contradicts frame 2
         self.refused(input_body(self.id, 0, [9, 2, 3, 4]))          # contradicts, then extends
         self.refused(input_body(self.id, 4, [5]))                   # gap
         self.refused(input_body(self.id, 0xFFFFFFFF, [5]))
         self.refused(input_body(self.id ^ 1, 3, [4]))               # other game
         self.refused(input_body(self.id, 3, []))
-        self.refused(input_body(self.id, 3, [0] * 65))
+        self.refused(input_body(self.id, 0, [1, 2, 3] + [0] * 62))
         self.refused(input_body(self.id, 3, [0x400]))
         self.refused(input_body(self.id, 3, [0, 0x8000]))
         self.refused(input_body(self.id, 3, [4]) + b"\0")
         self.refused(input_body(self.id, 3, [4, 5])[:-2])
-        self.assertEqual(len(self.b.play(self.players[0], self.id, 3, [0] * 64)), 3)
+        self.assertEqual(len(self.b.play(self.players[0], self.id, 0, [1, 2, 3] + [0] * 61)), 3)
+
+    def test_nobody_may_run_far_ahead_of_the_others(self):
+        a, b, c, d = self.players
+        limit = ks.MAX_AHEAD
+        self.assertEqual(len(self.b.play(a, self.id, 0, [1] * limit)), 3)
+        self.refused(input_body(self.id, limit, [1]))
+        self.refused(input_body(self.id, 0, [1] * (limit + 1)))
+        self.assertEqual(len(self.b.play(a, self.id, 0, [1] * limit)), 3)      # a repeat
+        for p in (b, c):
+            self.b.play(p, self.id, 0, [1] * 10)
+        self.refused(input_body(self.id, limit, [1]))                   # d has sent nothing
+        self.b.play(d, self.id, 0, [1])
+        self.assertEqual(len(self.b.play(a, self.id, limit, [1])), 3)
+        self.refused(input_body(self.id, limit + 1, [1]))
+        self.b.send(d, BYE, b"\0")                                      # no longer waited for
+        self.assertEqual(len(self.b.play(a, self.id, limit + 1, [1] * 9)), 2)
+        self.refused(input_body(self.id, limit + 10, [1]))
+
+    def test_the_last_player_has_no_limit(self):
+        for p in self.players[1:]:
+            self.b.send(p, BYE, b"\0")
+        for first in range(0, 640, 64):
+            self.b.play(self.players[0], self.id, first, [1] * 64)
+        self.assertEqual(self.b.relay.slots[0].next_frame, 640)
 
     def test_input_outside_a_game_is_ignored(self):
         b = Bench()
@@ -638,8 +664,8 @@ class Playing(Case):
 
     def test_history_is_bounded_and_older_repeats_are_dropped(self):
         a, c = self.players[0], self.b.relay.slots[0]
-        for first in range(0, 64 * 200, 64):
-            self.b.play(a, self.id, first, [first // 64] * 64)
+        for first in range(0, 64 * 200, 32):
+            self.b.play_all(self.players, self.id, first, [first // 64] * 32)
             self.assertLessEqual(len(c.keys), 2 * (4 * ks.KEEP_FRAMES))
         self.assertEqual(c.base + len(c.keys) // 2, c.next_frame)
         last = c.next_frame - 1024
@@ -648,16 +674,16 @@ class Playing(Case):
         self.refused(input_body(self.id, last, [1]))
 
     def test_repeat_older_than_the_history_is_dropped_even_if_it_looks_right(self):
-        for first in range(0, 64 * 200, 64):
-            self.b.play(self.players[0], self.id, first, [5] * 64)
+        for first in range(0, 64 * 200, 32):
+            self.b.play_all(self.players, self.id, first, [5] * 32)
         base = self.b.relay.slots[0].base
         for first in (0, base - 65, base - 1):
             self.refused(input_body(self.id, first, [5] * 64))
         self.assertEqual(len(self.b.play(self.players[0], self.id, base, [5] * 64)), 3)
 
     def test_frame_number_cannot_wrap(self):
-        c = self.b.relay.slots[0]
-        c.next_frame = c.base = 0xFFFFFFFE
+        for c in self.b.relay.clients:
+            c.next_frame = c.base = 0xFFFFFFFE
         self.refused(input_body(self.id, 0xFFFFFFFE, [1, 2]))
         self.assertEqual(len(self.b.play(self.players[0], self.id, 0xFFFFFFFE, [1])), 3)
 
@@ -669,7 +695,7 @@ class Leaving(Case):
     def test_bye_sends_drop_until_acked(self):
         (a, b, c), start = self.b.begin(3)
         for first in range(0, 100, 10):
-            self.b.play(a, start.game_id, first, range(first, first + 10))
+            self.b.play_all((a, b, c), start.game_id, first, range(first, first + 10))
         out = self.b.send(a, BYE, b"\0")
         for p in (b, c):
             d = self.drop_of(out, p)
@@ -704,8 +730,8 @@ class Leaving(Case):
 
     def test_drop_after_history_was_trimmed(self):
         (a, b), start = self.b.begin()
-        for first in range(0, 64 * 100, 64):
-            self.b.play(b, start.game_id, first, [first // 64] * 64)
+        for first in range(0, 64 * 100, 32):
+            self.b.play_all((a, b), start.game_id, first, [first // 64] * 32)
         d = self.drop_of(self.b.send(b, BYE, b"\0"), a)
         self.assertEqual((d.cpu_frame, d.first, d.keys), (6400, 6336, (99,) * 64))
 
@@ -824,9 +850,8 @@ class Desync(Case):
         super().setUp()
         self.players, start = self.b.begin(3)
         self.id = start.game_id
-        for p in self.players:
-            for first in range(0, 640, 64):
-                self.b.play(p, self.id, first, [0] * 64)
+        for first in range(0, 640, 32):
+            self.b.play_all(self.players, self.id, first, [0] * 32)
 
     def report(self, player, frame, value, game_id=None):
         return self.b.send(self.players[player], CHECKSUM,

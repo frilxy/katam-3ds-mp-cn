@@ -21,7 +21,7 @@ RENAME := -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8
 TESTFRONT := -DDisplaySprite=WideDisplaySprite -Dsub_081564D8=Wide_sub_081564D8
 WIDE_EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer KatamStartSession \
     KatamFrame KatamStateSize KatamStateSave KatamStateLoad malloc free WideTestInit WideTestSet WideTestRule WideTestWorld WideTestWalls WideTestWall \
-    WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestDrawn WideTestBottom WideTestIsRoom WideTestPieces WideTestRoomCells PpuPortCapture WideTestGlide WideTestGlideOffset
+    WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestForget WideTestDrawn WideTestBottom WideTestIsRoom WideTestPieces WideTestRoomCells PpuPortCapture WideTestGlide WideTestGlideOffset
 empty :=
 space := $(empty) $(empty)
 comma := ,

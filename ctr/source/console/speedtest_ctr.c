@@ -453,7 +453,7 @@ static unsigned show(void) { // returns what was tapped, MK_*
 }
 
 static void test_view(const char *text, const char *a, const char *b) {
-    ui_page(&view, as_old && !real_old ? "Speed test, as an Old 3DS" : "Speed test", text, a, b);
+    ui_page(&view, as_old && !real_old ? "Speed test as an Old 3DS" : "Speed test", text, a, b);
     if (!as_old) snprintf(view.help, sizeof view.help, "Hold L when choosing it: as an Old 3DS");
 }
 
@@ -465,8 +465,8 @@ static void results(const char *why) {
         n += (size_t)snprintf(body + n, sizeof body - n, "%.70s\n", speedtest_line(i));
     if (!why && gbamap_regions) n += (size_t)snprintf(body + n, sizeof body - n, "%s\n", page_line());
     // The window has seven lines, and the heavy rooms take the empty one.
-    if (!why && as_old) snprintf(body + n, sizeof body - n, "%sAll of it: " FOLDER "%s", real_old ? "" : "A real Old 3DS can only be slower.\n", report_name());
-    else if (!why) snprintf(body + n, sizeof body - n, "%sEverything is in " FOLDER "%s", strstr(body, "Heavy rooms") ? "" : "\n", report_name());
+    if (!why && as_old) snprintf(body + n, sizeof body - n, "%sFile: " FOLDER "%s", real_old ? "" : "A real Old 3DS can only be slower.\n", report_name());
+    else if (!why) snprintf(body + n, sizeof body - n, "%sFile: " FOLDER "%s", strstr(body, "Heavy rooms") ? "" : "\n", report_name());
     test_view(why ? why : body, "Back", NULL);
 }
 

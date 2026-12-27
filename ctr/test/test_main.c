@@ -900,6 +900,72 @@ static void test_savetrack_online_end(void) {
     CHECK(offered > 400);
 }
 
+// A whole online game as the netcode plays it: guessed frames, rollbacks that run frames again, waiting, a card that
+// fails. Whenever the player leaves, the card ends up with exactly what the memory was after the last confirmed frame,
+// and every write was true at the frame it names. That also holds if the netcode has no numbers left (0, 0).
+static void test_savetrack_past(void) {
+    enum { N = 4, END = 1200, LAG = 12, EARLIER = 2 }; // a snapshot may lie some frames before the wrong one
+    static uint8_t past[SAVEPAST_COUNT * N];
+    int writes = 0, twice = 0, before = 0;
+    for (int game = 0; game < 6000; game++) {
+        static struct { uint32_t value, version; } live[END + 1];
+        static uint32_t real[END + 1];
+        uint32_t often = 2 + rnd(120), wrong = 2 + rnd(80), end = 1 + rnd(game % 2 ? END : 80), sure = 0, frame = 0, version = 1, card = 0, was_from = 0;
+        uint32_t full_from = rnd(4) ? END : rnd(END), full_to = full_from + rnd(END);
+        uint8_t saved[N], copy[N] = {0};
+        bool failing = false;
+        SaveTrack t;
+        for (int f = 1; f <= END; f++) real[f] = real[f - 1] + (rnd(often) == 0);
+        live[0].value = 0, live[0].version = version;
+        savetrack_init(&t, saved, copy, N, copy);
+        savetrack_online(&t, past, version, copy);
+        while (frame < end) {
+            uint32_t next = rnd(3) ? sure : sure + rnd(frame - sure + 1), from = frame; // more of the truth is known
+            for (uint32_t f = next; f > sure; f--)
+                if (live[f].value != real[f] || rnd(40) == 0) from = f - 1; // or a button that changed nothing in the save
+            sure = next;
+            bool run = frame - sure < LAG;
+            if (from < frame) {
+                for (uint32_t k = rnd(EARLIER + 1); k && from; k--) from--;
+                before += from < was_from;
+                savetrack_loaded(&t, live[from].version);
+            }
+            for (uint32_t f = from + 1; f <= frame + run; f++) {
+                live[f] = live[f - 1];
+                uint32_t v = f <= sure ? real[f] : live[f - 1].value + (rnd(wrong) == 0 ? 1000 + rnd(1000) : real[f] - real[f - 1]);
+                if (v != live[f].value) live[f].value = v, live[f].version = ++version;
+                savetrack_ran(&t, live[f].version, (uint8_t *)&live[f].value);
+            }
+            frame += run;
+            savetrack_look(&t, frame, sure);
+            was_from = t.past.was[0].frame;
+            CHECK(was_from <= sure && !memcmp(t.past.was[0].mem, &real[sure], N) && t.past.count <= LAG + 1);
+            twice += t.past.count > 2;
+            if (rnd(200) == 0) savetrack_look(&t, 0, 0);
+            if (failing) savetrack_failed(&t, frame), failing = false;
+            // What is handed over as the current memory is a guess, so it must not matter.
+            if (!savetrack_poll(&t, frame, sure, live[frame].version, (uint8_t *)&live[frame].value)) continue;
+            uint32_t got;
+            memcpy(&got, copy, N);
+            CHECK(t.copy_frame <= sure && got == real[t.copy_frame]);
+            savetrack_written(&t), writes++;
+            if (frame >= full_from && frame < full_to) failing = true;
+            else card = got;
+        }
+        if (failing) savetrack_failed(&t, frame);
+        uint32_t guess = 9999;
+        bool gone = rnd(4) == 0;
+        if (rnd(4) == 0) savetrack_ran(&t, ++version, (uint8_t *)&guess);
+        if (gone) savetrack_look(&t, 0, 0);
+        if (savetrack_finish(&t, gone ? 0 : frame, gone ? 0 : sure, (uint8_t *)&guess)) {
+            memcpy(&card, copy, N);
+            CHECK(card == real[t.copy_frame] && t.copy_frame <= sure);
+        }
+        CHECK(card == real[sure]);
+    }
+    CHECK(writes > 3000 && twice > 1000 && before > 100);
+}
+
 static void test_files(const char *dir) {
     char path[200], other[220], buf[64];
     static const char *const suffix[] = {"", ".new", ".bak", ".bad"};
@@ -1326,6 +1392,31 @@ static void test_savegames(const char *dir) {
     rmdir(path);
     wipe_saves();
 
+    // A save from the network: what a console sends is taken as it is, whatever it was made from. If the game would have
+    // to repair it, or the tutorial is open, it is refused, and nothing on the card changes.
+    static uint8_t room[KATAM_SAVE_SIZE], sent[KATAM_SAVE_SIZE];
+    CHECK(file_save(po, own, sizeof own) && file_save(pg, group, sizeof group) && file_save(ps, single, sizeof single));
+    for (int from = 0; from < 4; from++) CHECK(!savegames_host(&at, (GameSource)from, from == GAME_SINGLE, sent, &refused) && savegames_ready(sent, sizeof sent, room));
+    CHECK(!savegames_ready(sent, sizeof sent - 1, room) && !savegames_ready(sent, 0, room));
+    CHECK(!savegames_ready(single, sizeof single, room)); // the tutorial
+    memset(old, 0xFF, sizeof old);
+    CHECK(!savegames_ready(old, sizeof old, room));
+    CHECK(!savegames_host(&at, GAME_OWN, 0, sent, &refused));
+    int no = 0;
+    for (int i = 0; i < 4752; i++) { // every byte the game uses
+        bool second = i < 24 ? i >= 12 : (i - 24) / 788 % 2;
+        memcpy(old, sent, sizeof old);
+        old[i] ^= (uint8_t)(1 + rnd(255));
+        memcpy(out, old, sizeof out);
+        bool ready = savegames_ready(old, sizeof old, room);
+        CHECK(ready == second && !memcmp(old, out, sizeof old)); // the game reads a second copy only if the first is bad
+        no += !ready;
+        spoil_file(old, i % 3);
+        CHECK(!savegames_ready(old, sizeof old, room));
+    }
+    CHECK(no == 4752 / 2 && same_file(ps, single) && same_file(pg, group));
+    wipe_saves();
+
     // An online save of the wrong size is not overwritten, but set aside.
     SaveSession four = {.base = 5, .game = 10, .names = "Ann"};
     CHECK(file_save(pg, "short", 5) && saveinfo_write(&four, pg, group, sizeof group, 1) && same_file(pg, group) && count_saves("guest.sav.bad") == 1);
@@ -1406,12 +1497,13 @@ static void test_menu_sound(void) {
         {SCR_SETTINGS, 4, MK_UP, NIF_OFF, false, MENU_CURSOR}, {SCR_LINK, 0, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_LINK, 1, MK_A, NIF_OFF, false, MENU_BACK},      {SCR_FORGET, 0, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_FORGET, 0, MK_B, NIF_OFF, false, MENU_BACK},    {SCR_ONLINE, 0, MK_A, NIF_OFF, false, MENU_OK},
-        {SCR_ONLINE, 2, MK_A, NIF_OFF, false, MENU_BACK},    {SCR_CONNECTING, 0, MK_B, NIF_CONNECTING, false, MENU_BACK},
+        {SCR_ONLINE, 1, MK_A, NIF_OFF, false, MENU_BACK},    {SCR_CONNECTING, 0, MK_B, NIF_CONNECTING, false, MENU_BACK},
         {SCR_CONNECTING, 0, 0, NIF_LOBBY, false, -1},        {SCR_CONNECTING, 0, 0, NIF_ERROR, false, -1}, // the message has its own
         {SCR_LOBBY, 0, MK_START, NIF_LOBBY, true, MENU_OK},  {SCR_LOBBY, 0, MK_START, NIF_LOBBY, false, MENU_ERROR},
         {SCR_LOBBY, 0, 0, NIF_PLAYING, false, MENU_START},   {SCR_LOBBY, 0, MK_A, NIF_LOBBY, true, -1},
         {SCR_LOBBY, 0, MK_DOWN, NIF_LOBBY, true, MENU_CURSOR}, {SCR_LOBBY, 0, MK_TAP, NIF_LOBBY, true, MENU_CURSOR},
-        {SCR_COPY, 2, MK_A, NIF_OFF, false, MENU_OK},        {SCR_COPY, 0, MK_B, NIF_OFF, false, MENU_BACK},
+        {SCR_COPY, 2, MK_A, NIF_OFF, false, MENU_OK},        {SCR_COPY, 3, MK_A, NIF_OFF, false, MENU_BACK},
+        {SCR_COPY, 0, MK_B, NIF_OFF, false, MENU_BACK},
         {SCR_COPY_SURE, 0, MK_A, NIF_OFF, false, MENU_BACK}, {SCR_COPY_SURE, 1, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_COPY_SURE, 1, MK_B, NIF_OFF, false, MENU_BACK}, {SCR_COPYING, 0, MK_A | MK_B, NIF_OFF, false, -1},
         {SCR_MESSAGE, 0, MK_A, NIF_OFF, false, MENU_OK},     {SCR_MESSAGE, 0, MK_B, NIF_OFF, false, MENU_BACK}};
@@ -1442,13 +1534,21 @@ static void test_menu(void) {
     menu_game_over(&m, false, NULL);
     CHECK(m.screen == SCR_MAIN);
     CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
-    CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_SERVER);
+    menu_row_text(&m, &c, 0, row, sizeof row);
+    CHECK(!strcmp(row, "Enter address") && menu_rows(&m, &c) == 2); // no address to edit yet
+    menu_row_text(&m, &c, 1, row, sizeof row);
+    CHECK(!strcmp(row, "Back") && UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN && m.cursor == 1);
+    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_ASK_SERVER);
     CHECK(menu_text(&m, &c, TEXT_SERVER, "nope") == 0 && m.screen == SCR_MESSAGE);
-    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
-    CHECK(menu_text(&m, &c, TEXT_SERVER, NULL) == 0 && m.screen == SCR_ONLINE);
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_ONLINE && m.cursor == 0);
+    CHECK(menu_text(&m, &c, TEXT_SERVER, NULL) == 0 && m.screen == SCR_ONLINE && m.cursor == 0 && menu_rows(&m, &c) == 2);
     CHECK(menu_text(&m, &c, TEXT_SERVER, "9.8.7.6:27885") == ACT_SAVE_CONFIG && !strcmp(c.server, "9.8.7.6"));
     menu_row_text(&m, &c, 0, row, sizeof row);
-    CHECK(!strcmp(row, "Connect to 9.8.7.6"));
+    CHECK(!strcmp(row, "Connect to 9.8.7.6") && m.cursor == 0 && menu_rows(&m, &c) == 3);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_ASK_SERVER); // "Edit address"
+    CHECK(menu_text(&m, &c, TEXT_SERVER, NULL) == 0 && m.cursor == 1 && UP(MK_A, NIF_OFF) == ACT_ASK_SERVER);
+    CHECK(menu_text(&m, &c, TEXT_SERVER, "nope") == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE && m.cursor == 1);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_SERVER && menu_text(&m, &c, TEXT_SERVER, "9.8.7.6") == ACT_SAVE_CONFIG && m.cursor == 0);
     CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_TAG); // first time: a tag is needed
     CHECK(menu_text(&m, &c, TEXT_TAG, "Me") == (ACT_SAVE_CONFIG | ACT_CONNECT | ACT_LOOK) && m.screen == SCR_CONNECTING);
     CHECK(UP(0, NIF_CONNECTING) == 0 && UP(MK_START, NIF_CONNECTING) == 0);
@@ -1533,7 +1633,13 @@ static void test_menu(void) {
     CHECK(UP(MK_A, NIF_OFF) == ACT_LOOK && m.screen == SCR_SETTINGS && UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_DOWN, NIF_OFF) == 0 && m.cursor == 2);
     CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_SETTINGS); // still looking
     menu_saves(&m, &have);
-    CHECK(m.screen == SCR_COPY && m.cursor == 0 && menu_rows(&m, &c) == 3); // no empty one: the first
+    CHECK(m.screen == SCR_COPY && m.cursor == 0 && menu_rows(&m, &c) == 4); // no empty one: the first
+    menu_row_text(&m, &c, 2, row, sizeof row);
+    CHECK(!strcmp(row, "File 3"));
+    menu_row_text(&m, &c, 3, row, sizeof row);
+    CHECK(!strcmp(row, "Back") && UP(MK_UP, NIF_OFF) == 0 && m.cursor == 3 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 2);
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 2);
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY && m.cursor == 0);
     CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY_SURE && m.cursor == 0 && m.copy_file == 1);
     menu_copy_text(&m, text, sizeof text);
     menu_row_text(&m, &c, 1, row, sizeof row);
@@ -1661,6 +1767,7 @@ int main(int argc, char **argv) {
     RUN(test_savetrack)();
     RUN(test_savetrack_online_end)();
     RUN(test_savetrack_rollback)();
+    RUN(test_savetrack_past)();
     RUN(test_files)(argv[1]);
     RUN(test_over)();
     RUN(test_saveinfo)(argv[1]);

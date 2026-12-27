@@ -213,11 +213,12 @@ const repairs = {
 };
 // The room's own outermost blocks and what touches them, after around_edge.js has fitted them. pick: which of its two
 // results a group takes, 0 from the room's own blocks, 1 from the table, by one block of the group, looked at one by
-// one. lay: as in repairs, afterwards.
+// one. lay: as in repairs, afterwards. front: [x, y, w, h], blocks that hide no object, though they are ground.
 const edges = {
     126: { pick: { '0,1': 0, '0,4': 0 }, lay: [[-1, 1, 1, 4, 126, 0, 1, 1]] }, // whole spots
     191: { lay: [[1, 0, 1, 1, 133, 5, 0], [14, 0, 1, 1, 133, 37, 7]] },
     195: { lay: [[18, -1, 1, 1, 195, 22, 9]] }, // two pieces of moss on top of each other
+    219: { lay: [[4, 0, 1, 1, 200, 9, 1], [5, 0, 1, 1, 200, 1, 8]] }, // no cut icicles in the row of stones
     417: { lay: [ // the rim has a dark side towards the outside, which only belongs into the air
         [0, 0, 1, 1, 413, 9, 11], [0, 3, 1, 1, 413, 9, 11], [0, 5, 1, 1, 413, 17, 1, 1], [0, 7, 1, 1, 413, 9, 11], [0, 9, 1, 1, 413, 17, 1, 1], [0, 10, 1, 1, 413, 9, 11],
         [15, 0, 1, 1, 413, 9, 11, 1], [15, 3, 1, 1, 413, 17, 1], [15, 5, 1, 1, 413, 9, 11, 1], [15, 7, 1, 1, 413, 17, 1], [15, 8, 1, 1, 413, 9, 11, 1], [15, 9, 1, 1, 413, 17, 1], [15, 10, 1, 1, 413, 9, 11, 1],
@@ -244,6 +245,8 @@ const edges = {
         [-5, 6, 2, 1, 537, 3, 0], [-3, 6, 2, 1, 537, 9, 0], [-1, 6, 1, 1, 543, 44, 0, 1], [-5, 7, 2, 1, 532, 12, 0], [-3, 7, 4, 1, 532, 10, 0],
         [-5, 8, 4, 1, 532, 10, 1], [-1, 8, 2, 1, 532, 10, 1], [-5, 9, 2, 1, 532, 12, 4], [-3, 9, 2, 1, 532, 12, 4], [-1, 9, 2, 1, 532, 12, 4],
         [-5, 10, 2, 1, 532, 12, 5], [-3, 10, 2, 1, 532, 12, 5], [-1, 10, 2, 1, 532, 12, 5]] }, // the lower ledges go on
+    690: { lay: [[2, 0, 1, 1, 616, 34, 11], [7, 0, 1, 1, 616, 34, 11], [9, 0, 1, 1, 616, 34, 11]] }, // stones, no cut blocks
+    710: { lay: [[15, 8, 1, 11, 710, 15, 8]], front: [[15, 8, 1, 12]] }, // the dark side of the tower down to the floor, King Golem's hand before it
     716: { pick: { '15,0': 0 } }, // both ends of the frieze meet between the two columns
     744: { pick: { '0,43': 0 }, lay: [[-1, 43, 1, 2, 744, 0, 47], // the whole display and the left side of its gauge
         [15, 4, 1, 1, 744, 15, 1], [16, 4, 1, 1, 743, 0, 0], [17, 4, 1, 1, 743, 11, 9], [15, 5, 1, 1, 744, 15, 1], [16, 5, 2, 1, 744, 0, 13],

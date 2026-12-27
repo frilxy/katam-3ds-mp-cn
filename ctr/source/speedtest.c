@@ -41,7 +41,7 @@ typedef enum { ST_OFF, ST_HARDWARE, ST_BEGIN, ST_PLAY, ST_PARTS, ST_SIZES, ST_ZE
 typedef struct { double avg, p99, worst; int n; } Stats;
 typedef struct { uint32_t t[SAMPLES]; int n; } Samples;
 // S_ROLL is used by one kind of rollback at a time, the last five by one picture size.
-enum { S_FRAME, S_FRAME_LAST = S_FRAME + 2, S_REPLAY, S_SAVE, S_LOAD, S_CHECK, S_ZERO, S_ROLL,
+enum { S_FRAME, S_FRAME_LAST = S_FRAME + 2, S_REPLAY, S_SAVE, S_LOAD, S_SAVE_LEAN, S_LOAD_LEAN, S_CHECK, S_ZERO, S_ROLL,
        S_GAME, S_DRAW, S_CONVERT, S_FLUSH, S_SOUND, S_KINDS };
 // The picture sizes. The wide view draws the middle one in rooms too small for the large one.
 enum { CLASSIC, MIDDLE, LARGE, SIZES };
@@ -287,7 +287,7 @@ static bool step_play(void) {
         }
         bool wanted = t.there && t.scene_at >= ARRIVE;
         if (wanted && t.scene_at % BLOCK == 0) {
-            app_state_save(t.block);
+            app_state_save_again(t.block);
             t.block_frame = t.frame;
             t.block_ticks = t.block_longest = 0;
             memset(t.block_of, 0, sizeof t.block_of);
@@ -341,24 +341,35 @@ static void expected(Busiest *b) {
     }
 }
 
-static void step_part(void) {
-    set_view(CLASSIC);
+// First with whole copies, as versions 8 to 10 measured it, then with the lean ones that rollbacks use now.
+static void part(bool lean) {
     uint64_t a = t.host.ticks(), b;
-    app_state_load(t.busiest[CLASSIC].state);
+    app_state_load(lean ? t.busiest[CLASSIC].state : t.block);
     b = t.host.ticks();
-    add(S_LOAD, b - a);
+    add(lean ? S_LOAD_LEAN : S_LOAD, b - a);
     for (int i = 0; i < 2; i++) {
         a = t.host.ticks();
         run(t.busiest[CLASSIC].frame + (uint32_t)i, REPLAY);
         b = t.host.ticks();
-        add(S_REPLAY, b - a);
-        app_state_save(t.ring[(t.at * 2 + i) % RING]);
-        add(S_SAVE, t.host.ticks() - b);
+        if (!lean) add(S_REPLAY, b - a);
+        (lean ? app_state_save_again : app_state_save)(t.ring[(t.at * 2 + i) % RING]);
+        add(lean ? S_SAVE_LEAN : S_SAVE, t.host.ticks() - b);
     }
+    if (lean) return;
     a = t.host.ticks();
     uint64_t h = app_state_hash();
     add(S_CHECK, t.host.ticks() - a);
     (void)h;
+}
+
+static void step_part(void) {
+    set_view(CLASSIC);
+    if (t.at == 0) { // the block is free by now
+        app_state_load(t.busiest[CLASSIC].state);
+        app_state_save(t.block);
+    }
+    part(false);
+    part(true);
 }
 
 // The parts of a normal frame. The same frame three times: alone, with sound, with a picture.
@@ -409,7 +420,7 @@ static void step_zero(void) {
         uint64_t a = t.host.ticks();
         t.host.zero_check();
         add(S_ZERO, t.host.ticks() - a);
-        app_state_save(t.ring[i]);
+        app_state_save(t.ring[i]); // whole, as in versions 8 to 10
     }
     t.host.zero_by_hand(false);
 }
@@ -437,9 +448,11 @@ static void say_zero(void) {
 static void step_roll(void) {
     const Busiest *b = &t.busiest[t.of_view[t.view]];
     int n = replays(t.way, t.depth), k = save_every[t.way];
+    void (*const save)(void *) = t.way ? app_state_save : app_state_save_again; // the old way with whole copies
     set_view(t.view);
     if (t.at == 0) {
         app_state_load(b->state);
+        save(b->state); // the same moment, for the restore of this way
         for (int i = 0; i < n - 1; i++) run(b->frame + (uint32_t)i, REPLAY);
         if (t.host.misplace) t.host.misplace();
         app_state_save(t.block);
@@ -452,7 +465,7 @@ static void step_roll(void) {
         run(b->frame + (uint32_t)i, REPLAY);
         if ((i + 1) % k) continue;
         t.slot = (t.slot + k) % RING;
-        app_state_save(t.ring[t.slot]);
+        save(t.ring[t.slot]);
         if (i + 1 == k && t.at % 60 == 29) app_state_hash();
     }
     int size = run_full(b->frame + (uint32_t)n);
@@ -604,13 +617,14 @@ const char *speedtest_start(const SpeedHost *host, const SpeedGame *game) {
     t.depths = game->old ? DEPTHS : (int)(sizeof depths_new / sizeof depths_new[0]);
     t.ways = game->old ? 1 : WAYS;
     char s[40];
-    report("Speed test, version 4");
+    report("Speed test, version 5");
     if (game->old)
         report(game->real ? "ON AN OLD 3DS." : "AS AN OLD 3DS: this console, slowed down to 268 MHz without L2 cache. Memory and system are still those of a New 3DS.");
     speedtest_say(false, "Covers: rollbacks of %s frames as net/rollback.h does them, a snapshot every %d frames, %d slots;", list(s, sizeof s, t.depth_of, t.depths),
                   save_every[0], RING);
     if (game->old) speedtest_say(false, " %d scenes of %d frames, or what 5 seconds allow;", SPEED_SCENES, SCENE_FRAMES);
     else speedtest_say(false, " the same with a snapshot after every frame, as builds up to version 5 did it; %d scenes of %d frames;", SPEED_SCENES, SCENE_FRAMES);
+    speedtest_say(false, " snapshots are lean in the rollbacks and, as in versions 8 to 10 of the app, whole in the old way and in the lines Snapshot and Restore;");
     speedtest_say(false, " pictures of 240x160, 268x160 and 400x240, each timed in its own busiest moment.");
     if (t.host.heavy && !game->game_running)
         speedtest_say(false, " Then %d heavy scenes, apart from all of that: a rollback of %d frames in the busiest moment of each.", t.host.heavy, t.depth_of[TARGET]);
@@ -675,6 +689,8 @@ bool speedtest_step(void) {
         say_stats(true, "Replayed frame", S_REPLAY);
         say_stats(true, "Snapshot", S_SAVE);
         say_stats(true, "Restore", S_LOAD);
+        say_stats(true, "Lean snapshot", S_SAVE_LEAN);
+        say_stats(true, "Lean restore", S_LOAD_LEAN);
         say_stats(false, "State check", S_CHECK);
         report("Measuring the parts of a frame for each picture size");
         enter(ST_SIZES);

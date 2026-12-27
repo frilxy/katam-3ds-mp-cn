@@ -22,6 +22,8 @@
 //                      results in bench.txt
 //     wide 0|1         the wide view (default 0); must not change anything but the picture
 //     copies N         N random block transfers and N / 4 random packed blocks, compared with plain loops
+//     lean S N [M]     tourN.bin as slot S with a ring of short snapshots, restores and wrong guesses: all memory has to be
+//                      as in a whole snapshot of the frame. Several of them share the ring
 //     division         divides by zero
 //     hang F           only in test/diag.3dsx: the game hangs in frame F, for port/diag to report
 // Results: sdmc:/3ds/katam/test.txt, last line DONE. Speeds mean something on a console only.
@@ -227,6 +229,7 @@ static void sound(u32 n, const char *file)
 // Runs the frame drawn and with sound; then goes back, makes wrong guesses, goes back again and runs it
 // as a replay. Both must leave the same state, byte for byte, whatever is left on the unused stack.
 static u32 *before, *drawn, *replayed;
+extern const u32 gCtrStateOwn;
 static u32 checked_frame(const u16 *k, u8 cpu, u32 depth, int local)
 {
     u32 size = app_state_size(), bad = 0;
@@ -234,9 +237,9 @@ static u32 checked_frame(const u16 *k, u8 cpu, u32 depth, int local)
     if (!before) {
         before = memalign(32, size), drawn = memalign(32, size), replayed = memalign(32, size);
         if (!before || !drawn || !replayed) { say("no memory for snapshots"); exit(1); }
-        memset(drawn, 0, size), memset(replayed, 0, size); // the header has unused words
+        memset(before, 0, size), memset(drawn, 0, size), memset(replayed, 0, size); // the header has unused words
     }
-    app_state_save(before);
+    app_state_save_again(before); // the one that rollbacks use; what is compared is whole
     app_run_frame(k, cpu, 0);
     app_state_save(drawn);
     app_state_load(before);
@@ -250,7 +253,7 @@ static u32 checked_frame(const u16 *k, u8 cpu, u32 depth, int local)
     app_run_frame(k, cpu, frame & 1 ? APP_NO_VIDEO : APP_NO_VIDEO | APP_NO_AUDIO);
     gCtrStackFill = 0;
     app_state_save(replayed);
-    for (u32 i = 2; i < size / 4; i++) // after magic and the save counter
+    for (u32 i = gCtrStateOwn; i < size / 4; i++)
         if (drawn[i] != replayed[i] && !bad++ && told < 40 && ++told)
             say("replay of frame %lu differs at %08lX (snapshot +%lX): %08lX, drawn %08lX", frame, CtrStateAddress(i * 4),
                 i * 4, replayed[i], drawn[i]);
@@ -300,6 +303,13 @@ static void online(u32 n)
     gCtrStackFill = 0;
     say("online: %lu frames twice, %lu differences, last hash %016llX", n, bad, h[n - 1]);
     free(h);
+}
+
+static u32 rnd(u32 below)
+{
+    static u32 x = 2463534242u;
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    return x % below;
 }
 
 struct TourFrame {
@@ -552,7 +562,7 @@ static u32 menu_play(bool online, u32 n, u8 *first, u64 (*all)[3], bool compare)
     if (!now) now = memalign(32, size);
     app_state_save(now);
     if (!compare) memcpy(first, now, size);
-    for (u32 i = 2; compare && i < size / 4; i++) // after magic and the save counter
+    for (u32 i = gCtrStateOwn; compare && i < size / 4; i++)
         if (now[i] != ((u32 *)first)[i] && bad++ < 8)
             say("menusound: first state differs at %08lX: %08lX, expected %08lX", CtrStateAddress(i * 4), now[i], ((u32 *)first)[i]);
     for (frame = 0; frame < n; frame++) {
@@ -562,7 +572,7 @@ static u32 menu_play(bool online, u32 n, u8 *first, u64 (*all)[3], bool compare)
         app_run_frame(k, 0, 0);
         app_state_save(now);
         size_t c = app_audio(&pcm);
-        u64 v[3] = {fnv(now + 2, size - 8), fnv(pcm, c * 4), picture_sum()};
+        u64 v[3] = {fnv(now + gCtrStateOwn, size - gCtrStateOwn * 4), fnv(pcm, c * 4), picture_sum()};
         if (!compare) memcpy(all[frame], v, sizeof v);
         else if (memcmp(all[frame], v, sizeof v) && bad++ < 8)
             say("menusound: frame %lu differs: state %d sound %d picture %d", frame, all[frame][0] != v[0], all[frame][1] != v[1], all[frame][2] != v[2]);
@@ -606,6 +616,91 @@ static void menusound(u32 n)
     for (int s = 0; s < MENU_SOUNDS; s++) say("menusound: sound %d: %lu blocks, sum %08lX", s, menu_blocks[s], menu_sums[s]);
     say("menusound: stack %lu bytes; music: %lu ticks a block, at most %lu", used, menu_ticks, menu_most);
     free(first), free(all);
+}
+
+// The short snapshots as rollbacks use them, in a ring that nobody clears between sessions. Next to each one there is
+// a whole copy of the same frame, and after each restore all memory has to be as in that copy.
+enum { RING = 13 };
+#define NONE 0xFFFFFFFFu
+static void tour_step(const struct TourFrame *t, const u16 *keys, u32 writes, int flags)
+{
+    for (int i = 0; i < 4; i++)
+        if (t->warp[i].room != 0xFFFF) sub_080551FC((void *)(0x02020EE0 + i * 0x1A8), t->warp[i].room, t->warp[i].x, t->warp[i].y);
+    for (u32 i = 0; i < writes && t->write[i].address; i++) *(volatile u32 *)t->write[i].address = t->write[i].word;
+    app_run_frame(keys, t->cpu, flags);
+}
+
+static void lean(int slot, u32 number, u32 most)
+{
+    static u32 *ring[RING], *whole[RING], *now;
+    static struct TourFrame past[RING];
+    static u32 game;
+    u32 holds[RING]; // the frame of the image in each place, NONE after a guess
+    u32 size = app_state_size(), head[4], parts[12], f, i, bad = 0, wrong = 0, restores = 0, shorts = 0, guesses = 0, deep = 0;
+    char name[64], err[160] = "";
+
+    for (i = 0; i < RING && !now; i++) {
+        ring[i] = memalign(32, size), whole[i] = memalign(32, size);
+        if (!ring[i] || !whole[i]) { say("lean: no memory"); return; }
+        memset(ring[i], 0, size);
+    }
+    if (!now && !(now = memalign(32, size))) { say("lean: no memory"); return; }
+    snprintf(name, sizeof name, DIR_ "tour%lu.bin", number);
+    FILE *in = fopen(name, "rb");
+    if (!in || fread(head, 4, 4, in) != 4) { say("lean: cannot read %s", name); return; }
+    setvbuf(in, NULL, _IOFBF, 0x10000);
+    AppInit start = {.rom = rom, .rom_size = 0x1000000, .seed = head[2], .player_mask = head[3] ? head[3] : 1,
+                     .local_slot = slot, .online = head[3] != 0};
+    app_exit();
+    if (!app_init(&start, err, sizeof err)) { say("app_init: %s", err); fclose(in); return; }
+    u32 writes = memcmp(head, "TOU3", 4) ? 12 : 28;
+    if (most && most < head[1]) head[1] = most;
+    memset(holds, 0xFF, sizeof holds);
+    for (f = 0; f < head[1]; f++) {
+        struct TourFrame *t = &past[f % RING];
+        if (fread(t, offsetof(struct TourFrame, write) + writes * 8, 1, in) != 1) break;
+        u32 from = f, what = rnd(8);
+        app_state_save_again(ring[f % RING]), holds[f % RING] = f;
+        app_state_save(whole[f % RING]);
+        if (what == 0 && f) { // back to an earlier frame
+            u32 depth = 1 + rnd(f < RING - 1 ? f : RING - 1);
+            from = f - depth;
+            if (depth > deep) deep = depth;
+        } else if (what == 1) { // wrong guesses first, which leave their own images behind
+            u16 k[4];
+            for (u32 d = 1 + rnd(RING - 1), n = 1; n <= d; n++) {
+                for (i = 0; i < 4; i++) k[i] = t->keys[i] ^ (0x10u << rnd(4)) ^ rnd(4);
+                app_run_frame(k, t->cpu, APP_NO_VIDEO | APP_NO_AUDIO);
+                if (n < d) app_state_save_again(ring[(f + n) % RING]), holds[(f + n) % RING] = NONE;
+            }
+            guesses++;
+        }
+        if (what < 2 && (what || f)) {
+            bool is_short = rnd(8) && holds[from % RING] == from;
+            shorts += is_short;
+            app_state_load(is_short ? ring[from % RING] : whole[from % RING]);
+            app_state_save(now);
+            restores++;
+            for (i = gCtrStateOwn; i < size / 4; i++)
+                if (now[i] != whole[from % RING][i]) {
+                    if (!wrong++) say("lean: tour %lu frame %lu, back to %lu: %08lX holds %08lX, not %08lX", number, f, from, CtrStateAddress(i * 4), now[i], whole[from % RING][i]);
+                    break;
+                }
+            for (u32 g = from; g < f; g++) { // the guesses may have taken the places of these frames
+                app_state_save_again(ring[g % RING]), holds[g % RING] = g;
+                tour_step(&past[g % RING], past[g % RING].keys, writes, APP_NO_VIDEO | APP_NO_AUDIO);
+            }
+            if (from != f) app_state_save_again(ring[f % RING]), holds[f % RING] = f;
+        }
+        tour_step(t, t->keys, writes, f % 64 ? APP_NO_VIDEO | APP_NO_AUDIO : 0);
+        KatamStateHash(parts);
+        for (i = 0; i < 12; i++)
+            if (parts[i] != t->parts[i]) { if (!bad++) say("lean: tour %lu differs in %s at frame %lu", number, gKatamHashRegionNames[i], f); break; }
+        if (bad > 200) break;
+        if (f % 64 == 0) show();
+    }
+    fclose(in);
+    say("lean: game %lu, tour %lu slot %d, %lu frames, %lu differ, %lu restores, %lu of them short, %lu after wrong guesses, up to %lu deep, %lu differ", ++game, number, slot, f, bad, restores, shorts, guesses, deep, wrong);
 }
 
 #ifdef REAL_DIAG
@@ -710,12 +805,6 @@ void LZ77UnCompVram(const u32 *src, u16 *dest);
 enum { WINDOW = 0x4000 };
 static u8 *const window[2] = {(u8 *)0x02020000, (u8 *)0x06004000}, *const packed = (u8 *)0x02030000;
 static u8 model[2][WINDOW];
-static u32 rnd(u32 below)
-{
-    static u32 x = 2463534242u;
-    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
-    return x % below;
-}
 
 static u32 unlike(void)
 {
@@ -820,6 +909,8 @@ int main(void)
         if (sscanf(line, "screens %15s", file) == 1) screens(file);
         if (sscanf(line, "menusound %lu", &a) == 1) menusound(a);
         if (sscanf(line, "copies %lu", &a) == 1) copies(a);
+        d = 0;
+        if (sscanf(line, "lean %lu %lu %lu", &a, &b, &d) >= 2) lean(a, b, d);
         if (sscanf(line, "online %lu", &a) == 1) online(a);
         d = 0;
         if (sscanf(line, "tour %lu %lu %lu %lu", &a, &b, &c, &d) >= 3) tour(a, b, c, d, false);

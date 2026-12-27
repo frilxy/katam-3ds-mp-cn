@@ -97,6 +97,8 @@ Box cell_button(int b) {
 
 // --- Pixels -----------------------------------------------------------------------
 
+typedef uint32_t __attribute__((may_alias)) Pair;
+
 static uint16_t rgba(uint16_t c) { return (uint16_t)(c << 11 | (c & 0x3E0) << 1 | (c >> 9 & 0x3E) | 1); }
 
 static void dirty(int tex, int from, int to) {
@@ -140,15 +142,27 @@ Box tex_title_box(bool world) { return title_box[world]; }
 // A 4 bpp tile with the flip bits of a tilemap entry. Colour 0 is left out if `see_through`.
 static void tile4(uint16_t *out, const uint8_t *px, unsigned entry, const uint16_t pal[16], bool see_through) {
     unsigned flip = (entry & 0x400 ? 7 : 0) | (entry & 0x800 ? 56 : 0);
+    if (!see_through) { // two pixels next to each other come from one byte
+        Pair *pair = (Pair *)(void *)out;
+        unsigned first = flip & 1 ? 4 : 0;
+        for (int i = 0; i < 32; i++) {
+            unsigned v = px[(zorder[2 * i] ^ flip) >> 1];
+            pair[i] = pal[v >> first & 15] | (uint32_t)pal[v >> (4 - first) & 15] << 16;
+        }
+        return;
+    }
     for (int i = 0; i < 64; i++) {
         unsigned at = zorder[i] ^ flip, v = px[at >> 1] >> ((at & 1) * 4) & 15;
-        if (v || !see_through) out[i] = pal[v];
+        if (v) out[i] = pal[v];
     }
 }
 
 static void tile8(int x, int y, const uint8_t *px) {
-    uint16_t *out = texel(x, y);
-    for (int i = 0; i < 64; i++) out[i] = lut[px[zorder[i]]];
+    Pair *out = (Pair *)(void *)texel(x, y);
+    for (int i = 0; i < 32; i++) { // two pixels next to each other are together in a texture tile as well
+        const uint8_t *p = px + zorder[2 * i];
+        out[i] = lut[p[0]] | (uint32_t)lut[p[1]] << 16;
+    }
 }
 
 static const uint8_t *tile8_data(uint8_t t) {
@@ -558,6 +572,19 @@ void tex_dirty(MapDrawList *out) {
 
 #ifdef MAP_TEST
 int room_tile_of(int c, int i) { return room_tile(c, i); }
+bool rooms_fresh(void); // in map_test.c: every pixel of the rooms is what drawing it now would give
+bool rooms_fresh(void) {
+    for (int c = 0; c < CELL_ROOMS && step == STEP_READY && view.kind == VIEW_AREA; c++) {
+        Box b = cell_room(c), to = cell_small(c);
+        for (int y = 0; y < b.h; y++)
+            for (int x = 0; x < b.w; x++) {
+                uint16_t want = lut[tile8_data(room_tile(c, y / 8 * (b.w / 8) + x / 8))[y % 8 * 8 + x % 8]];
+                if (*texel(b.x + x, b.y + y) != want) return false;
+                if (c < CELL_BIG && (x < 4 || x > 11) && (y < 4 || y > 11) && *texel(to.x + (x < 4 ? x : x - 8), to.y + (y < 4 ? y : y - 8)) != want) return false;
+            }
+    }
+    return true;
+}
 uint8_t path_tile_of(int i, int k) { return path_tile[path[i].cell][k]; }
 bool pulse_matches(const uint8_t *pal) {
     for (int i = 0; i < 0x40; i++)

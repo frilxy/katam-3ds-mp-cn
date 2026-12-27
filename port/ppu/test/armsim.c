@@ -19,7 +19,9 @@
 #include "record.h"
 #include "sim_map.h"
 
-#define L2_CYCLES 20
+// The New 3DS. For an Old 3DS, without L2: MHZ=268 LOAD=42 STORE=40 in the environment.
+static uint32_t load_cycles = 20, store_cycles = 0; // a line read past L1, a line written past it
+static double mhz = 804;
 #define WRONG_BRANCH 6
 
 static uint8_t code[0x300000], ram[SIM_END - SIM_LINES];
@@ -54,9 +56,15 @@ static void touch(uint32_t a, int store) {
             l1[set].age[i] = 0;
             return;
         }
-    if (store) return; // no allocation on a write miss; the write buffer takes it
+    if (store) { // no allocation on a write miss; the write buffer takes it
+        static uint32_t open_line[4], next_line;
+        for (int i = 0; i < 4; i++) if (open_line[i] == line) return;
+        open_line[next_line++ & 3] = line;
+        cycles += store_cycles;
+        return;
+    }
     misses++;
-    cycles += L2_CYCLES;
+    cycles += load_cycles;
     int old = 0;
     for (int i = 1; i < 4; i++) if (l1[set].age[i] > l1[set].age[old]) old = i;
     for (int k = 0; k < 4; k++) l1[set].age[k]++;
@@ -383,8 +391,8 @@ static void execute(uint32_t stack) {
 }
 
 static void report(const char *name, int same) {
-    printf("%-42s %5.2f M instr  model %5.2f M cycles = %4.2f ms at 804 MHz  %5.1f K L1 misses  %s\n", name,
-           (double)count / 1e6, (double)cycles / 1e6, (double)cycles / 804e3, (double)misses / 1e3,
+    printf("%-42s %5.2f M instr  model %5.2f M cycles = %4.2f ms at %.0f MHz  %5.1f K L1 misses  %s\n", name,
+           (double)count / 1e6, (double)cycles / 1e6, (double)cycles / (mhz * 1e3), mhz, (double)misses / 1e3,
            same ? "same picture" : "WRONG PICTURE");
     for (int i = 0; i < fns; i++)
         if (fn[i].n * 100 > count)
@@ -578,15 +586,19 @@ static int wide_main(int argc, char **argv) {
             if (f) fclose(f);
         }
         if (!pass && n && parts) {
-            printf("%d frames, model at 804 MHz, L1 empty at the start of each part    mean ms  worst ms\n", n);
-            for (int k = 0; k < PARTS; k++) printf("  %-52s %15.3f %9.3f\n", part_name[k], (double)sum[k] / n / 804e3, (double)most[k] / 804e3);
-        } else if (!pass && n) printf("%d wide frames: model mean %.2f ms, worst %.2f ms at 804 MHz\n", n, (double)all / n / 804e3, (double)worst / 804e3);
+            printf("%d frames, model at %.0f MHz, L1 empty at the start of each part    mean ms  worst ms\n", n, mhz);
+            for (int k = 0; k < PARTS; k++) printf("  %-52s %15.3f %9.3f\n", part_name[k], (double)sum[k] / n / (mhz * 1e3), (double)most[k] / (mhz * 1e3));
+        } else if (!pass && n) printf("%d wide frames: model mean %.2f ms, worst %.2f ms at %.0f MHz\n", n, (double)all / n / (mhz * 1e3), (double)worst / (mhz * 1e3), mhz);
     }
     printf("ARM build: %s\n", bad ? "WRONG PICTURES" : "every picture equals the web build");
     return bad != 0 || !n;
 }
 
 int main(int argc, char **argv) {
+    const char *set;
+    if ((set = getenv("MHZ"))) mhz = atof(set);
+    if ((set = getenv("LOAD"))) load_cycles = (uint32_t)atoi(set);
+    if ((set = getenv("STORE"))) store_cycles = (uint32_t)atoi(set);
     if (argc > 4 && (!strcmp(argv[1], "-wide") || !strcmp(argv[1], "-frame"))) return wide_main(argc, argv);
     static PpuCapture c;
     static uint32_t vram[PPU_VRAM_SIZE / 4];
@@ -627,7 +639,7 @@ int main(int argc, char **argv) {
         if (f) fclose(f);
     }
     if (n) {
-        printf("%d game frames: mean %.2f M instr, model %.2f ms at 804 MHz\n", n, (double)all_n / n / 1e6, (double)all / n / 804e3);
+        printf("%d game frames: mean %.2f M instr, model %.2f ms at %.0f MHz\n", n, (double)all_n / n / 1e6, (double)all / n / (mhz * 1e3), mhz);
         worst_c.vram = (const uint8_t *)worst_vram;
         bad += run("slowest game frame", &worst_c, 1);
     }

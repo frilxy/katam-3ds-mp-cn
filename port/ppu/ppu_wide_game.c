@@ -1069,6 +1069,7 @@ static int BuildRoom(const struct View *v)
     bool32 around = FALSE, pieces = FALSE;
     const u16 *screen = (const u16 *)(v->c->vram + (cnt >> 8 & 31) * 0x800);
 
+    sWalls.there = FALSE;
     if (!w || !h || w > 1024 || h > 1024 || !InMemory(map, 2 * w * h) || cnt >> 14
      || (bg->scrollX & 7) != (sScene.io[14] & 0x1FF) || (bg->scrollY & 7) != (sScene.io[15] & 0x1FF))
         return TROUBLE_ROOM;
@@ -1871,9 +1872,9 @@ static WideReason Build(const PpuCapture *c)
     v.top = v.cam_y - v.y;
 
     FillScene(c);
-    trouble = 0;
-    if (sScene.io[0] & 0x800)
-        trouble = BuildRoom(&v);
+    trouble = BuildRoom(&v);
+    if (!(sScene.io[0] & 0x800))
+        trouble = 0; // in a flash the room does not show, but objects stay behind its walls
     if (!trouble && sScene.io[0] & 0x100)
         trouble = v.sky ? BuildLetters(&v) : BuildFar(&v);
     if (!trouble)
@@ -2104,6 +2105,8 @@ bool PpuWideTestWall(int x, int y)
     y += sScene.room.fine_y;
     return sWalls.there && WallCell(x >> 3, y >> 3) && (WallLine(x >> 3, y >> 3, y & 7) >> (x & 7) * 4 & 1);
 }
+// As if a restored state had come without its kept sprites.
+void PpuWideTestForget(void) { sNotes.keeping = FALSE; sNotes.kept = 0; }
 const void *PpuWideTestNoteList(int *size, int *count, int *kept, u32 *frame)
 {
     *size = sizeof sNotes.note[0];
@@ -2116,6 +2119,7 @@ const void *PpuWideTestNoteList(int *size, int *count, int *kept, u32 *frame)
 #ifdef PPU_WIDE_SIM
 void PpuWideTestSetNotes(const void *list, int count, int kept, u32 frame)
 {
+    sWide.playing = TRUE; // the frames before are not in the recording
     memcpy(sNotes.note, list, count * sizeof sNotes.note[0]);
     sNotes.count = count;
     sNotes.kept = kept;

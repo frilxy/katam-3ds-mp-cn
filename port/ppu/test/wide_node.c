@@ -219,3 +219,5 @@ extern int gWideTestWalls;
 void WideTestWalls(int how) { gWideTestWalls = how; }
 bool PpuWideTestWall(int x, int y);
 int WideTestWall(int x, int y) { return PpuWideTestWall(x, y); } // has the wall a colour there?
+void PpuWideTestForget(void);
+void WideTestForget(void) { PpuWideTestForget(); }

@@ -30,7 +30,7 @@ SHARED := $(filter-out %/port-src/src/main.o %/platform/main.o %/platform/web/ho
 # bios_math.c is included by platform/bios.c. katam_save.c is for programs around the game.
 OWN := $(patsubst %.c,$(O)/%.o,$(filter-out bios_math.c katam_save.c,$(wildcard *.c)))
 LEAN := 0
-KATAM_LEAN_WRAP := EwramMalloc VramMalloc LZ77UnCompWram RLUnCompWram CpuSet CpuFastSet PortDmaSet sub_08001408 sub_0800A8C8 sub_0800A8F8
+include lean.mk
 LEANLINK :=
 EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeLink NodeFramebuffer NodeVBlankBudget NodeOriginalSearch NodeSearchesStopped KatamStartSession KatamFrame KatamStateSize KatamStateSave \
     KatamStateLoad malloc free
@@ -39,7 +39,7 @@ space := $(subst ,, )
 ifeq ($(LEAN),1)
 CFLAGS += -DKATAM_LEAN=1
 EXPORTS += NodeLeanSave NodeLeanLoad NodeLean NodeLeanMoved calloc
-LEANLINK := $(addprefix -Wl$(comma)--wrap=,$(KATAM_LEAN_WRAP))
+LEANLINK := $(KATAM_LEAN_LINK)
 endif
 
 all: $(O)/katam-core.js

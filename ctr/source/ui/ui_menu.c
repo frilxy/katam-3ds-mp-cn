@@ -46,10 +46,10 @@ static void main_menu(UiView *v, int cursor) {
 static void online(UiView *v, const Config *cfg, int cursor) {
     begin(v, UI_ROWS, UI_ICON_ONLINE, "Multiplayer");
     row(v, cfg->server[0] ? "JOIN" : "ENTER ADDRESS", cfg->server);
-    row(v, "EDIT ADDRESS", "");
+    if (cfg->server[0]) row(v, "EDIT ADDRESS", "");
     row(v, "BACK", "");
     SET(text, "%s", "Ask the host for their address,\nfor example 203.0.113.5\nor 203.0.113.5:27885");
-    SET(help, "%s", cursor == 2 ? "Back to the first screen" : cursor == 1 || !cfg->server[0] ? "Type the address of the host" : "Join the game at this address");
+    SET(help, "%s", cursor == v->rows - 1 ? "Back to the first screen" : cursor == 1 || !cfg->server[0] ? "Type the address of the host" : "Join the game at this address");
 }
 
 static void menu_rows_of(UiView *v, const Menu *m, const Config *cfg);
@@ -101,7 +101,7 @@ static void settings(UiView *v, const UiState *s, int cursor) {
 }
 
 static void debug_link(UiView *v, const UiState *s, int cursor) {
-    begin(v, UI_ROWS, UI_ICON_SETTINGS, "Debug link");
+    begin(v, UI_ROWS, UI_ICON_SETTINGS, "Debug");
     row(v, "DEBUG LINK", s->cfg->mac_link ? "on" : "off");
     if (s->cfg->mac_link) row(v, "FORGET COMPUTER", "");
     row(v, "BACK", "");
@@ -114,7 +114,7 @@ static void menu_rows_of(UiView *v, const Menu *m, const Config *cfg) {
     for (int i = 0, n = menu_rows(m, cfg); i < n; i++) {
         char label[sizeof v->row[0].label], value[sizeof v->row[0].value] = "";
         menu_row_text(m, cfg, i, label, sizeof label);
-        if (m->screen == SCR_COPY) menu_file_text(&m->saves.single.file[i], value, sizeof value);
+        if (m->screen == SCR_COPY && i < 3) menu_file_text(&m->saves.single.file[i], value, sizeof value);
         if (m->screen == SCR_LOBBY && m->game[i].from != GAME_NEW) {
             const SaveLook *l = m->game[i].from == GAME_OWN ? &m->saves.own : &m->saves.group;
             menu_file_text(m->game[i].from == GAME_SINGLE ? &m->saves.single.file[m->game[i].file] : &l->file[l->file_now], value, sizeof value);
@@ -128,7 +128,6 @@ static void copy_page(UiView *v, const Menu *m, const Config *cfg) {
     begin(v, UI_ROWS, sure ? UI_ICON_NOTICE : UI_ICON_SETTINGS, sure ? "Are you sure?" : "Copy save");
     menu_rows_of(v, m, cfg);
     menu_copy_text(m, v->text, sizeof v->text);
-    button(v, 0, 'B', "Back", false);
 }
 
 void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
@@ -164,7 +163,7 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
         SET(text, "Copying. Please do not switch off.");
         break;
     case SCR_MESSAGE:
-        begin(v, UI_WINDOW, UI_ICON_NOTICE, m->done ? "Done" : "Notice");
+        begin(v, UI_WINDOW, m->done ? UI_ICON_SETTINGS : UI_ICON_NOTICE, m->done ? "Done" : "Notice"); // a copy, from the settings
         SET(text, "%s", m->message);
         button(v, 0, 'A', "OK", false);
         break;

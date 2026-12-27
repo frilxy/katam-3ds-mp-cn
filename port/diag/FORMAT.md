@@ -57,6 +57,9 @@ Codec 0 is plain. Codec 1 packs 16-bit units as runs: a varint V, then one unit 
 V is odd, or V >> 1 plain units if it is even. Screens are RGB565, rows from the top. `unsafe` means that it
 was copied after a crash or a hang and may be inconsistent.
 
+`frame` of a state with F is the state before frame F runs, as with a hash; of a screen, the picture on it at the end of the
+refresh that began with frame F. In a report these are later than the `frame` of chunk 5, which is when it was asked for.
+
 ## Crash
 
     u32 kind (1 crash, 2 hang, 3 the end of the second stack, after 2)  thread  type  fsr  far  fpexc  fpinst  fpinst2  frame

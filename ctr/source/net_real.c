@@ -4,6 +4,7 @@
 #include "diag.h"
 #include "diag_net_trace.h"
 #include "net_if.h"
+#include "savegames.h"
 #include "sha1.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +40,8 @@ static struct {
     NifState state;
     const char *error, *notice;
     char error_text[160];
-    uint8_t *save;
+    uint8_t *save; // KN_SAVE_MAX bytes, then room to check it
+    bool save_seen, save_bad; // the received one was checked; it cannot be used
     char tag[APP_PLAYERS][NIF_TAG_MAX + 1]; // last known, also of players who left
     int host;        // whose save is being shared
     bool uploaded;   // it is ours
@@ -125,6 +127,8 @@ static uint64_t cb_checksum(void *user, int slot) {
 
 static int cb_start(void *user, const uint8_t *save, uint32_t len, uint32_t seed, uint8_t slot, uint8_t mask) {
     (void)user;
+    n.save_bad = !savegames_ready(save, len, n.save + KN_SAVE_MAX);
+    if (n.save_bad) return -1;
     n.start = (NifStart){seed, mask, slot, save, len};
     n.started = true;
     return 0;
@@ -166,6 +170,22 @@ static const char *refusal(void) {
 }
 
 static int bits(unsigned m) { return __builtin_popcount(m); }
+
+static const char bad_save[] = "The save for this game is damaged, so you left. Player 1 has to choose another game.";
+
+// A received save, before the server hears that it is here: until then nobody starts. All consoles check the same
+// bytes in the same way, so none of the others starts with it either.
+static void check_save(void) {
+    kn_client *c = &s.client;
+    if (c->state != KN_DOWNLOADING || !c->save_ready) n.save_seen = false;
+    else if (!n.save_seen) {
+        n.save_seen = true;
+        if (savegames_ready(n.save, c->save_len, n.save + KN_SAVE_MAX)) return;
+        diag_event(DIAG_E_NOTE, (int32_t)c->save_crc, (int32_t)c->save_len, "save refused: checksum, bytes");
+        kn_client_leave(c, KN_BYE_ERROR, now);
+        fail(bad_save);
+    }
+}
 
 static void update_state(void) {
     const kn_client *c = &s.client;
@@ -209,7 +229,7 @@ static void update_state(void) {
                  ? "The server dropped the connection. Try joining again."
                  : "The server was closed.");
         break;
-    case KN_FAILED: fail("This console could no longer follow the game, so it left. Start a new game."); break;
+    case KN_FAILED: fail(n.save_bad ? bad_save : "This console could no longer follow the game, so it left. Start a new game."); break;
     case KN_LEFT: n.state = NIF_OFF; break;
     }
     if (n.state == NIF_ERROR)
@@ -315,7 +335,7 @@ bool nif_connect(const NifConnect *c, uint64_t now_ms) {
     leave();
     now = (uint32_t)now_ms;
     n.host = -1;
-    n.save = malloc(KN_SAVE_MAX);
+    n.save = malloc(KN_SAVE_MAX + KATAM_SAVE_SIZE);
     if (!n.save) {
         fail("Not enough memory for online play.");
         return false;
@@ -360,6 +380,8 @@ void nif_poll(uint64_t now_ms) {
     // Nothing more after START: the log of the game begins when the caller has seen it.
     for (int i = 0; i < DATAGRAMS_MAX && n.started == started && (len = kn_udp_recv(&udp, buf, sizeof buf)) > 0; i++)
         kn_session_recv(&s, buf, len, now);
+    check_save();
+    if (n.state == NIF_ERROR) return;
     kn_client_update(&s.client, now);
     update_state();
     count_packets();
@@ -389,7 +411,7 @@ void nif_lobby(NifLobby *out) {
 }
 
 bool nif_request_start(const uint8_t *save, size_t len) {
-    if (n.state != NIF_LOBBY || len > KN_SAVE_MAX || kn_client_start(&s.client, save, (uint32_t)len, now) != 0) return false;
+    if (n.state != NIF_LOBBY || !savegames_ready(save, len, n.save + KN_SAVE_MAX) || kn_client_start(&s.client, save, (uint32_t)len, now) != 0) return false;
     n.uploaded = true;
     update_state();
     return true;

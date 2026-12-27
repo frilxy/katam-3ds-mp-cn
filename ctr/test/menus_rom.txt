@@ -5,13 +5,13 @@
 118 wait online
 138 shot online 02_online_empty
 143 type 300.1.2.3
-148 touch 160 69
+148 touch 160 84
 156 wait message
 176 shot message 03_message
 181 type 203.0.113.5:6000
 186 touch 160 210
 194 wait online
-214 touch 160 69
+214 touch 160 84
 234 shot online 04_online
 239 type WWWWWWWWWWWW
 244 touch 160 69
@@ -53,7 +53,7 @@
 1250 touch 160 84
 1258 wait copy
 1278 shot copy 23_copy
-1283 touch 160 99
+1283 touch 160 84
 1291 wait sure
 1311 shot sure 24_sure
 1316 touch 160 114

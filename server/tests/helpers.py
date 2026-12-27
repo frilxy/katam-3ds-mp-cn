@@ -194,6 +194,11 @@ class Bench:
     def play(self, player, game_id, first, keys, **kw):
         return self.send(player, INPUT, input_body(game_id, first, keys, **kw))
 
+    def play_all(self, players, game_id, first, keys):
+        """The same inputs from everyone, so that nobody runs ahead."""
+        for p in players:
+            self.play(p, game_id, first, keys)
+
 
 def of_type(out, kind, addr=None):
     return [p for p, a in out if p.type == kind and addr in (None, a)]

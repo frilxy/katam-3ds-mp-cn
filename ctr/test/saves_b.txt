@@ -33,8 +33,7 @@
 2140 A
 2150 wait copy
 2180 shot copy copy_which_file
-2190 DOWN
-2200 A
+2190 touch 160 84
 2210 wait sure
 2230 shot sure copy_sure
 2240 DOWN
