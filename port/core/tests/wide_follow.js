@@ -11,14 +11,15 @@
 //   stops     came 24 pixels or more, and then stands still for 30 frames, but not on the ground, visible only outside the
 //             original view
 //   goes      on its way out, and gone with its middle still in the picture, while only the part of the picture outside the original view shows it
-//   comes     is suddenly there, whole in the picture and outside the original view
+//   comes     is suddenly there, whole in the picture and outside the original view, or more than 16 pixels of it at its edge
 //   leaps     more than 48 pixels in one frame, seen before and after
 //   shifted   drawn at another distance from its place in the game than the rest of the picture
 // Needs the build of port/ppu/test/screens.mk or wide.mk (WIDE_BUILD).
 'use strict';
 const fs = require('fs'), path = require('path');
 const { Wide, ROOT } = require('../../ppu/test/wide.js');
-const W = 400, H = 240, STAND = 30, GONE = 8, LEAP = 48, SEEN = 3, CAME = 24, HP = 0x02020EE0 + 0x100, EFFECT_PARENT = 0x44;
+const W = 400, H = 240, STAND = 30, GONE = 8, LEAP = 48, SEEN = 3, CAME = 24, IN = 16, HP = 0x02020EE0 + 0x100, EFFECT_PARENT = 0x44;
+const SECONDS = '2e6'; // left in the goal game: they stand in the corner of the screen, see wide_presents.js
 const TABLES = Number(/define gSpriteTables .*?(0x0[23][0-9A-Fa-f]+)/.exec(fs.readFileSync(path.join(ROOT, 'build/web/generated/port/ram_symbols.h'), 'utf8'))[1]);
 
 class Follow {
@@ -30,7 +31,7 @@ class Follow {
     }
     break() { this.tracks = new Map(); this.view = null; this.age = 0; }
     of(kind) { let k = this.kinds.get(kind); if (!k) this.kinds.set(kind, k = { stops: [0, 0], goes: [0, 0], comes: [0, 0], leaps: [0, 0], shifted: [0, 0], text: {} }); return k; }
-    say(t, what, outside, text) { const k = this.of(t.kind); if (outside && RIGHT.some((r) => r[0] === what && r[1] === t.kind && (!r[2] || r[2] === this.room || r[2] === 'goal' && this.room >= 980))) return; k[what][outside ? 1 : 0]++; if (outside && !k.text[what]) k.text[what] = `${text}, room ${this.room}, ${this.what}`; }
+    say(t, what, outside, text) { const k = this.of(t.kind); if (outside && RIGHT.some((r) => r[0] === what && r[1] === t.kind && (!r[2] || r[2] === this.room))) return; k[what][outside ? 1 : 0]++; if (outside && !k.text[what]) k.text[what] = `${text}, room ${this.room}, ${this.what}`; }
     box(s, x, y) {
         const c = this.c, anim = c.u16(s + 12), index = c.u32(s + 4) >>> 0, size = index >>> 28 ? 16 : 12, a = c.u32((c.u32(TABLES) >>> 0) + 4) >>> 0;
         const f = (c.u32(a + anim * 4) >>> 0) + (index & 0x0FFFFFFF) * size, s16 = (p) => c.u16(p) << 16 >> 16, flags = c.u32(s + 8);
@@ -65,7 +66,7 @@ class Follow {
             const from = noted.get(at);
             seen.add(at);
             const s = { at, x, y, box, kind: c.u16(at + 12).toString(16), dx: from && x - (c.u16(from + 16) << 16 >> 16), dy: from && y - (c.u16(from + 18) << 16 >> 16) }, k = s.dx + ',' + s.dy;
-            now.push(s); if (from) count.set(k, (count.get(k) || 0) + 1); else s.dx = undefined;
+            now.push(s); if (from && s.kind === SECONDS) s.dx = undefined; else if (from) count.set(k, (count.get(k) || 0) + 1); else s.dx = undefined;
         }
         const [shift, many] = [...count].sort((a, b) => b[1] - a[1])[0] || ['0,0', 0], [cx, cy] = shift.split(',').map(Number); // that most sprites have
         for (const s of now) {
@@ -91,6 +92,7 @@ class Follow {
             else if (!t && this.age > 40 && s.shows) {
                 if (s.inside) this.say(s, 'comes', false);
                 else if (s.box[0] >= 0 && s.box[1] >= 0 && s.box[2] <= W && s.box[3] <= H) this.say(s, 'comes', true, `${s.kind} at ${s.x},${s.y}`);
+                else if (Math.min(...[s.box[2], s.box[3], W - s.box[0], H - s.box[1]].filter((d, i) => i < 2 ? s.box[i] < 0 : s.box[i] > [W, H][i - 2])) > IN) this.say(s, 'comes', true, `${s.kind} at ${s.x},${s.y}, over the edge`);
             }
             this.tracks.set(s.at, s);
         }
@@ -105,12 +107,13 @@ const RIGHT = [
     ['shifted', '399', 918, 'the mirrors leave the picture between two passes'], ['leaps', '399', 918, 'the same'],
     ['shifted', '29c', 918, 'the star flies out of the picture'], ['shifted', '2de', 918, 'the same'], ['shifted', '2d', 918, 'the same'],
     ['shifted', '39c', 919, 'comes from above the picture'], ['shifted', '2de', 919, 'comes from below'], ['shifted', '2d', 919, 'the same'], ['shifted', '247', 919, 'the same'],
-    ['shifted', '2d1', 'goal', 'presents fall from above the picture'], ['comes', '2d1', 'goal', 'the same'], ['shifted', '2e5', 'goal', 'the same'],
+    ...[980, 981, 982].flatMap((r) => ['2de', '2d'].map((k) => ['shifted', k, r, 'the star of the goal game flies out of the picture'])),
     ['stops', '2df', 0, 'lands and stands'],
     ['shifted', '390', 909, 'the second picture of the knight'], ['shifted', '391', 909, 'the same'],
     ['leaps', '390', 909, 'one object is in both places in turn, with a second picture where it is not'], ['leaps', '391', 909, 'the same'],
     ['goes', '32a', 918, 'explodes with the other enemies when the eye closes'],
     ['goes', 'b', 417, 'Kirby falls out of the room'],
+    ['comes', '30d', 822, 'a baby of Gobbler, starts behind him'],
     ['comes', '321', 208, 'ball, shot out of a cannon in the wall'],
     ['comes', '302', 513, 'leaves of the plant that is pulled out'],
     ['stops', '131', 736, 'another Kirby, stands below the picture, where only his arrow shows'],

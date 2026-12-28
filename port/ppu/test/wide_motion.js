@@ -24,6 +24,7 @@ const KIRBY = 0x02020EE0, LEVEL = 0x02023530, PROPS = 0x089331AC, RIGHT = 0x10, 
         const at = c.m._WideTestDrawn(info) >> 2, w = c.m.HEAP32, n = w[info >> 2], view = [w[(info >> 2) + 1], w[(info >> 2) + 2]];
         const far = [w[(info >> 2) + 3], w[(info >> 2) + 4]], cam = [w[LEVEL + 12 >> 2] >> 8, w[LEVEL + 16 >> 2] >> 8], things = new Map();
         for (let i = 0; i < n; i++) {
+            if (!w[at + i * 3]) continue; // the sparkle of a door, only in the picture
             const s = w[at + i * 3] >>> 0, own = s >= KIRBY && s < KIRBY + 0x1A8, drawn = [w[at + i * 3 + 1] + view[0], w[at + i * 3 + 2] + view[1]];
             const game = [s16(s + 0x10) + cam[0], s16(s + 0x12) + cam[1]], real = [w[KIRBY + 0x40 >> 2], w[KIRBY + 0x44 >> 2]];
             things.set(s, own ? { kirby: true, drawn, real, hover: [0, 1].map((k) => s16(s + 0x10 + k * 2) - (real[k] - w[(LEVEL + 12 >> 2) + k] >> 8)) } : { drawn, game, ball: c.u8(s - 0x10) === 1 && c.u8(s + 0x72) === LASER_BALL && (game[0] < cam[0] || game[0] > cam[0] + 240 || game[1] < cam[1] || game[1] > cam[1] + 160) });

@@ -7,6 +7,7 @@
 #include "bg.h"
 #include "sprite.h"
 #include "kirby.h"
+#include "mirror_door.h"
 #include "object.h"
 #include "hud.h"
 #include "dark_mind.h"
@@ -1789,26 +1790,6 @@ static int Waiting(const struct View *v, const struct Note *n)
     return y <= DARK_MIND_FROM ? up : up * (DARK_MIND_TO - y) / (DARK_MIND_TO - DARK_MIND_FROM);
 }
 
-// The presents of the goal game come down from the edge of the wide picture instead of the original's, and are at
-// their place before they reach the original view.
-static int Falling(const struct View *v, const struct Note *n, const struct Placed *p)
-{
-    const struct Object *o = (const void *)n->object;
-    const struct SpriteAttributes_Sub *f = &p->frame->sub;
-    int y = n->sprite.y - n->off_y - gUnk_0203AD18[1], below, start, far;
-
-    if (y >= 0 || !n->object || o->base.header.kind != 1 || o->type != OBJ_GOAL_GAME_BONUS || n->sprite.unk4 >> 28)
-        return 0;
-    below = f->height - (n->sprite.unk8 & 0x800 ? f->height - f->offsetY : f->offsetY); // its lowest line from there
-    start = 16 - below;
-    far = -y - below;
-    if (far <= 0 || start <= 0 || v->top <= start)
-        return 0;
-    if (far > start)
-        far = start;
-    return (v->top - start) * far * far / (start * start);
-}
-
 // A Laser Ball flies at the player as soon as the original creates it, so the original has none that waits. The wide picture
 // shows one waiting (PortWaits), and it would hang there like a picture of itself. So it is drawn as it steers by its own rule,
 // as if the player went one step of 4 pixels up and down each time that it looks for him, every 32 frames: 51/256 of a pixel
@@ -1940,6 +1921,141 @@ static void MoveOutside(int anim, const struct Sprite *at, int x, int y, int lef
     }
 }
 
+// ---- Doors behind an invisible wall ---------------------------------------------------------------
+
+// A fight locks the camera and the players in a part of the room. The original view ends there, the wide one goes on, and a
+// mirror door in it would invite a player who cannot get there. So it is not drawn. When it can be reached again, it appears
+// with the sparkle that the original has for a door that appears or goes, and goes with it too. Only the picture knows of it.
+#define SPARKLE 0x2B4      // as sub_0811A15C and sub_0811A234 make it
+#define SPARKLE_PICTURES 6 // one in each frame, and the last one twice
+#define LIMITS 32          // more than SPARKLE_PICTURES + 1 and the frames of a rollback, a power of 2
+#define QUAKE 0x800        // the camera shakes by up to 8 pixels
+static struct Limits {
+    u32 frame;
+    u16 room;
+    s16 left, top, right, bottom; // where the player can go, in the room
+    s16 cam_x, cam_y;             // without the shaking of a quake
+} sLimits[LIMITS];
+
+// In every simulated frame. After a rollback the replayed frames put right what a wrong guess has left here.
+static void NoteLimits(void)
+{
+    const struct LevelInfo *l = &gCurLevelInfo[gLocalPlayerId];
+    u32 now = PortFrameNumber();
+    const struct Limits *was = &sLimits[(now - 1) % LIMITS];
+    struct Limits *n = &sLimits[now % LIMITS];
+    const struct S32Vec2 *cam;
+    bool32 shakes;
+
+    if (gKirbys[gLocalPlayerId].hp <= 0 && was->frame == now - 1 && was->room == l->currentRoom) {
+        *n = *was; // the game gives the room free for a player who has lost, but no door comes for that
+    } else {
+        n->left = l->unkA0 >> 8;
+        n->top = l->unkA4 >> 8;
+        n->right = l->unkA8 >> 8;
+        n->bottom = l->unkAC >> 8;
+    }
+    n->frame = now;
+    n->room = l->currentRoom;
+    // The place without the shaking is that of the frame before when the camera jumps.
+    shakes = abs(l->viewportPosition.x - l->viewportPositionUnmodified.x) <= QUAKE && abs(l->viewportPosition.y - l->viewportPositionUnmodified.y) <= QUAKE;
+    cam = shakes ? &l->viewportPositionUnmodified : &l->viewportPosition;
+    n->cam_x = cam->x >> 8;
+    n->cam_y = cam->y >> 8;
+}
+
+static const struct MirrorDoor *DoorAt(uintptr_t a)
+{
+    const struct MirrorDoor *d = (const void *)a;
+
+    return GameMemory(a, sizeof *d) && d->obj.base.header.kind == 1 && d->obj.type == OBJ_DOOR ? d : NULL;
+}
+
+static bool32 DoorWithin(const struct MirrorDoor *d, int left, int top, int right, int bottom)
+{
+    int x = d->obj.base.x >> 8, y = d->obj.base.y >> 8;
+
+    return x + 16 > left && x - 16 < right && y + 8 > top && y - 40 < bottom;
+}
+
+// So many frames ago: could the player not get there, and did the original not show it? -1: not known.
+static int DoorWasOut(const struct MirrorDoor *d, u32 ago)
+{
+    u32 frame = PortFrameNumber() - ago;
+    const struct Limits *n = &sLimits[frame % LIMITS];
+
+    if (n->frame != frame || n->room != gCurLevelInfo[gLocalPlayerId].currentRoom)
+        return -1;
+    return !DoorWithin(d, n->left, n->top, n->right, n->bottom)
+        && !DoorWithin(d, n->cam_x, n->cam_y, n->cam_x + SCREEN_W, n->cam_y + SCREEN_H);
+}
+
+static void NoteSparkles(int displayed)
+{
+    static struct Note n;
+    int i, k;
+
+    for (i = 0; i < displayed && sNotes.count < NOTES; i++) {
+        const struct MirrorDoor *d = DoorAt(sNotes.note[i].object);
+        int out, before;
+
+        if (!d || sNotes.note[i].at != &d->obj.base.sprite)
+            continue;
+        out = DoorWasOut(d, 0);
+        for (k = 0; k <= SPARKLE_PICTURES; k++) {
+            before = DoorWasOut(d, k + 1);
+            if (before != out)
+                break;
+        }
+        if (k > SPARKLE_PICTURES || before < 0)
+            continue;
+        n = sNotes.note[i];
+        n.at = NULL;
+        n.object = 0;
+        n.sprite.tilesVram = 0x6012000;
+        n.sprite.unk4 = min(k, SPARKLE_PICTURES - 1);
+        n.sprite.animCursor = 8 + 2 * n.sprite.unk4; // in the ROM's animation, behind that picture
+        n.sprite.unk8 = 0xC2000;
+        n.sprite.y -= 0x10;
+        n.sprite.animId = SPARKLE;
+        n.sprite.variant = 0;
+        n.sprite.unk14 = 0xC * 0x40;
+        n.sprite.palId = 0xF;
+        sNotes.note[sNotes.count++] = n;
+    }
+}
+
+// The door itself and what shines in it.
+static bool32 BehindTheWall(const struct Note *n)
+{
+    uintptr_t o = n->object;
+    const struct MirrorDoor *d;
+
+    if (GameMemory(o, sizeof(struct EffectObject)) && ((const struct ObjectHeader *)o)->kind == 3)
+        o = (uintptr_t)((const struct EffectObject *)o)->parent;
+    d = DoorAt(o);
+    return d && DoorWasOut(d, 0) == 1;
+}
+
+// After the goal game the star flies away with the Kirbys on it, up out of the original view, and waits 32 pixels above it until
+// they jump off. There the wide picture would still show half of it, so on its way it gets further ahead.
+#define GOAL_ROOM 980 // and the next two
+#define GONE_AT 32
+#define GONE_MORE 36
+static int FliesAway(const struct View *v, const struct Note *n)
+{
+    int slot, y = n->sprite.y - n->off_y - gUnk_0203AD18[1];
+
+    if (v->level->currentRoom < GOAL_ROOM || v->level->currentRoom > GOAL_ROOM + 2 || y >= 0
+        || (n->sprite.animId != STAR && !(OfKirby(n->at, &slot) && (gKirbys[slot].animationIndex == 90 || gKirbys[slot].animationIndex == 91)))) // sitting on it
+        return 0;
+    y = min(-y, GONE_AT);
+    return GONE_MORE * y * y / (GONE_AT * GONE_AT);
+}
+
+// The seconds left in the goal game stand in the lower right corner of the screen, but the display knows nothing of them.
+#define SECONDS 0x2E6
+
 static int BuildSprites(const struct View *v)
 {
     static s16 next[NOTES];
@@ -1953,6 +2069,7 @@ static int BuildSprites(const struct View *v)
         if (i != gLocalPlayerId && gKirbys[i].base.roomId == v->level->currentRoom)
             NoteHiddenKirby(&gKirbys[i], displayed);
     NoteOtherKnight(v, displayed);
+    NoteSparkles(displayed);
 
     SortNotes(head, next, displayed);
     sScene.sprites = 0;
@@ -2014,6 +2131,13 @@ static int BuildSprites(const struct View *v)
                 }
             } else if (gWideTestDisplayOnly) {
                 continue;
+            } else if (BehindTheWall(n) && !gWideTestWorldOnly) {
+                int before = sScene.sprites;
+
+                if (p.seen) // for the comparison with OAM only
+                    trouble = AddSprite(n, &p, dx, dy, NULL, 0, &check);
+                sScene.sprites = before;
+                continue;
             } else if (!p.seen || i >= displayed) {
                 if (gWideTestWorldOnly)
                     continue;
@@ -2031,9 +2155,13 @@ static int BuildSprites(const struct View *v)
                 Steady(v, &dx, &dy);
             if (!check.display)
                 GlideNote(n, &dx, &dy);
-            dy += Hovering(v, n) - Waiting(v, n) - Falling(v, n, &p);
+            dy += Hovering(v, n) - Waiting(v, n);
             MoveOutside(n->sprite.animId, n->at, n->sprite.x - n->off_x, n->sprite.y - n->off_y, v->left, v->top, &dx, &dy);
-            dy += OnLedge(v, n);
+            dy += OnLedge(v, n) - FliesAway(v, n);
+            if (n->sprite.animId == SECONDS) {
+                dx = v->w - SCREEN_W;
+                dy = v->h - SCREEN_H;
+            }
             if (OfKirby(n->at, &slot) && n->at == &gKirbys[slot].base.sprite)
                 PpuPaintsPlace(slot, n->sprite.x - n->off_x + dx, n->sprite.y - n->off_y + dy);
             trouble = AddSprite(n, &p, dx, dy, tiles, count, i < displayed ? &check : NULL);
@@ -2410,6 +2538,7 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
     WideReason why;
 
     NotesEnd();
+    NoteLimits();
     GlideDraw();
     PpuPaints(c, GameplayScreen(c), sWide.on);
     if (!sWide.on) {
@@ -2442,6 +2571,7 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
 static void FrameEnd(void)
 {
     NotesEnd();
+    NoteLimits();
     sNotes.finished = TRUE;
     sNotes.frame = PortFrameNumber();
     if (sGlide.on && sGlide.known && sGlide.frame == sNotes.frame && !PortRenderEnabled())

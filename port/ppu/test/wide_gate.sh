@@ -58,6 +58,14 @@ add unread "node -r ./wide_unread.js wide_state.js state 2 2500"
 add unread_goal "$screens -r ./wide_unread.js '$rules/wide_goal.js' 2"
 add unread_late "LATE=1 $screens -r ./wide_unread.js '$rules/wide_follow.js' defeat 300 918"
 add must_unread "MORE=0x02020F06 node -r ./wide_unread.js wide_state.js state 1 100"
+# What falls down in the goal game.
+add presents "$screens '$rules/wide_presents.js' 24"
+add presents_play "PLAY=1 $screens '$rules/wide_presents.js' 24 100"
+add must_presents "ORIGINAL=1 $screens '$rules/wide_presents.js' 3"
+# The doors beside a fight, which the original does not show.
+add mirrors "$screens '$rules/wide_doors.js'"
+add mirrors_roll "ROLL=1 $screens '$rules/wide_doors.js'"
+add must_mirrors "SEEN=1 $screens '$rules/wide_doors.js' 403"
 add must_state "SPOIL=0x030031BF node wide_state.js state 1 100"
 add held "node '$rules/wide_held.js'"
 for t in scenes edges goal lives; do add "$t" "$screens '$rules/wide_$t.js'"; done

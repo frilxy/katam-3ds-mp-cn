@@ -349,7 +349,7 @@ const NAMED = {
     'slides NODDY 554': 'two next to each other show the same picture', 'slides BANG_BANG 325': 'stands and counts down, only this test moves it when the picture shakes',
     'slides WADDLE_DOO 212': 'beaten, drifts for a fixed time', 'slides FLAMER 408': 'the same', 'slides SOARAR 525': 'glides on at its own speed',
     'slides HALEY 421': 'several of them, this test goes from one to the next with the same picture',
-    'jumps GOAL_GAME_BONUS': 'presents come down fast from the edge of the picture', 'jumps 1UP': 'thrown in, next to the one before',
+    'jumps 1UP': 'thrown in, next to the one before',
     'jumps COOKIN 204': 'trembles', 'jumps GLUNK_BULLET': 'a new shot next to the one before or the flash of it, each moves 6 pixels a frame', 'jumps HOT_HEAD': 'flames while it is defeated',
     'slides SHOOTY 220': 'its shots', 'slides SMALL_BUTTON 209': 'stands, only this test moves it when the picture shakes', 'slides BIG_CHEST 209': 'the same', 'slides BRONTO_BURT 503': 'dives',
     'slides SCARFY 534': 'falls', 'slides GOLEM_3 711': 'trembles before it strikes', 'slides other 421': 'a shot', 'slides SOARAR 136': 'its shots',

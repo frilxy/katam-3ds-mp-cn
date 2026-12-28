@@ -54,6 +54,11 @@ int PortHolds(int player, const struct ObjectTemplate *what);
 void PortLate(int player, int all);
 struct ObjectBase;
 int PortReach(const struct ObjectBase *attack, const struct ObjectBase *other, int hit);
+// What falls down in the goal game is created this many frames earlier than in the original: as long as the slowest and tallest
+// one, 64 pixels and 1 pixel a frame, needs from above the wide picture. Some pictures are larger than what can be touched.
+#define PORT_FALLS_AHEAD 60
+#define PORT_FALLS_MORE 4
+void PortFalls(void *object, int frames);
 // Where a boss that leaves the view turns: 40 pixels outside, on the right or the left.
 #define PORT_SIDE(boss, right, original) ({ \
     const struct LevelInfo *s_ = &gCurLevelInfo[PortLevel((boss)->obj.base.unk56)]; \
