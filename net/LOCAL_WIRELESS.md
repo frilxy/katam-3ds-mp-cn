@@ -1,10 +1,17 @@
-# Local wireless: design
+# Local wireless
 
-2 to 4 New 3DS consoles in one room, without router or internet. Not built yet.
+2 to 4 consoles in one room, New and Old 3DS mixed, without router or internet. Written and tested on the
+computer; nothing here has been measured on consoles yet, see "Measure first".
 Internet play stays as it is; only the way packets travel changes.
 
+| Where | What |
+|---|---|
+| `host.c` | the server's part, for the console that hosts. No sockets, clock, threads or allocation |
+| `ctr/source/console/uds_link.c`, `uds_frame.c` | finding a game, the network, several packets in one frame |
+| `ctr/source/net_real.c` | puts them together behind `net_if.h` |
+
 Labels: **[header]** read in the installed libctru headers, library or its `uds` example.
-**[sim]** measured in `tests/test_sim.c`. **[calc]** calculated. **[assumed]** not checked.
+**[sim]** measured in `tests/test_sim.c`, `test_sim 12000 local`. **[calc]** calculated. **[assumed]** not checked.
 
 ## In short
 
@@ -12,10 +19,11 @@ Labels: **[header]** read in the installed libctru headers, library or its `uds`
 |---|---|
 | Service | `uds` (`nwm::UDS`), the console's own local wireless |
 | Server's part | One console hosts. It runs the relay in C, next to its own game |
-| Protocol | `docs/PROTOCOL.md` unchanged, one UDS node instead of one IP address |
+| Protocol | `docs/PROTOCOL.md` as online (version 2), one UDS node instead of one IP address |
 | Finding a game | "Host" or "Join" and a list of nearby games. Nothing is typed |
 | Host leaves | The game ends for everyone, with a message |
-| Rollback | Same code and limits as online |
+| Rollback | Same code as online. Each console has its own limit: a New 3DS 12 frames, an Old one 4 |
+| Who hosts | Anyone. A New 3DS has more time left for it |
 
 ## Service and limits
 
@@ -40,33 +48,29 @@ Labels: **[header]** read in the installed libctru headers, library or its `uds`
 needs new rules for who starts, who shares the save, and on which frame a player who left becomes
 computer-controlled. The relay already answers all of that, and all tests cover it.
 
-- The host runs the relay as a plain C module, `net/host.c`, without sockets or threads.
-  `tests/relay.c` is the starting point. Missing there: the 15 second rules for a stuck player or
-  save transfer, and saying BYE to everyone when it closes. The rules for unconfirmed players can
-  stay out: a UDS node cannot be forged as easily as an IP address. [assumed]
-- Before use, `server/tests` must pass against `host.c` too, through the same small adapter that
-  already loads the C client into Python.
-- The host's own client talks to the relay in memory, with no delay.
+- The host runs `host.c`. `server/tests/test_host.py` runs the server's own tests against it. Left out are only
+  those about addresses that change or are forged, about the log, and two that look inside the server.
+  `test_sim`, `test_client` and `test-core` play all their games through it as well.
 - The host is the first to join, so it has slot 1, is the leader and its save is used.
-- **The relay runs once per frame,** right after the host has read its packets. A thread that
-  forwards at once would save one frame of rollback, and there are no stalls either way, see "Delay". Not worth the
-  risk in the first version.
+- **The host's own packets do not wait.** Its client hands them straight to the relay, and the input is on the
+  air before its frame is simulated. What the relay has for this client goes through a mailbox in memory.
+- **For everybody else the relay runs once per frame,** on the main thread, right after the console has
+  fetched its packets. Passing on at once would need a thread, on an Old 3DS on the same core as the game, and
+  saves at most one replayed frame, see "Delay".
+- **Latency on the screen:** the host shows 0. The others' values include the wait for the next frame on both sides,
+  so up to about 35 ms are normal here.
+- The relay stands still when the host does. More than 12 seconds without a frame, for example while something
+  loads, and the others drop out.
 
 ## Transport
 
-`transport.h` is the seam: `send`, `recv`, `close`. Two new files, used only on the 3DS:
+`transport.h` is the seam: `send`, `recv`, `close`. `uds_link.h` offers it twice: `uds_client()`, one node to
+send to (the host), and `uds_host()`, the mailbox for the host's own client. The relay uses node numbers as addresses.
 
-- `uds_client`: one node to send to (the host), one bind to read from.
-- `uds_host`: a mailbox for its own client, node ids as addresses for the relay.
-
-**Several packets in one frame.** The host collects what it has for one node in a tick and sends
-it as one UDS frame: `u16 length, packet, u16 length, packet, ...`, at most 1478 bytes. The client
-side takes it apart in `recv`. This halves the number of frames for 4 players. Clients send at
-once and do not collect: their input leaves before the frame is simulated, as online.
-
-Changes in the app, small and later: `NifConnect` gets a kind (internet, host, join) and the
-chosen network; `net_real.c` holds a `kn_transport` instead of a `kn_udp`; the error texts must
-not mention an address; the shell starts `uds` instead of the socket service.
+**Several packets in one frame.** What the host has for one node is collected until the relay's turn ends, or
+until its own input goes out right after that, and sent as one UDS frame: `u16 length, packet, u16 length, packet, ...`, at most
+1478 bytes. The other side takes it apart in `recv`. Clients send at once and do not collect: their input leaves
+before the frame is simulated, as online.
 
 ## Finding and joining
 
@@ -85,29 +89,38 @@ not mention an address; the shell starts `uds` instead of the socket service.
 
 - **A player leaves:** BYE as online. That Kirby becomes computer-controlled on the same frame.
 - **A player vanishes:** `udsWaitConnectionStatusEvent` reports a lost node. The host then acts as
-  if a BYE had arrived. This should avoid the 5 second stall that online play has. How fast the
-  event comes is not known.
+  if a BYE had arrived (`kn_host_lost`). This should avoid the 12 second stall that online play has. How fast the
+  event comes is not known. There is no second chance: to the firmware the connection is over, new ones are
+  blocked during the game, and a node that is only quiet for a moment is not reported. [assumed]
 - **The host leaves:** BYE to all, then `udsDestroyNetwork`. Everyone sees "The host ended the
-  game." If it vanishes, clients notice by the same event or after 5 seconds. The network itself
+  game." If it vanishes, clients notice by the same event or after 12 seconds. The network itself
   ends with the host, so moving the session to another console means a new network and a new scan.
   That is possible, because every console has the full state, but not in the first version.
-- **Closing the lid or the HOME Menu:** as online, the others stall and drop the player after
-  5 seconds. [assumed]
+- **Closing the lid or the HOME Menu:** as online, the console says goodbye at once.
 
 ## Delay
 
 Assumed: 3 ms +-2 per hop, now and then up to 40 ms more. Players on two clients are two hops
-apart. 4 players, 10 minutes per case [sim]:
+apart. New: limit 12, Old: limit 4. Every game below runs at full speed (59.7) with practically no stalls,
+also with 5% loss. Average frames replayed per correction, at 1% loss [sim]:
 
-| Forwarding | Loss | Average replay | Deepest | Stalls |
+| Host | Others | Passed on at once: New, Old | Once per frame: New, Old | Twice per frame: New, Old |
 |---|---|---|---|---|
-| At once (own thread) | 1% | 2.0 frames | 5 | 0 |
-| At once | 5% | 2.1 | 5 | 0 |
-| Once per frame | 1% | 3.0 | 6 | 0 |
-| Once per frame | 5% | 3.1 | 10 | 0 |
+| New | New | 2.0 | 2.0 | 2.0 |
+| New | 3 New | 2.0 | 2.0 | 2.0 |
+| New | Old | 2.9, 1.1 | 4.0, 1.4 | 3.0, 1.2 |
+| Old | New | 2.9, 1.3 | 4.0, 1.4 | 3.0, 1.3 |
+| New | 2 New, Old | 2.4, 1.4 | 2.8, 1.4 | 2.5, 1.5 |
+| Old | 3 New | 2.3, 1.2 | 3.3, 1.5 | 2.4, 1.7 |
+| New | New, 2 Old | 2.7, 2.0 | 3.4, 2.9 | 3.0, 2.0 |
+| Old | 3 Old | 2.0 | 2.0 | 2.0 |
 
-About one of these frames is there because only every third frame is saved. Online play over a
-distance needs far more, so local play should be the easy case if the assumptions hold.
+- One of these frames is there because only every third frame is saved.
+- The New ones correct deeper beside an Old one, because they run a little ahead of it (planned lead).
+- An Old one alone among New ones corrects 0.1 to 1.2 times a second. Two or more Old ones wait for each other's
+  buttons like any others: 6 corrections a second with two, 16 with four, 2 to 3 frames each. That many pictures
+  a second an Old one leaves out if it does not draw in a tick with a correction.
+- Deepest correction of an Old one: 4 frames, 6 with 5% loss. The limit of 4 allows 6 (`rollback.h`).
 
 ## Load
 
@@ -121,18 +134,18 @@ INPUT is 42 bytes plus 2 per frame not yet acknowledged, about 50 locally. [calc
 
 If the hardware used only 2 Mbit/s, a small frame would take about 1 ms with everything around
 it: 720 per second would fill about 70% of the time, 360 about 45%. At 11 Mbit/s it is about half
-of that or less. [calc, the rate is assumed] So collecting packets is part of the first version.
+of that or less. [calc, the rate is assumed] So packets are collected. `test-local` checks these numbers.
 
 **Processor:** every `udsSendTo` and `udsPullPacket` is one call into the system. [header] It
 waits on the calling thread, so on core 0, at the start of the frame. With 4 players the host makes
 3 sends and at least 4 pulls per frame, a client 1 and 2. The system's own work for wireless
 runs on core 1. [assumed] The time of one call is not known and decides whether the calls need a
-thread on core 2. The host should be the console with the most time left; all are the same model,
-so nothing depends on who hosts.
+thread, on core 2 of a New 3DS. An Old one has no such core. If the calls turn out slow, a New 3DS should
+host whenever one takes part; the game itself runs equally well with either.
 
 ## Measure first, on two consoles
 
-One small test program, before any of the above is written. In this order:
+The page "wireless test" (`uds_measure.c`) does this. In this order, with an Old 3DS as one of the two:
 
 1. Does `udsInit` work in the installed app, with the clock and L2 settings the game uses?
 2. Time of one `udsSendTo` (50 and 1200 bytes) and one `udsPullPacket` (empty and full):
@@ -146,8 +159,7 @@ One small test program, before any of the above is written. In this order:
 7. Lid closed for 3 seconds, and HOME Menu for 3 seconds: does the connection survive?
 
 If the 99% round trip is under 30 ms and loss under 2%, the design above stands. Then add the
-measured numbers as a profile in `tests/link.h`, write `host.c`, and test it on the computer before
-the first game on consoles. Items 3 and 4 with 3 and 4 consoles follow later.
+measured numbers as a profile in `tests/link.h`. Items 3 and 4 with 3 and 4 consoles follow later.
 
 ## Where net/ assumes UDP or an address
 
@@ -160,5 +172,6 @@ the first game on consoles. Items 3 and 4 with 3 and 4 consoles follow later.
 | `client.c`, `rollback.c`, `session.c` | Nothing: bytes in, bytes out, a clock | Unchanged |
 | `server/` | UDP and addresses throughout | Not used; `host.c` instead |
 
+`make -C net test-local` plays whole games of `net_real.c` in 2 to 4 processes over a made-up wireless network.
 `test_sim`, `test_client` and `test_rollback` run without any socket. `test_sim ... queued` runs all
 cases through a `kn_transport` that behaves like the UDS buffer; the bots use the UDP one.

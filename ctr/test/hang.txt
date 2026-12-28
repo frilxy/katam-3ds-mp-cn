@@ -1,4 +1,7 @@
+0 title
 40 shot main menu
 50 A
-400 shot game playing
-500 hang
+51 wait saves
+59 A
+409 shot game playing
+509 hang

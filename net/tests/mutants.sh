@@ -15,12 +15,13 @@ try() {     # name, file, perl substitution, tests that should catch it
     perl -0pe "$3" "$NET/$2" > "$M/$2"
     if cmp -s "$M/$2" "$NET/$2"; then echo "  BROKEN  $1: pattern does not match"; missed=1; return; fi
     SRC=""
-    for f in proto rollback client session; do
+    for f in proto rollback client session host; do
         if [ $f.c = "$2" ]; then SRC="$SRC $M/$f.c"; else SRC="$SRC $NET/$f.c"; fi
     done
     for t in $4; do
-        clang $FLAGS -o "$M/$t" "$NET/tests/$t.c" "$NET/tests/relay.c" $SRC || { echo "  BROKEN  $1: does not compile"; missed=1; return; }
-        if ! "$M/$t" 3000 > "$M/out" 2>&1; then
+        how=${t#*:}; [ "$how" = "$t" ] && how=; t=${t%%:*}          # test_sim:mixed = test_sim 3000 mixed
+        clang $FLAGS -o "$M/$t" "$NET/tests/$t.c" $SRC || { echo "  BROKEN  $1: does not compile"; missed=1; return; }
+        if ! "$M/$t" 3000 $how > "$M/out" 2>&1; then
             echo "  caught  $1 [$t] $(grep -m1 -oE 'FAIL.*|ERROR: Addr[^(]*|runtime error.*' "$M/out" | sed 's/^FAIL [^ ]*tests.//' | cut -c1-90)"
         else
             echo "  MISSED  $1 [$t]"; missed=1
@@ -49,6 +50,11 @@ try "checksum named 60, not 59"            rollback.c 's/\.frame = f - 1;/.frame
 try "trace omits stalled ticks"            rollback.c 's/if \(rb->cfg.trace && !rb->will_advance\)/if (0)/' "test_sim"
 try "pacing pushes the wrong way"          rollback.c 's/\(ours - theirs\)/(theirs - ours)/' "test_sim test_border"
 try "pacing follows bursts"                rollback.c 's/\+\+rb->silent\[s\] > SKEW_SILENT/0/' "test_sim"
+try "nobody runs ahead of a slower one"    rollback.c 's/rb->skew\[s\] - planned_lead\(rb, s\)/rb->skew[s]/' "test_sim:mixed"
+try "the slower one runs ahead"            rollback.c 's/rb->skew\[s\] - planned_lead\(rb, s\)/rb->skew[s] + planned_lead(rb, s)/' "test_sim:mixed"
+try "lead larger than the delay"           rollback.c 's/return half > most.*?;/return half;/' "test_sim:mixed"
+try "limits read from the wrong slot"      session.c  's/memcpy\(rc.peer_rollback, ev->u.start.max_rollback/memcpy(rc.peer_rollback + 1, ev->u.start.max_rollback/; s/sizeof rc.peer_rollback\)/sizeof rc.peer_rollback - 1)/' "test_sim:mixed"
+try "START with a false limit accepted"    client.c   's/ \|\| m->u.start.max_rollback\[c->slot\] != c->cfg.max_rollback\)/)/' "test_client"
 try "accepts any token"                    client.c   's/ \|\| m\.token != c->token//' "test_client"
 try "accepts an old LOBBY"                 client.c   's/if \(c->have_lobby && \(int32_t\)\(l->seq - c->lobby\.seq\) <= 0\)/if (0)/' "test_client"
 try "keeps a partial save"                 client.c   's/            forget_save\(c\);\n            c->state = KN_LOBBY_JOINED;/            c->state = KN_LOBBY_JOINED;/' "test_client"
@@ -56,7 +62,7 @@ try "chunk stored at the wrong place"      client.c   's/\(c->cfg\.save_buf \+ \
 try "START is not acknowledged twice"      client.c   's/        if \(m->u\.start\.game_id != c->game_id\)\n/        if (1)\n/' "test_client"
 try "DROP for another game is acked"       client.c   's/ \|\| d->game_id != c->game_id//' "test_client"
 try "DROP is never acknowledged"           client.c   's/new_msg\(KN_DROP_ACK\)/new_msg(KN_PONG)/' "test_client"
-try "every DESYNC repeat is reported"      client.c   's/ && !c->desync\)/)/' "test_client"
+try "every DESYNC repeat is reported"      client.c   's/ \|\| c->desync\)/)/' "test_client"
 try "BYE sent once"                        client.c   's/BYE_COPIES = 3/BYE_COPIES = 1/' "test_client"
 try "server BYE ignored"                   client.c   's/        c->state = KN_SERVER_ENDED;\n//' "test_client"
 try "request survives a new leader"        client.c   's/c->state == KN_REQUESTING && !leading/0/' "test_client"
@@ -64,8 +70,30 @@ try "abandoned start loses the save"       client.c   's/if \(leading && c->stat
 try "one late chunk wipes a save"          client.c   's/CHUNK_STRAGGLERS = 4/CHUNK_STRAGGLERS = 1/' "test_client"
 try "no BYE when timing out"               client.c   's/            c->bye_reason = KN_BYE_ERROR;\n            c->byes_left = BYE_COPIES;\n            send_bye\(c, now\);\n//' "test_client"
 try "leaving while joining says nothing"   client.c   's/c->cancelling = c->answers < c->hellos/c->cancelling = 0 \&\& c->hellos/' "test_client"
+try "gives up after 5 s in the game too"     client.c   's/KN_LOBBY_JOINED \? LOBBY_TIMEOUT_MS : TIMEOUT_MS/KN_LOBBY_JOINED ? LOBBY_TIMEOUT_MS : LOBBY_TIMEOUT_MS/' "test_client"
+try "silent for long in the lobby"          client.c   's/PING_QUIET_MS = 250/PING_QUIET_MS = 1000/' "test_client"
+try "DESYNC in LOBBY ignored"               client.c   's/if \(l->desync_frame && /if (0 \&\& /' "test_client"
+try "only looks at what arrives"            client.c   's/return heard > waits \? heard : waits;/(void)waits; return heard;/' "test_client"
+try "one lost PING looks like a dead way"    client.c   's/\(c->unanswered && now - c->asked_at >= QUIET_MS\)/0/' "test_client"
 try "slot from an overtaken HELLO kept"    client.c   's/ && m\.token != c->token\) \{/ \&\& c->token == 0) {/' "test_client"
 try "big-endian fields"                    proto.c    's/\(\*\(\*p\)\+\+\) << \(8 \* i\)/(*(*p)++) << (8 * (bytes - 1 - i))/' "test_proto"
 try "no upper limit on key count"          proto.c    's/in->count > KN_MAX_KEYS \|\| //; s/        if \(m->u\.input\.count > KN_MAX_KEYS\)\n            return 0;\n//' "test_proto"
 try "chunk length not checked"             proto.c    's/if \(body != need \+ m->u\.chunk\.data_len\)/if (0)/' "test_proto"
+try "one length byte short in INPUTS"       proto.c    's/if \(p != data \+ len\)\n            return KN_ERR_LENGTH;/if (0)\n            return KN_ERR_LENGTH;/' "test_proto"
+try "a slot twice in INPUTS"                proto.c    's/ \|\| \(seen >> slot & 1\)//' "test_proto"
+try "INPUTS: only the first player"         client.c   's/i < m\.u\.inputs\.count/i < 1/' "test_client"
+try "waiting consoles repeat at full rate"  session.c  's/REPEAT_EVERY_MAX = 6/REPEAT_EVERY_MAX = 1/; s/if \(slow && trouble\)/if (0)/' "test_slow"
+try "never sends less over a slow link"     session.c  's/if \(slow && trouble\)/if (0)/' "test_slow"
+try "goes on sending less afterwards"       session.c  's/s->send_every \/= 2;/;/' "test_slow"
+# The relay of host.c. The server's own tests find what these games do not (server/tests/test_host.py).
+try "host: input passed on with a wrong token" host.c 's/copy\[8 \+ b\] = \(uint8_t\)\(h->c\[i\]\.token/copy[8 + b] = (uint8_t)(h->c[s].token/' "test_sim"
+try "host: CPU frame one too late"         host.c     's/m\.u\.drop\.cpu_frame = gone->next;/m.u.drop.cpu_frame = gone->next + 1;/' "test_sim"
+try "host: DROP is not repeated"           host.c     's/if \(c->is == KN_HOST_GONE && c->drop_waits/if (0 \&\& c->drop_waits/' "test_sim"
+try "host: START is not repeated"          host.c     's/&& !c->started && now - c->last_start >= RESEND_MS/\&\& 0/' "test_client"
+try "host: chunks are not sent again"      host.c     's/CHUNK_RESEND_MS = 500/CHUNK_RESEND_MS = 100000000/' "test_client"
+try "host: limits are not passed on"       host.c     's/memcpy\(m\.u\.start\.max_rollback, h->limits, sizeof h->limits\);//' "test_sim"
+try "host: checksums are never compared"   host.c     's/if \(!mask \|\| h->desync_sent/if (1 || h->desync_sent/' "test_sim"
+try "host: any PONG counts"                host.c     's/!c->pings\[k\]\.open \|\| c->pings\[k\]\.stamp != stamp/0/' "test_client"
+try "host: latency of the wrong player"    host.c     's/ping_ms\[i\] = \(uint16_t\)h->c\[i\]\.rtt_ms/ping_ms[i] = (uint16_t)h->c[leader(h)].rtt_ms/' "test_client"
+try "host: wrong reason for a player gone" host.c     's/m\.u\.drop\.reason = gone->why;/m.u.drop.reason = KN_GONE_TIMED_OUT;/' "test_client"
 [ $missed = 0 ] && echo "mutants: ok, every injected bug was caught" || { echo "mutants: some were missed"; exit 1; }

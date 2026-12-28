@@ -139,6 +139,23 @@ static bool PlaceEnd(const struct Sprite *a, int *dx UNUSED, int *dy)
     return a->animId != 0x395;
 }
 
+// A piece of the mirror comes back: it falls from the sky, evenly, to its place at 80. Its shine is beside it and
+// has to be moved as far, so the piece that falls is looked for first. The others have arrived.
+static int sFall;
+static bool FindPiece(const struct Sprite *a, int *dx UNUSED, int *dy UNUSED)
+{
+    if (a->animId == 0x2D3 && a->variant >= 2 && a->y < 80)
+        sFall = (a->y - 80) * 3 / 8;
+    return FALSE;
+}
+
+static bool PlacePiece(const struct Sprite *a, int *dx UNUSED, int *dy)
+{
+    if (a->animId == 0x2B3 || (a->animId == 0x2D3 && a->y < 80))
+        *dy += sFall;
+    return a->animId != 0x395;
+}
+
 // At the start of the game the pieces of the mirror fly away and Shadow Kirby falls from the sky.
 static bool PlaceGate(const struct Sprite *a, int *dx, int *dy)
 {
@@ -160,6 +177,8 @@ static bool PlaceDisplay(const struct Sprite *a, int *dx, int *dy)
     if (kind) {
         *dx = 0;
         *dy = a->y < PPU_H / 2 ? 8 : PPU_WIDE_H - PPU_H;
+    } else {
+        PpuWideMoveOutside(a, dx, dy);
     }
     return kind != 2;
 }
@@ -274,7 +293,7 @@ static const Layout kGate = { { { kOnly30, kOnly20, kGatePatch, 0, 0 }, SKY, MID
 // The same place when a piece of the mirror comes back, and a cloud above it where a mirror appears. There
 // the lowest row has the tip of something that no tile goes on with.
 static const Run kOnly19[] = ONLY(19);
-static const Layout kPiece = { { SKY, MIDDLE, MIDDLE, { kOnly30, kOnly20, kGatePatch, 0, 0 } }, PlaceEnd, 0 };
+static const Layout kPiece = { { SKY, MIDDLE, MIDDLE, { kOnly30, kOnly20, kGatePatch, 0, 0 } }, PlacePiece, 0 };
 static const Layout kNewMirror = { { SKY, MIDDLE, MIDDLE, ALL(kOnly30, kOnly19) }, NULL, 0 };
 // The original has black bars here. Without them the sword comes from the upper edge, and there are more
 // clouds below. The table leaves out two columns at the left with half a dark star.
@@ -593,8 +612,13 @@ static void Patches(const Patch *p, const u16 *map, int y, int x, const s16 *col
         if (p->list) {
             const u16 *row = p->list + (p->how & TURNED ? p->h - 1 - Rest(y, p->h) : Rest(y, p->h)) * p->w;
 
-            for (c = x0; c < x1; c++)
-                out[c - x] = row[Rest(c, p->w)];
+            int n = x0 < x1 ? Rest(x0, p->w) : 0;
+
+            for (c = x0; c < x1; c++) {
+                out[c - x] = row[n];
+                if (++n == p->w)
+                    n = 0;
+            }
             continue;
         }
         from = (y - p->y0) % p->h;
@@ -619,13 +643,26 @@ static void Patches(const Patch *p, const u16 *map, int y, int x, const s16 *col
             }
             continue;
         }
-        for (c = x0; c < x1; c++) {
-            int n = (c - p->x0) % p->w;
-            bool32 back = p->how & BACK && (c - p->x0) / p->w & 1;
+        if (x0 < x1) {
+            const u16 *row = map + (p->sy + from) * 32 + p->sx;
+            int n = (x0 - p->x0) % p->w;
+            bool32 back = p->how & BACK && (x0 - p->x0) / p->w & 1;
 
-            out[c - x] = map[(p->sy + from) * 32 + p->sx + (back ? p->w - 1 - n : n)] ^ (back ? 0x400 : 0) ^ down;
+            for (c = x0; c < x1; c++) {
+                out[c - x] = row[back ? p->w - 1 - n : n] ^ (back ? 0x400 : 0) ^ down;
+                if (++n == p->w)
+                    n = 0, back = p->how & BACK ? !back : FALSE;
+            }
         }
     }
+}
+
+static bool32 HasPatch(const Patch *p, int y)
+{
+    for (; p->x1 > p->x0; p++)
+        if (y >= p->y0 && y < p->y1)
+            return TRUE;
+    return FALSE;
 }
 
 // The rows above the original screen of the cracks in the ground. The game keeps only what is on the
@@ -734,10 +771,10 @@ static int TrackAt(const u16 *map)
 static uint8_t sFill[FILL_W * FILL_H] __attribute__((aligned(32))), sArt[256 * 256] __attribute__((aligned(32)));
 
 // A number for the artwork: all of its map and of the tiles in it. What else is in the video memory does not
-// count: the game changes that all the time, for other backgrounds.
-static u32 SumArt(const PpuWideFill *f, const u8 *vram, u16 cnt, const u16 *map, int stride)
+// count: the game changes that all the time, for other backgrounds. seen: the tiles that are in it, a bit each.
+static u32 SumArt(const PpuWideFill *f, const u8 *vram, u16 cnt, const u16 *map, int stride, u32 seen[32])
 {
-    u32 chars = (cnt >> 2 & 3) * 0x4000, size = cnt & 0x80 ? 64 : 32, h = cnt, seen[32] = { 0 }, i;
+    u32 chars = (cnt >> 2 & 3) * 0x4000, size = cnt & 0x80 ? 64 : 32, h = cnt;
     int x, y;
 
     vram += chars;
@@ -760,6 +797,61 @@ static u32 SumArt(const PpuWideFill *f, const u8 *vram, u16 cnt, const u16 *map,
         }
     }
     return h;
+}
+
+// A number for its map alone.
+static u32 SumCells(const PpuWideFill *f, u16 cnt, const u16 *map, int stride)
+{
+    u32 h = cnt;
+    int x, y;
+
+    map += (f->sy >> 3) * stride + (f->sx >> 3);
+    for (y = 0; y < f->sh; y += 8, map += stride)
+        for (x = 0; x < f->sw >> 3; x++)
+            h = (map[x] ^ (h >> 15 | h << 17)) * 0x9E3779B1;
+    return h;
+}
+
+// From katam_lean.c, if the program has it: a number for each KB of video memory below COUNTED. As long as it is the
+// same, so is the memory.
+const u32 *KatamLeanVram(void) __attribute__((weak));
+#define COUNTED 0xB000
+
+// Whether the tiles in seen are those of the last call with note. Only for tiles of four bits: 32 of them are one KB.
+static bool32 SameArt(const u8 *vram, u16 cnt, const u32 seen[32], bool32 note)
+{
+    static u32 number[32];
+    const u32 *now = KatamLeanVram && vram == (const u8 *)GBA_VRAM_BASE && !(cnt & 0x80) ? KatamLeanVram() : NULL;
+    u32 first = (cnt >> 2 & 3) * 16, i;
+
+    if (!now)
+        return FALSE;
+    for (i = 0; i < 32; i++) {
+        if (!seen[i])
+            continue;
+        if (first + i >= COUNTED / 0x400 || (!note && number[i] != now[first + i]))
+            return FALSE;
+        number[i] = now[first + i];
+    }
+    return TRUE;
+}
+
+// SumArt(), without looking at tiles that are known to be the same.
+static u32 ArtNumber(const PpuWideFill *f, const u8 *vram, u16 cnt, const u16 *map, int stride)
+{
+    static const PpuWideFill *of;
+    static u32 seen[32], cells, sum;
+    static bool32 counted;
+    u32 now = SumCells(f, cnt, map, stride);
+
+    if (f != of || !counted || now != cells || !SameArt(vram, cnt, seen, FALSE)) {
+        memset(seen, 0, sizeof seen);
+        sum = SumArt(f, vram, cnt, map, stride, seen);
+        counted = SameArt(vram, cnt, seen, TRUE);
+        cells = now;
+        of = f;
+    }
+    return sum;
 }
 
 // Four pixels of four bits as palette numbers. pal: 16 times the palette.
@@ -970,7 +1062,7 @@ static const PpuWideFill *Fill(const PpuWideScreen *s, int bg, int number, const
     if (!f->run || f->w <= 0 || f->w > FILL_W || f->h <= 0 || f->h > FILL_H || f->sw <= 0 || f->sh <= 0
         || f->sw * f->sh > (int)sizeof sArt)
         return NULL;
-    sum = SumArt(f, s->c->vram, cnt, map, stride);
+    sum = ArtNumber(f, s->c->vram, cnt, map, stride);
     if (sum != last || f != now) {
         Unpack(f, s->c->vram, cnt, map, stride);
         Assemble(f);
@@ -1009,7 +1101,8 @@ static void BuildTiles(const PpuWideScreen *s, int bg, const Layer *l, u8 how)
     bool32 known = rx && ry, all = FALSE, train = how & TRAIN && bg >= 2, cracks = how & CRACKS && bg == 2;
     int track = how & WAVES && bg == 0 ? TrackAt(map) : -1;
     bool32 gate = how & WAVES && bg == 0 && track < 0; // the end of the track, once
-    s16 col[PPU_SCREEN_COLS];
+    s16 col[PPU_SCREEN_COLS], at[PPU_SCREEN_COLS]; // at: where in a row of the map, or -1
+    u16 flip[PPU_SCREEN_COLS];
     int i, r, u, w, dx = l->dx, stride = 32;
     const PpuWideFill *fill = NULL;
 
@@ -1059,6 +1152,10 @@ static void BuildTiles(const PpuWideScreen *s, int bg, const Layer *l, u8 how)
             if (x < fill->fx || x >= fill->fx + fill->fw)
                 col[i] = NO_CELL;
         }
+    for (i = 0; i < PPU_SCREEN_COLS; i++) {
+        at[i] = col[i] == NO_CELL ? -1 : (col[i] & 31) + (wide && col[i] & 32 ? 0x400 : 0);
+        flip[i] = col[i] & TURN ? 0x400 : 0;
+    }
     for (r = 0; r < PPU_SCREEN_ROWS; r++) {
         int row = known ? Pick(ry, w + r) : PickUnknown(all, w + r, v >> 3, v & 7 ? 21 : 20), first = 0, end = PPU_SCREEN_COLS;
         u16 *out = t->cell[r];
@@ -1084,7 +1181,7 @@ static void BuildTiles(const PpuWideScreen *s, int bg, const Layer *l, u8 how)
                 continue;
             }
         }
-        if (row == NO_CELL && !l->patch) {
+        if (row == NO_CELL && (!l->patch || (!gate && track < 0 && !HasPatch(l->patch, w + r)))) {
             t->first[r] = t->end[r] = 0;
             continue;
         }
@@ -1092,18 +1189,17 @@ static void BuildTiles(const PpuWideScreen *s, int bg, const Layer *l, u8 how)
             row = 0, turn = NO_CELL;
         row &= 0xFF;
         in = map + (row & 31) * stride + (tall && row & 32 ? wide ? 0x800 : 0x400 : 0);
-        for (i = 0; i < PPU_SCREEN_COLS; i++) {
-            int c = col[i];
-
-            if (gate)
+        if (gate)
+            for (i = 0; i < PPU_SCREEN_COLS; i++)
                 out[i] = u + i < 32 && u + i >= 0 ? map[((w + r) & 31) * 32 + u + i] : 0;
-            else if (track >= 0)
+        else if (track >= 0)
+            for (i = 0; i < PPU_SCREEN_COLS; i++)
                 out[i] = TrackColumn(Ride(), track + u + i)[(row & 31) * 32] ^ turn;
-            else if (c == NO_CELL || turn == NO_CELL)
-                out[i] = PPU_SCREEN_NO_TILE;
-            else
-                out[i] = in[(c & 31) + (wide && c & 32 ? 0x400 : 0)] ^ turn ^ (c & TURN ? 0x400 : 0);
-        }
+        else if (turn == NO_CELL)
+            memset(out, 0xFF, PPU_SCREEN_COLS * sizeof *out); // PPU_SCREEN_NO_TILE
+        else
+            for (i = 0; i < PPU_SCREEN_COLS; i++)
+                out[i] = at[i] < 0 ? PPU_SCREEN_NO_TILE : in[at[i]] ^ turn ^ flip[i];
         if (l->patch)
             Patches(l->patch, map, w + r, u, col, out);
         while (first < end && out[first] == PPU_SCREEN_NO_TILE)
@@ -1219,7 +1315,7 @@ static void DrawBar(const PpuWideScreen *s)
     int y = 21 * 8 - (s->scene->io[9] & 0x1FF) + s->top + 40, end = y + 16, x;
 
     for (; y < end; y++) {
-        uint16_t *line = s->pixels + y * PPU_WIDE_W;
+        uint16_t *line = s->pixels + y * (int)s->stride;
 
         if (y < 0 || y >= PPU_WIDE_H)
             continue;
@@ -1230,7 +1326,7 @@ static void DrawBar(const PpuWideScreen *s)
     }
 }
 
-static uint16_t *Pixel(const PpuWideScreen *s, int x, int y) { return s->pixels + (s->top + y) * PPU_WIDE_W + s->left + x; }
+static uint16_t *Pixel(const PpuWideScreen *s, int x, int y) { return s->pixels + (s->top + y) * (int)s->stride + s->left + x; }
 
 // From a point at the edge of the artwork towards the middle, until there is a ray and not a figure.
 static uint16_t RayAt(const PpuWideScreen *s, const Rays *r, int x, int y, int down, uint16_t a, uint16_t b)
@@ -1268,7 +1364,7 @@ static void DrawRays(const PpuWideScreen *s, const Rays *r, int down)
         part[i] = x < 0 ? (r->x << 16) / (r->x - x) : x >= PPU_W ? ((PPU_W - 1 - r->x) << 16) / (x - r->x) : 65536;
     }
     for (i = 0; i < y1 && i < PPU_WIDE_H; i++) {
-        uint16_t *out = s->pixels + i * PPU_WIDE_W;
+        uint16_t *out = s->pixels + i * s->stride;
         s32 up;
 
         y = i - s->top - down;
@@ -1366,11 +1462,16 @@ PpuWideScreenWay PpuWideScreenDraw(PpuWideScreen *s)
     BuildWindow(s, 1);
     s->scene->sprites = 0;
     s->scene->arena_used = 0;
+    if (io[0] & 0x1000 && l == &kPiece) {
+        sFall = 0;
+        PpuWideAddSprites(s, FindPiece);
+    }
     if (io[0] & 0x1000 && !PpuWideAddSprites(s, l ? l->place : NULL))
         PpuWideAddOam(s);
     if (l == &kAreaMap)
         AddMapSprites(s);
-    ppu_screen_draw(s->scene, &sScreen, s->pixels, PPU_WIDE_W);
+    sScreen.compared = l == &kHelp || (l && l->rays);
+    ppu_screen_draw(s->scene, &sScreen, s->pixels, s->stride);
     if (l && l->how & BAR && on & 1)
         DrawBar(s);
     if (l == &kHelp && on & 1)

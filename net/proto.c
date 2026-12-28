@@ -96,20 +96,21 @@ static size_t body_size(unsigned type)
     case KN_HELLO:      return KN_HELLO_MIN - KN_HEADER_SIZE;
     case KN_WELCOME:    return 6;
     case KN_REFUSE:     return 6 + KN_TEXT_MAX;
-    case KN_LOBBY:      return 8 + KN_SLOTS * (1 + KN_TAG_MAX);
+    case KN_LOBBY:      return 8 + KN_SLOTS * (1 + KN_TAG_MAX + 2) + 4;
     case KN_PING:
     case KN_PONG:       return 4;
     case KN_START_REQ:  return 8;
     case KN_SAVE_CHUNK: return 14;
     case KN_SAVE_ACK:   return 4 + KN_BITMAP_SIZE;
-    case KN_START:      return 16;
+    case KN_START:      return 16 + KN_SLOTS;
     case KN_START_ACK:  return 4;
     case KN_INPUT:      return 26;
-    case KN_DROP:       return 14;
+    case KN_DROP:       return 15;
     case KN_DROP_ACK:   return 5;
     case KN_CHECKSUM:   return 16;
     case KN_DESYNC:     return 12 + 8 * KN_SLOTS;
     case KN_BYE:        return 1;
+    case KN_INPUTS:     return 5;
     default:            return 0;
     }
 }
@@ -121,7 +122,7 @@ static int slot_ok(const kn_msg *m)
     int player = m->slot < KN_SLOTS, none = m->slot == KN_SLOT_NONE;
     switch (m->type) {
     case KN_HELLO: case KN_WELCOME: case KN_REFUSE: case KN_LOBBY:
-    case KN_START: case KN_DROP: case KN_DESYNC:
+    case KN_START: case KN_DROP: case KN_DESYNC: case KN_INPUTS:
         return none;
     case KN_PING: case KN_PONG: case KN_SAVE_CHUNK: case KN_SAVE_ACK: case KN_BYE:
         return none || player;
@@ -146,6 +147,27 @@ static int get_keys(const uint8_t **p, uint16_t *keys, unsigned count)
     return 1;
 }
 
+/* An INPUT body after its game_id. INPUT_FIXED: its length without the keys. */
+enum { INPUT_FIXED = 4 + 4 * KN_SLOTS + 2 };
+
+static kn_err get_input(const uint8_t **p, const uint8_t *end, kn_input_msg *in)
+{
+    if (end - *p < INPUT_FIXED)
+        return KN_ERR_LENGTH;
+    in->first_frame = GET32(p);
+    for (int i = 0; i < KN_SLOTS; i++)
+        in->ack[i] = GET32(p);
+    unsigned adv = GET8(p);
+    in->advantage = (int8_t)(adv < 128 ? (int)adv : (int)adv - 256);
+    in->count = GET8(p);
+    if (end - *p < 2 * in->count)
+        return KN_ERR_LENGTH;
+    if (in->count < 1 || in->count > KN_MAX_KEYS || in->first_frame > UINT32_MAX - in->count ||
+        !get_keys(p, in->keys, in->count))
+        return KN_ERR_FIELD;
+    return KN_OK;
+}
+
 static int get_tag(const uint8_t **p, kn_tag *t, int may_be_empty)
 {
     t->len = GET8(p);
@@ -155,6 +177,8 @@ static int get_tag(const uint8_t **p, kn_tag *t, int may_be_empty)
     memset(t->text + t->len, 0, sizeof t->text - t->len);
     return t->len ? kn_tag_valid(t->text, t->len) : may_be_empty;
 }
+
+static int limit_ok(uint8_t frames) { return frames >= 1 && frames <= KN_MAX_ROLLBACK; }
 
 kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
 {
@@ -178,7 +202,7 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
     if (need == 0)
         return KN_ERR_TYPE;
     int variable = m->type == KN_HELLO || m->type == KN_SAVE_CHUNK ||
-                   m->type == KN_INPUT || m->type == KN_DROP;
+                   m->type == KN_INPUT || m->type == KN_INPUTS || m->type == KN_DROP;
     if (body < need || (!variable && body != need))
         return KN_ERR_LENGTH;
     if (!slot_ok(m) || !token_ok(m))
@@ -190,6 +214,9 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
         get_bytes(&p, m->u.hello.rom_sha1, 20);
         get_bytes(&p, m->u.hello.build_hash, 16);
         if (!get_tag(&p, &m->u.hello.tag, 0))
+            return KN_ERR_FIELD;
+        m->u.hello.max_rollback = GET8(&p);
+        if (m->version == KN_VERSION && !limit_ok(m->u.hello.max_rollback))
             return KN_ERR_FIELD;
         break;
     case KN_WELCOME:
@@ -219,6 +246,9 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
         for (int i = 0; i < KN_SLOTS; i++)
             if (!get_tag(&p, &m->u.lobby.tags[i], !(m->u.lobby.present_mask >> i & 1)))
                 return KN_ERR_FIELD;
+        for (int i = 0; i < KN_SLOTS; i++)
+            m->u.lobby.ping_ms[i] = GET16(&p);
+        m->u.lobby.desync_frame = GET32(&p);
         break;
     case KN_PING:
     case KN_PONG:
@@ -257,24 +287,45 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
         m->u.start.save_crc32 = GET32(&p);
         if (m->u.start.player_mask == 0 || m->u.start.player_mask > 15)
             return KN_ERR_FIELD;
+        get_bytes(&p, m->u.start.max_rollback, KN_SLOTS);
+        for (int i = 0; i < KN_SLOTS; i++)
+            if (m->u.start.player_mask >> i & 1 ? !limit_ok(m->u.start.max_rollback[i]) : m->u.start.max_rollback[i] != 0)
+                return KN_ERR_FIELD;
         break;
     case KN_START_ACK:
         m->u.start_ack.game_id = GET32(&p);
         break;
     case KN_INPUT: {
-        kn_input_msg *in = &m->u.input;
-        in->game_id = GET32(&p);
-        in->first_frame = GET32(&p);
-        for (int i = 0; i < KN_SLOTS; i++)
-            in->ack[i] = GET32(&p);
-        unsigned adv = GET8(&p);
-        in->advantage = (int8_t)(adv < 128 ? (int)adv : (int)adv - 256);
-        in->count = GET8(&p);
-        if (body != need + 2u * in->count)
+        if (body != need + 2u * data[KN_HEADER_SIZE + 4 + INPUT_FIXED - 1])
             return KN_ERR_LENGTH;
-        if (in->count < 1 || in->count > KN_MAX_KEYS || in->first_frame > UINT32_MAX - in->count ||
-            !get_keys(&p, in->keys, in->count))
+        m->u.input.game_id = GET32(&p);
+        kn_err err = get_input(&p, data + len, &m->u.input);
+        if (err != KN_OK)
+            return err;
+        break;
+    }
+    case KN_INPUTS: {
+        kn_inputs_msg *all = &m->u.inputs;
+        uint32_t game_id = GET32(&p);
+        unsigned seen = 0;
+        all->count = GET8(&p);
+        if (all->count < 1 || all->count > KN_SLOTS - 1)
             return KN_ERR_FIELD;
+        for (int i = 0; i < all->count; i++) {
+            if (p == data + len)
+                return KN_ERR_LENGTH;
+            unsigned slot = GET8(&p);
+            if (slot >= KN_SLOTS || (seen >> slot & 1))
+                return KN_ERR_FIELD;
+            seen |= 1u << slot;
+            all->slot[i] = (uint8_t)slot;
+            all->msg[i].game_id = game_id;
+            kn_err err = get_input(&p, data + len, &all->msg[i]);
+            if (err != KN_OK)
+                return err;
+        }
+        if (p != data + len)
+            return KN_ERR_LENGTH;
         break;
     }
     case KN_DROP: {
@@ -283,6 +334,7 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
         d->cpu_frame = GET32(&p);
         d->first_frame = GET32(&p);
         d->slot = GET8(&p);
+        d->reason = GET8(&p);
         d->count = GET8(&p);
         if (body != need + 2u * d->count)
             return KN_ERR_LENGTH;
@@ -328,6 +380,17 @@ static void put_tag(uint8_t **p, const kn_tag *t)
     put_zero(p, (size_t)KN_TAG_MAX - t->len);
 }
 
+static void put_input(uint8_t **p, const kn_input_msg *in)
+{
+    put(p, in->first_frame, 4);
+    for (int i = 0; i < KN_SLOTS; i++)
+        put(p, in->ack[i], 4);
+    put(p, (uint8_t)in->advantage, 1);
+    put(p, in->count, 1);
+    for (int i = 0; i < in->count; i++)
+        put(p, in->keys[i], 2);
+}
+
 size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap)
 {
     size_t total = KN_HEADER_SIZE + body_size(m->type);
@@ -355,6 +418,16 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap)
             return 0;
         total += 2u * m->u.input.count;
         break;
+    case KN_INPUTS:
+        if (m->u.inputs.count < 1 || m->u.inputs.count > KN_SLOTS - 1)
+            return 0;
+        for (int i = 0; i < m->u.inputs.count; i++) {
+            const kn_input_msg *in = &m->u.inputs.msg[i];
+            if (in->count > KN_MAX_KEYS || in->game_id != m->u.inputs.msg[0].game_id)
+                return 0;
+            total += 1 + INPUT_FIXED + 2u * in->count;
+        }
+        break;
     case KN_DROP:
         if (m->u.drop.count > KN_MAX_KEYS)
             return 0;
@@ -378,6 +451,7 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap)
         put_bytes(&p, m->u.hello.rom_sha1, 20);
         put_bytes(&p, m->u.hello.build_hash, 16);
         put_tag(&p, &m->u.hello.tag);
+        put(&p, m->u.hello.max_rollback, 1);
         put_zero(&p, (size_t)(out + total - p));
         break;
     case KN_WELCOME:
@@ -400,6 +474,9 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap)
         put(&p, m->u.lobby.loaded_mask, 1);
         for (int i = 0; i < KN_SLOTS; i++)
             put_tag(&p, &m->u.lobby.tags[i]);
+        for (int i = 0; i < KN_SLOTS; i++)
+            put(&p, m->u.lobby.ping_ms[i], 2);
+        put(&p, m->u.lobby.desync_frame, 4);
         break;
     case KN_PING:
     case KN_PONG:
@@ -428,25 +505,29 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap)
         put(&p, m->u.start.player_mask, 1);
         put_zero(&p, 3);
         put(&p, m->u.start.save_crc32, 4);
+        put_bytes(&p, m->u.start.max_rollback, KN_SLOTS);
         break;
     case KN_START_ACK:
         put(&p, m->u.start_ack.game_id, 4);
         break;
     case KN_INPUT:
         put(&p, m->u.input.game_id, 4);
-        put(&p, m->u.input.first_frame, 4);
-        for (int i = 0; i < KN_SLOTS; i++)
-            put(&p, m->u.input.ack[i], 4);
-        put(&p, (uint8_t)m->u.input.advantage, 1);
-        put(&p, m->u.input.count, 1);
-        for (int i = 0; i < m->u.input.count; i++)
-            put(&p, m->u.input.keys[i], 2);
+        put_input(&p, &m->u.input);
+        break;
+    case KN_INPUTS:
+        put(&p, m->u.inputs.msg[0].game_id, 4);
+        put(&p, m->u.inputs.count, 1);
+        for (int i = 0; i < m->u.inputs.count; i++) {
+            put(&p, m->u.inputs.slot[i], 1);
+            put_input(&p, &m->u.inputs.msg[i]);
+        }
         break;
     case KN_DROP:
         put(&p, m->u.drop.game_id, 4);
         put(&p, m->u.drop.cpu_frame, 4);
         put(&p, m->u.drop.first_frame, 4);
         put(&p, m->u.drop.slot, 1);
+        put(&p, m->u.drop.reason, 1);
         put(&p, m->u.drop.count, 1);
         for (int i = 0; i < m->u.drop.count; i++)
             put(&p, m->u.drop.keys[i], 2);

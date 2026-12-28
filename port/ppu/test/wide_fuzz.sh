@@ -4,7 +4,7 @@
 #   sh port/ppu/test/wide_fuzz.sh [pictures]
 set -e
 cd "$(dirname "$0")/.."
-D=../../build/ppu/fuzz_wide OLD=d107c8f
+D=../../build/ppu/fuzz_wide.$$ OLD=d107c8f # a folder for each run, so that two at once do not disturb each other
 O="-std=gnu11 -DPPU_FORMAT=1 -I. -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
 mkdir -p $D
 trap 'rm -r "$D"' EXIT
@@ -13,4 +13,6 @@ clang $O -Dppu_wide_begin=ref_begin -Dppu_wide_work_begin=ref_work -Dppu_wide_li
     -Dppu_wide_frame_size=ref_frame_size -Dppu_wide_work_size=ref_work_size -Dwide_line=ref_line \
     -Dwide_lines=ref_line_all -Dwide_work_begin=ref_work_begin -c $D/ppu_wide.c -o $D/old.o
 clang $O test/wide_fuzz.c ppu_wide.c $D/old.o -o $D/rooms
-$D/rooms "${1:-50000}" 1 & $D/rooms "${1:-50000}" 2 && wait $!
+clang $O -UPPU_FORMAT -DPPU_FORMAT=2 -c ppu_wide.c -o $D/texture.o # the colours of the console's library
+clang $O -DTEXTURE_COLOURS test/wide_fuzz.c $D/texture.o $D/old.o -o $D/texture
+$D/rooms "${1:-50000}" 1 & $D/texture "${1:-50000}" 2 && wait $!

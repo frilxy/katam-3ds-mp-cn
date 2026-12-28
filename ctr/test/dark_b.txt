@@ -1,6 +1,7 @@
 0 fight 918 7 3
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
@@ -11,8 +12,9 @@
 8010 hold ZL+ZR+START+SELECT
 8014 hold -
 8040 touch 175 225
-8080 touch 82 210
+8080 touch 95 145
 8090 wait online
 8170 B
+8177 B
 8180 wait main
 8190 START

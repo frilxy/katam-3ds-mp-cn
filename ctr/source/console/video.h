@@ -25,6 +25,7 @@
 #define SHADE C2D_Color32(0, 0, 0, 170)
 
 bool video_init(void);
+void video_chip_picture(bool on); // lets the graphics chip make the texture, if the game library can draw for that. Before the first frame
 void video_exit(void);
 
 u32 video_wait_refresh(void); // sleeps to the next top-screen refresh; returns how many passed since last time

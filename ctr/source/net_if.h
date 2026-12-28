@@ -16,18 +16,30 @@ typedef enum {
     NIF_ERROR, // ended; see nif_last_error(). nif_leave() returns to NIF_OFF
 } NifState;
 
+typedef enum {
+    NIF_INTERNET,   // to the server at ip and port
+    NIF_LOCAL_HOST, // local wireless: this console opens the game and does the server's part
+    NIF_LOCAL_JOIN, // local wireless: into the game near_id
+} NifWay;
+
 typedef struct {
-    uint8_t ip[4]; // a.b.c.d in reading order
+    uint8_t ip[4]; // a.b.c.d in reading order. Only for NIF_INTERNET, like the port
     uint16_t port;
+    NifWay way;
+    uint32_t near_id;     // NIF_LOCAL_JOIN: NifNear.id of the chosen game
+    uint8_t max_rollback; // frames this console can go back in time, 1..12; 0 = NIF_ROLLBACK_MAX. The others are told
     char tag[NIF_TAG_MAX + 1];
     uint8_t rom_sha1[20];
     uint8_t build_id[16];
 } NifConnect;
 
+typedef enum { NIF_HERE, NIF_LEFT, NIF_LOST } NifGone;
+
 typedef struct {
     bool present;
     char tag[NIF_TAG_MAX + 1];
-    int ping_ms; // -1 = unknown. Protocol v1 only lets a client measure its own
+    int ping_ms; // round trip between this player and the server or hosting console; -1 = not known yet, or a CPU player
+    NifGone gone; // while playing: this player's Kirby is a CPU now (as in NifStats.cpu_mask), and why. LOST: not on purpose
 } NifPlayer;
 
 typedef struct {
@@ -43,6 +55,7 @@ typedef struct { // valid once NIF_PLAYING
     int local_slot;
     const uint8_t *save; // the leader's save, valid until nif_leave()
     size_t save_len;
+    uint8_t max_rollback[APP_PLAYERS]; // everybody's limit, 0 where nobody plays
 } NifStart;
 
 typedef struct {
@@ -56,6 +69,8 @@ typedef struct {
     int speed_ppm; // speed correction the netcode wants; + = run faster
     bool redrawn; // the last nif_advance() waited, but drew a corrected picture
     uint8_t cpu_mask; // slots nobody plays, or no longer
+    int waits_for; // slot whose inputs are the oldest, so whom the game waits for if it stands; -1 = nobody
+    int silent_ms; // above about 1000: this console's own connection is dead, in at least one direction. 0 if not playing
 } NifStats;
 
 // What rollback needs from the game. These are the app_* functions.
@@ -80,8 +95,6 @@ NifState nif_state(void);
 void nif_lobby(NifLobby *out);
 bool nif_request_start(const uint8_t *save, size_t len); // copied
 bool nif_start_info(NifStart *out);
-// Once NIF_PLAYING: the same on every console, different for every session. 0 = not known.
-uint32_t nif_game_id(void) __attribute__((weak));
 const char *nif_last_error(void); // one readable sentence, never NULL
 const char *nif_notice(void); // something the player should know that ends nothing; once, else NULL
 
@@ -89,4 +102,24 @@ const char *nif_notice(void); // something the player should know that ends noth
 // (with APP_NO_VIDEO | APP_NO_AUDIO), then run the new frame with `flags`.
 // Returns false without running it if the rollback limit is reached.
 bool nif_advance(uint16_t local_keys, uint32_t flags, const NifGame *game);
+// Between nif_poll() and nif_advance(): how many frames that nif_advance() will replay before the new one. Exact.
+int nif_replay_due(void);
 void nif_stats(NifStats *out);
+
+// --- Games nearby, over local wireless --------------------------------------
+// This takes the wireless hardware: the shell has closed its sockets (session, debug link) before each of these
+// and before a local nif_connect(). They may be used again once nif_scan_stop() or nif_leave() was called and
+// nif_closing() is false.
+#define NIF_NEAR_MAX 5
+typedef enum { NIF_NEAR_FITS, NIF_NEAR_ROM, NIF_NEAR_BUILD, NIF_NEAR_FULL, NIF_NEAR_STARTED } NifNearFit;
+typedef struct {
+    uint32_t id;               // the same for as long as the game is there, never 0
+    char tag[NIF_TAG_MAX + 1]; // the host's
+    uint8_t players;           // in it now
+    NifNearFit fit;            // or why this console cannot join
+} NifNear;
+
+const char *nif_local_missing(void); // NULL, or why this build or console cannot play over local wireless
+const char *nif_scan_start(const uint8_t rom_sha1[20], const uint8_t build_id[16]); // NULL, or one sentence. Does not wait
+void nif_scan_stop(void); // also before nif_connect(NIF_LOCAL_JOIN), which may use what the scan found
+int nif_scan_list(NifNear out[NIF_NEAR_MAX]); // the newest list, in a steady order; -1 = the first look around is still running

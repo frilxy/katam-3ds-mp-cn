@@ -20,19 +20,19 @@ sys.path.insert(0, SERVER_DIR)
 import katam_server as ks  # noqa: E402
 
 (HELLO, WELCOME, REFUSE, LOBBY, PING, PONG, START_REQ, SAVE_CHUNK, SAVE_ACK, START,
- START_ACK, INPUT, DROP, DROP_ACK, CHECKSUM, DESYNC, BYE) = range(1, 18)
+ START_ACK, INPUT, DROP, DROP_ACK, CHECKSUM, DESYNC, BYE, INPUTS) = range(1, 19)
 ROM = bytes(range(20))
 BUILD = bytes(range(100, 116))
 
 
-def pack(kind, slot, token, body=b"", version=1, magic=b"KAMP", flags=0):
+def pack(kind, slot, token, body=b"", version=2, magic=b"KAMP", flags=0):
     return struct.pack("<4sBBBBQ", magic, version, kind, slot, flags, token) + body
 
 
-def hello(nonce=1, rom=ROM, build=BUILD, tag=b"Kirby", tag_len=None, version=1, size=128,
-          slot=0xFF, token=0):
-    body = struct.pack("<I20s16sB12s", nonce, rom, build,
-                       len(tag) if tag_len is None else tag_len, tag)
+def hello(nonce=1, rom=ROM, build=BUILD, tag=b"Kirby", tag_len=None, version=2, size=128,
+          slot=0xFF, token=0, max_rollback=12):
+    body = struct.pack("<I20s16sB12sB", nonce, rom, build,
+                       len(tag) if tag_len is None else tag_len, tag, max_rollback)
     return pack(HELLO, slot, token, body, version).ljust(size, b"\0")
 
 
@@ -70,7 +70,7 @@ class Packet:
         assert len(data) <= 1200, "datagram too long"
         magic, version, self.type, self.slot, flags, self.token = struct.unpack_from(
             "<4sBBBBQ", data)
-        assert (magic, version, flags) == (b"KAMP", 1, 0)
+        assert (magic, version, flags) == (b"KAMP", 2, 0)
         self.body = b = data[16:]
         t = self.type
         if t == WELCOME:
@@ -80,9 +80,10 @@ class Packet:
             assert n <= 64 and text[n:] == bytes(64 - n)
             self.text = text[:n].decode("ascii")
         elif t == LOBBY:
-            v = struct.unpack("<IBBBB" + "B12s" * 4, b)
+            v = struct.unpack("<IBBBB" + "B12s" * 4 + "4HI", b)
             self.seq, self.state, self.present, self.leader, self.loaded = v[:5]
             self.tags = [v[6 + 2 * i][:v[5 + 2 * i]] for i in range(4)]
+            self.pings, self.desync = v[13:17], v[17]
         elif t in (PING, PONG):
             self.stamp, = struct.unpack("<I", b)
         elif t == SAVE_CHUNK:
@@ -93,16 +94,26 @@ class Packet:
             self.crc, bitmap = struct.unpack("<I16s", b)
             self.held = int.from_bytes(bitmap, "little")
         elif t == START:
-            self.game_id, self.seed, self.mask, pad, self.crc = struct.unpack("<IIB3sI", b)
+            self.game_id, self.seed, self.mask, pad, self.crc, *self.limits = struct.unpack(
+                "<IIB3sI4B", b)
             assert pad == bytes(3)
         elif t == INPUT:
             v = struct.unpack_from("<II4IbB", b)
             self.game_id, self.first, self.ack, self.advantage = v[0], v[1], v[2:6], v[6]
             self.keys = struct.unpack("<%dH" % v[7], b[26:])
+        elif t == INPUTS:
+            self.game_id, n = struct.unpack_from("<IB", b)
+            self.inputs, at = [], 5         # an INPUT for each player in it
+            for _ in range(n):
+                size = 22 + 2 * b[at + 22]
+                self.inputs.append(Packet(data[:5] + bytes((INPUT, b[at], 0)) + data[8:16]
+                                          + b[:4] + b[at + 1:at + 1 + size]))
+                at += 1 + size
+            assert at == len(b) and 1 < n < 4 and len({p.slot for p in self.inputs}) == n
         elif t == DROP:
-            self.game_id, self.cpu_frame, self.first, self.dropped, n = struct.unpack_from(
-                "<IIIBB", b)
-            self.keys = struct.unpack("<%dH" % n, b[14:])
+            (self.game_id, self.cpu_frame, self.first, self.dropped, self.reason,
+             n) = struct.unpack_from("<IIIBBB", b)
+            self.keys = struct.unpack("<%dH" % n, b[15:])
         elif t == BYE:
             self.reason, = b
         elif t == DESYNC:
@@ -418,7 +429,7 @@ class SimClient:
         if self.bye is not None:        # the server ended it
             self.silent = True
             return
-        if now - self.last_rx >= 5:
+        if now - self.last_rx >= (12 if self.start else 5):
             self.failed, self.silent = "timed out", True
             return
         if self.token is None:

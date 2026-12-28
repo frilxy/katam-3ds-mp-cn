@@ -1,16 +1,22 @@
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
-50 START
-60 wait game
-300 hold RIGHT
-400 hold -
-700 wait message
-720 shot message the_end
-730 A
-740 wait online
-760 B
-770 wait main
-780 START
+50 A
+51 wait saves
+59 A
+60 wait lobby
+75 START
+85 wait game
+325 hold RIGHT
+425 hold -
+725 wait message
+745 shot message the_end
+755 A
+765 wait online
+785 B
+792 B
+795 wait main
+805 START

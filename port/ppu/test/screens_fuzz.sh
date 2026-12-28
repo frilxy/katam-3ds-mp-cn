@@ -14,7 +14,9 @@ for f in ppu_fast.c ppu_wide_bg.h; do git show $OLD:port/ppu/$f > $D/$f; done # 
 clang $O -Dppu_screen_draw=ref_screen_draw -Dscreen_work_begin=ref_work_begin -Dscreen_unused_line=ref_line -Dscreen_unused_lines=ref_lines -c $D/old_screen.c -o $D/old.o
 clang $O -c ppu_screen.c -o $D/new.o
 clang $O test/screens_fuzz.c $D/old.o $D/new.o -o $D/screens
+clang $O -UPPU_FORMAT -DPPU_FORMAT=2 -c ppu_screen.c -o $D/texture.o # the colours of the console's library
+clang $O -DTEXTURE_COLOURS test/screens_fuzz.c $D/old.o $D/texture.o -o $D/texture
 python3 test/screens_fuzz_fill.py ppu_wide_screens.c $D/old_wide_screens.c > $D/fill.c
 clang $O $D/fill.c -o $D/fill
-$D/screens "${1:-100000}" 1 & $D/screens "${1:-100000}" 2 && wait $!
+$D/screens "${1:-100000}" 1 & $D/texture "${1:-100000}" 2 && wait $!
 $D/fill

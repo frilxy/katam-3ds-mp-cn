@@ -94,7 +94,8 @@ class ForgedAddresses(Case):
 
     def test_token_of_a_joining_client_counts_for_its_own_slot_only(self):
         p = self.b.knock()
-        self.assertEqual(self.b.raw(pack(PING, p.slot + 1, p.token, bytes(4)), p.addr), [])
+        out = self.b.raw(pack(PING, p.slot + 1, p.token, bytes(4)), p.addr)
+        self.assertEqual(only(out, BYE).reason, 5)
         self.assertTrue(self.b.relay.empty)
         self.assertTrue(of_type(self.b.send(p, PING, bytes(4)), LOBBY, p.addr))
 
@@ -102,7 +103,7 @@ class ForgedAddresses(Case):
         first = self.b.knock()
         again = only(self.b.raw(hello(777), first.addr), WELCOME)       # the console restarted
         self.assertEqual(again.assigned, first.slot)
-        self.assertEqual(self.b.send(first, PING, bytes(4)), [])        # its old token is dead
+        self.assertEqual(only(self.b.send(first, PING, bytes(4)), BYE).reason, 5)        # its old token is dead
         self.assertEqual(len(self.b.relay.joining), 1)
         self.b.raw(pack(PING, again.assigned, again.token, bytes(4)), first.addr)
         self.b.raw(pack(BYE, again.assigned, again.token, b"\0"), first.addr)
@@ -117,7 +118,7 @@ class ForgedAddresses(Case):
         self.assertTrue(of_type(self.b.send(slow, PING, bytes(4)), LOBBY))      # but was free
         late = self.b.knock()
         self.b.run(5.1)
-        self.assertEqual(self.b.send(late, PING, bytes(4)), [])
+        self.assertEqual(only(self.b.send(late, PING, bytes(4)), BYE).reason, 5)
 
     def test_slot_that_was_given_away_stays_given_away(self):
         slow = self.b.knock()
@@ -134,13 +135,13 @@ class ForgedAddresses(Case):
         b = self.b.knock(rom=bytes(20))
         self.b.send(a, PING, bytes(4))
         out = self.b.send(b, PING, bytes(4))
-        self.assertEqual(only(out, BYE, b.addr).reason, 1)
+        self.assertEqual(only(out, BYE, b.addr).reason, 4)
         self.assertEqual(self.b.relay.rom, ROM)
         late = self.b.knock()
         c = self.b.join()
         self.b.send(a, START_REQ, start_req_body(b"x"))
         self.assertEqual(self.b.relay.state, 1)
-        self.assertEqual(only(self.b.send(late, PING, bytes(4)), BYE, late.addr).reason, 1)
+        self.assertEqual(only(self.b.send(late, PING, bytes(4)), BYE, late.addr).reason, 4)
         self.assertEqual(self.b.relay.clients, [self.b.relay.slots[a.slot],
                                                 self.b.relay.slots[c.slot]])
 
@@ -175,11 +176,12 @@ class StuckPlayers(Case):
 
     def test_player_who_never_plays_is_dropped(self):
         (a, b, c), start = self.b.begin(3)
-        out = self.play(10**6, 14.5, start, [a, b], [c])
+        out = self.play(10**6, 24.5, start, [a, b], [c])
         self.assertEqual(of_type(out, BYE), [])
         out = self.play(10**6, 1.5, start, [a, b], [c])
-        self.assertEqual([p.reason for p in of_type(out, BYE, c.addr)][:1], [1])
-        self.assertEqual(only(self.last_drops(out, a), DROP).cpu_frame, 0)
+        self.assertEqual([p.reason for p in of_type(out, BYE, c.addr)][:1], [2])
+        drop = only(self.last_drops(out, a), DROP)
+        self.assertEqual((drop.cpu_frame, drop.reason), (0, 4))
         before = self.b.relay.slots[0].next_frame
         self.play(10**6, 60, start, [a, b])             # the others were only waiting
         self.assertEqual(len(self.b.relay.clients), 2)
@@ -192,18 +194,18 @@ class StuckPlayers(Case):
     def test_player_who_stops_playing_is_dropped(self):
         (a, b), start = self.b.begin()
         self.play(200, 20, start, [a, b])
-        self.play(10**6, 16, start, [a], [b])
+        self.play(10**6, 26, start, [a], [b])
         self.assertEqual([c.slot for c in self.b.relay.clients], [0])
-        self.assertIn("no new inputs for 15 seconds", "".join(self.b.lines))
+        self.assertIn("no new inputs for 25 seconds", "".join(self.b.lines))
 
     def test_only_one_at_a_time_is_dropped(self):
-        """The next one may only have waited, so its 15 s start again."""
+        """The next one may only have waited, so its 25 s start again."""
         (a, b, c), start = self.b.begin(3)
-        self.play(10**6, 16, start, [a], [b, c])
+        self.play(10**6, 26, start, [a], [b, c])
         self.assertEqual(len(self.b.relay.clients), 2)
         left = next(p for p in (b, c) if self.b.relay.slots[p.slot])
-        self.play(10**6, 10, start, [a], [left])
-        self.play(10**6, 20, start, [a, left])
+        self.play(10**6, 20, start, [a], [left])
+        self.play(10**6, 30, start, [a, left])
         self.assertEqual(len(self.b.relay.clients), 2)
 
     def test_time_before_the_start_does_not_count(self):

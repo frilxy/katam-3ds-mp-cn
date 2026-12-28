@@ -30,13 +30,13 @@ def python_tests():
                 yield from walk(t)
             else:
                 yield t
-    for t in walk(unittest.defaultTestLoader.discover(str(HERE), "test_d*.py")):
+    for t in walk(unittest.defaultTestLoader.discover(str(HERE), "test_[ad]*.py")):
         shared = "setUpClass" in type(t).__dict__
         yield t.id().rsplit(".", 1)[0] if shared else t.id()
 
 
 def sources():
-    found = [ROOT / "net/rollback.c", ROOT / "net/rollback.h", ROOT / "tools/diag.py", ROOT / "tools/devlink.py"]
+    found = [ROOT / "net/rollback.c", ROOT / "net/rollback.h", ROOT / "tools/diag.py", ROOT / "tools/app_version.py", ROOT / "tools/devlink.py"]
     found += [p for d in (ROOT / "port/diag", HERE) for p in d.rglob("*") if p.suffix in (".c", ".h", ".js", ".py")]
     found += [*OUT.glob("test_?san"), OUT / "test_card"]
     return {str(p): p.stat().st_mtime_ns for p in found}

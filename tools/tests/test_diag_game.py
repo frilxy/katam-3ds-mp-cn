@@ -14,14 +14,16 @@ ROMS = sorted((util.ROOT / "rom").glob("*.gba")) if (util.ROOT / "rom").is_dir()
 FRAMES, BROKEN = 900, 500
 # Plays without the replay code, so that both cannot be wrong in the same way.
 PLAY = """
-const fs = require('fs'), [file, rom, session, inputs] = JSON.parse(fs.readFileSync(0));
+const fs = require('fs'), [file, rom, session, inputs, wide, menu] = JSON.parse(fs.readFileSync(0));
 require(file)({ log: () => {} }).then((m) => {
   const data = fs.readFileSync(rom), out = [];
   m.HEAPU8.set(data, 0x08000000);
   m._NodeBoot(data.length, 0, 0);
   if (session) m._KatamStartSession(3, 0, 5);
+  if (menu) m._KatamStartMenu();
   const pad = m._malloc(8), n = m._KatamHashRegionCount(), sum = m._malloc(8 + 4 * n);
   inputs.forEach(([keys, cpu], f) => {
+    if (wide && f in wide) m.HEAPU8[m._gPortWideView] = wide[f];
     if (f % 60 === 0) { m._NodeHash(sum); out.push([f, ...m.HEAPU32.subarray(sum >> 2, (sum >> 2) + 2 + n)]); }
     m.HEAPU16.set(keys, pad >> 1);
     m._KatamFrame(pad, cpu, 1);
@@ -38,18 +40,20 @@ def keys(f, slot):
 
 @unittest.skipUnless(ROMS and (util.ROOT / "build/core/katam-core.js").is_file(), "no ROM or no build of the game")
 class Game(unittest.TestCase):
-    def record(self, played, logged, online, said=None):
-        """A log with the hashes of one run and the inputs of another."""
+    def record(self, played, logged, online, said=None, core="core", wide=None, notes=(), more="", menu=False):
+        """A log with the hashes of one run and the inputs of another. wide: frame -> picture, notes: what of it the log says."""
         rom = next((r for r in ROMS if "USA" in r.name), ROMS[0])
         head = "kind=game\nseed=5\nplayer_mask=3\nlocal_slot=0\nonline=%d\nrom_sha1=%s\n" % (
-            online if said is None else said, hashlib.sha1(rom.read_bytes()).hexdigest())
+            online if said is None else said, hashlib.sha1(rom.read_bytes()).hexdigest()) + more
         p = subprocess.run(["node", "-e", PLAY], capture_output=True, text=True, check=True,
-                           input=json.dumps([str(util.ROOT / "build/core/katam-core.js"), str(rom), online, played]))
+                           input=json.dumps([str(util.ROOT / "build" / core / "katam-core.js"), str(rom), online, played, wide, menu]))
         data = util.FILE_HEADER + util.chunk(diag.CH_HEADER, head.encode())
         for f, low, high, *regions in json.loads(p.stdout.splitlines()[-1]):
             data += util.chunk(diag.CH_RECORDS, util.hash_record(f, high << 32 | low, regions))
         for f in range(0, len(logged), 60):
             data += util.chunk(diag.CH_RECORDS, util.input_records(logged[f:f + 60], f))
+        for f, on in notes:
+            data += util.chunk(diag.CH_RECORDS, util.note_record(f, on, diag.PICTURE_NOTE))
         return diag.Log(data)
 
     def test_online(self):
@@ -74,6 +78,25 @@ class Game(unittest.TestCase):
         r = diag.replay(self.record(inputs, inputs, 0))
         self.assertEqual((r.checked, r.mismatch, r.frame), (15, None, FRAMES))
         self.assertEqual(diag.replay(self.record(inputs, inputs, 0, said=1)).mismatch, 0)
+
+    def test_one_file(self):
+        """Single play of a save in the list begins on the page with START GAME, and the log says so."""
+        inputs = [((1 if f % 40 in (20, 21, 22) else 0, 0, 0, 0), 14) for f in range(FRAMES)]
+        r = diag.replay(self.record(inputs, inputs, 0, menu=True, more="one_file=1\nversion=9\n"))
+        self.assertEqual((r.checked, r.mismatch, r.frame), (15, None, FRAMES))
+        self.assertEqual(diag.replay(self.record(inputs, inputs, 0, menu=True, more="version=9\n")).mismatch, 0)
+
+    @unittest.skipUnless((util.ROOT / "build/game3ds/host/katam-core.js").is_file(), "no build with the switch: make -C port/ctr soundhost")
+    def test_picture_changed_while_playing(self):
+        """The rooms entered after it go by the new picture, so the replay has to change it on the same frame."""
+        n = 3000
+        inputs = [((8 if f % 40 < 3 else 1 if f % 40 in (20, 21, 22) else 0, 0, 0, 0), 14) for f in range(n)]
+        for start, wide in (("classic", {100: 1}), ("wide", {0: 1, 100: 0}), ("wide", {0: 1, 100: 0, 200: 1, 201: 0})):
+            how = dict(core="game3ds/host", wide=wide, more="picture=%s\nversion=192\n" % start)
+            notes = [x for x in wide.items() if x[0]]
+            r = diag.replay(self.record(inputs, inputs, 0, notes=notes, **how))
+            self.assertEqual((r.checked, r.mismatch, r.frame), (n // 60, None, n))
+            self.assertIsNotNone(diag.replay(self.record(inputs, inputs, 0, **how)).mismatch, "the change makes no difference here")
 
 
 if __name__ == "__main__":

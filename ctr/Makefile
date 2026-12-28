@@ -77,7 +77,7 @@ EXTRA_OBJ ?=
 ID_SRC   ?= # sources behind EXTRA_OBJ, so that they count towards the build id
 
 NETDIR  := ../net
-NETLIB  := $(addprefix $(NETDIR)/,proto.c rollback.c client.c session.c udp.c)
+NETLIB  := $(addprefix $(NETDIR)/,proto.c rollback.c client.c session.c host.c udp.c)
 NETUSED := $(if $(filter source/net_real.c,$(NET_SRC)),$(NETLIB))
 
 STANDINS := source/app_stub.c source/stub/app_wide_stub.c source/net_fake.c source/diag_none.c source/link_none.c
@@ -198,9 +198,10 @@ banner-check: $(ART)/banner.bnr
 		{ echo "banner.bnr is not the expected one: no release. If the logo or song changed, set BANNER_SHA1."; exit 1; }
 
 $(if $(filter release,$(KIND)),$(OUT)/$(NAME).elf: | lib-check)
-$(OUT)/$(NAME).cia: $(OUT)/$(NAME).elf $(OUT)/$(NAME).smdh $(ART)/banner.bnr meta/app.rsf tools/check_cia.py $(wildcard romfs/*)
-	$(MAKEROM) -f cia -o $@ -ver $(VERSION) -target t -exefslogo -elf $< -rsf meta/app.rsf \
+$(OUT)/$(NAME).cia: $(OUT)/$(NAME).elf $(OUT)/$(NAME).smdh $(ART)/banner.bnr meta/app.rsf tools/check_cia.py tools/set_version.py $(wildcard romfs/*)
+	$(MAKEROM) -f cia -o $@ -ver 0 -target t -exefslogo -elf $< -rsf meta/app.rsf \
 		-icon $(OUT)/$(NAME).smdh -banner $(ART)/banner.bnr -DAPP_ROMFS=romfs -DAPP_UNIQUE_ID=$(UNIQUE_ID) -DAPP_CODE=$(CODE)
+	@$(PYTHON) tools/set_version.py $@ $(VERSION)
 	@$(PYTHON) tools/check_cia.py ../tools/ciainfo.py $@ $(ART)/banner.bnr $(KIND) "$(TITLE)" "$$(printf '%b' '$(ABOUT)')" "$(AUTHOR)" $(VERSION)
 	$(if $(filter release,$(KIND)),@$(PYTHON) tools/check_program.py $@ $(OUT)/$(NAME).elf ../KAtM_icon.png)
 
@@ -211,27 +212,34 @@ hosttest:
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=thread source/audio_ring.c test/ring_threads.c -o $(OUT)/host/ring_threads
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all source/speedtest.c test/speedtest_test.c -o $(OUT)/host/speedtest_test
 	$(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all $(SHARED) $(STANDINS) test/ui_test.c -o $(OUT)/host/ui_test
-	awk '/^static .*(rom_has|rom_poll|net_close_step|net_close_now|net_drop|came_back|net_poll|dots|look_wait|rom_wait|connect_now|join)\([^;]*\{/ {on = 1} on {print} /^}|^static .*\}$$/ {on = 0}' \
+	for f in savelist files; do $(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -include test/cut.h -c source/$$f.c -o $(OUT)/host/$$f.o || exit 1; done
+	$(HOSTCC) $(HOSTFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all $(COREDIR)/katam_save.c $(OUT)/host/savelist.o $(OUT)/host/files.o test/saves_test.c -o $(OUT)/host/saves_test
+	awk '/^static .*(rom_has|rom_poll|net_close_step|net_close_now|net_drop|came_back|net_poll|dots|look_wait|rom_wait|near_end|near_step|connect_now|game_over|join)\([^;]*\{/ {on = 1} on {print} /^}|^static .*\}$$/ {on = 0}' \
 		source/console/main.c > $(OUT)/host/start_parts.h
 	$(HOSTCC) $(HOSTFLAGS) -I$(OUT)/host -fsanitize=address,undefined -fno-sanitize-recover=all $(SHARED) $(filter-out source/net_fake.c,$(STANDINS)) test/start_test.c -o $(OUT)/host/start_test
 	$(OUT)/host/start_test
 	$(OUT)/host/test_main $(TMP)
+	$(OUT)/host/saves_test $(TMP)/saves
 	@mkdir -p $(TMP)/ui
 	$(OUT)/host/ui_test - $(TMP)/ui
 	$(OUT)/host/speedtest_test
 	$(OUT)/host/ring_threads
-	@$(MAKE) --no-print-directory -f test/picture.mk test
+	@$(MAKE) --no-print-directory -f test/picture.mk test TMP=$(TMP)/picture
 	$(PYTHON) test/check_tiles.py $(OUT)/host/test_main $(TOOLS)/tex3ds $(TMP)
 	@rm -rf $(TMP)/*
 
 # test/net_peer.c plays without a screen; test/net_test.py runs server, delays and peers.
+# Its temporary folder is its own: "make test" empties $(TMP), also while this one still runs.
+NETTMP := ../tmp/ctr-net
+nettest: export TMPDIR := $(abspath $(NETTMP))
 nettest:
-	@mkdir -p $(OUT)/host
+	@mkdir -p $(OUT)/host $(NETTMP)
 	$(HOSTCC) $(HOSTFLAGS) -Isource -fsanitize=address,undefined -fno-sanitize-recover=all $(SHARED) source/app_stub.c source/stub/app_wide_stub.c source/net_real.c $(NETLIB) test/net_peer.c -o $(OUT)/host/net_peer
 	$(HOSTCC) $(HOSTFLAGS) -DREAL_DIAG -Isource -fsanitize=address,undefined -fno-sanitize-recover=all $(SHARED) source/app_stub.c source/stub/app_wide_stub.c source/net_real.c $(NETLIB) $(addprefix $(DIAGDIR)/,diag_core.c diag_writer.c diag_hash.c diag_link.c diag_host.c) test/net_peer.c -o $(OUT)/host/net_peer_log
 	$(PYTHON) test/net_test.py $(OUT)/host/net_peer ../server/katam_server.py
+	@$(MAKE) --no-print-directory -f test/uds.mk test QUICK=quick TMP=$(NETTMP)/uds
 
 clean:
-	rm -rf $(OUT) $(TMP)
+	rm -rf $(OUT) $(TMP) $(NETTMP)
 
 -include $(OBJ:.o=.d)

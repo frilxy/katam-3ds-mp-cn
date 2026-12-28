@@ -1,21 +1,27 @@
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
 44 shot lobby lobby_a
 50 route online_a.txt
-70 START
-80 wait game
-3000 stats
-6000 stats
-9000 stats
-12800 stats
-13400 hold ZL+ZR+START+SELECT
-13404 hold -
-13430 touch 175 225
-13470 touch 82 210
-13480 wait online
-13560 B
-13570 wait main
-13580 START
+70 A
+71 wait saves
+79 A
+80 wait lobby
+95 START
+105 wait game
+3025 stats
+6025 stats
+9025 stats
+12825 stats
+13425 hold ZL+ZR+START+SELECT
+13429 hold -
+13455 touch 175 225
+13495 touch 95 145
+13505 wait online
+13585 B
+13592 B
+13595 wait main
+13605 START

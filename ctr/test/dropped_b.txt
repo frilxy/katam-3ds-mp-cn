@@ -1,0 +1,17 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+50 route online_b.txt
+60 wait game
+1250 shot game 46_before
+1260 wait message
+1300 shot message 47_why
+1310 A
+1320 B
+1327 B
+1334 B
+1340 wait main
+1350 START

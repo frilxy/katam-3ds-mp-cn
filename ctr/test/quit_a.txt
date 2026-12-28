@@ -1,19 +1,25 @@
 0 clean
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
 90 route online_a.txt
-100 START
-110 wait game
-111 wait frame 5900
-120 hold ZL+ZR+START+SELECT
-124 hold -
-135 touch 175 225
-150 wait frame 6090
-151 touch 82 210
-165 wait online
-245 B
-255 wait main
-275 START
+100 A
+101 wait saves
+109 A
+110 wait lobby
+125 START
+135 wait game
+136 wait frame 5900
+145 hold ZL+ZR+START+SELECT
+149 hold -
+160 touch 175 225
+175 wait frame 6090
+176 touch 95 145
+190 wait online
+270 B
+277 B
+280 wait main
+300 START

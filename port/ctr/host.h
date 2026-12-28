@@ -33,5 +33,7 @@ extern u32 gCtrSoundTurns; // blocks made for the shell's menus since the reset,
 // references to it are weak and do not.
 void CtrMenuSoundClose(void);
 bool CtrRunning(void); // app.c: a game runs
+struct AppPause;
+bool CtrPause(struct AppPause *out); // pause.c
 bool CtrPlaceRom(const u8 *rom, size_t size);
 extern u32 gCtrPsgStart[4]; // sound.c; simulation state of this layer

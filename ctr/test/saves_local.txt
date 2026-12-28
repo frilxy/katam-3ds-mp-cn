@@ -1,0 +1,31 @@
+0 clean
+20 DOWN
+32 A
+44 DOWN
+50 A
+62 A
+63 wait saves
+90 A
+91 wait lobby
+92 wait players 2
+95 route online_a.txt
+110 START
+111 wait game
+120 wait frame 700
+125 shot game local_plays
+130 hold ZL+ZR+START+SELECT
+134 hold -
+145 touch 175 225
+165 shot game local_leave
+175 touch 95 145
+185 wait local
+245 B
+252 B
+255 wait main
+265 UP
+266 A
+267 wait saves
+295 shot saves local_list
+305 B
+306 wait main
+315 START

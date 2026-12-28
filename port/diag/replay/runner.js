@@ -4,6 +4,7 @@
 //
 // Input, one JSON value per line. First {"init": {...}}, then:
 //   ["run", k0, k1, k2, k3, cpu_mask, is_replay]   one frame
+//   ["wide", 0 | 1]                                the picture was changed (single play)
 //   ["hash", frame, expected | null, regions]      prints the hash; stops if it is not the expected one
 //   ["save", id] / ["load", id]                    snapshots for rollbacks
 //   ["picture", file] / ["state", file]            also done after a stop
@@ -13,6 +14,7 @@
 //   save() -> any, load(any)       whole simulation state
 //   hash() -> {total: 16 hex digits, regions: [uint32...]}   exactly what the console passes to diag_hash
 //   state() -> Uint8Array
+//   wide(on)                       optional: rooms entered from now on go by the wide picture, or no longer
 //   picture() -> {width, height, bgr555: Uint16Array}        optional
 'use strict';
 const fs = require('fs');
@@ -34,6 +36,7 @@ async function main() {
     switch (op[0]) {
       case 'run': game.run([op[1], op[2], op[3], op[4]], op[5], !!op[6],
         pictures && i + 1 < ops.length && ops[i + 1][0] !== 'run'); break;
+      case 'wide': if (game.wide) game.wide(op[1]); break;
       case 'hash': {
         const h = game.hash();
         out.push(JSON.stringify({ hash: op[1], total: h.total, regions: h.regions }));

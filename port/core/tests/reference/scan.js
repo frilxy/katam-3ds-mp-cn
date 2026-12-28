@@ -2,8 +2,7 @@
 // place that touches memory the console does not have, or writes to read-only memory. See ../memory.js.
 //   SCAN=1 node scenes.js <scene> [seed] [frames]
 'use strict';
-const fs = require('fs'), path = require('path');
-const { OUT } = require('../core.js');
+const { scanFile } = require('../core.js');
 const TOP = [0, 0, 0x02040000, 0x03008000, 0x04001000, 0x05001000, 0x06018000, 0x07001000, 0x09000000, 0x09020000];
 const NO_LEVEL = [0x0203B590, 0x0203BBF8]; // stands in for gCurLevelInfo[0xFF]: always zero
 const hits = new Map();
@@ -23,7 +22,7 @@ const hooks = {
 };
 exports.options = () => {
     Error.stackTraceLimit = 20;
-    const wasm = new WebAssembly.Module(fs.readFileSync(path.join(OUT, 'katam-scan.wasm')));
+    const wasm = new WebAssembly.Module(scanFile());
     return { instantiateWasm: (imports, done) => {
         for (const { module, name } of WebAssembly.Module.imports(wasm)) {
             if (hooks[name]) imports[module][name] = hooks[name];

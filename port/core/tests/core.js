@@ -151,12 +151,15 @@ function symbol(a) {
     while (lo + 1 < hi) { const m = (lo + hi) >> 1; if (syms[m][0] <= a) lo = m; else hi = m; }
     return syms[lo][1] + '+0x' + (a - syms[lo][0]).toString(16);
 }
-// Name of the function a task runs, from the node build's function table.
+// Name of the function a task runs, from the function table of the build. Every build numbers them in its own way:
+// whoever opens another one (ppu/test/wide.js) calls fnTable() with the text of its table.
 let fns;
+function fnTable(text) { fns = null; fnText = text; }
+let fnText;
 function fn(i) {
     if (!fns) {
         fns = new Map();
-        for (const l of fs.readFileSync(path.join(OUT, 'table.txt'), 'latin1').split('\n')) {
+        for (const l of (fnText ? fnText() : fs.readFileSync(path.join(OUT, 'table.txt'), 'latin1')).split('\n')) {
             const m = /^\s*(\d+)\s+-> (\w+)/.exec(l);
             if (m) fns.set(+m[1], m[2]);
         }
@@ -173,4 +176,9 @@ function tasks(c) {
     }
     return out;
 }
-module.exports = { offline, cpuPlan, staticDiff, tasks, fn, doors, tourist, Core, players, player, symbol, REGION, ROOT, OUT };
+// The program with a hook on every memory access is made from the other one. An older one is an older game.
+function scanFile(scan = path.join(OUT, 'katam-scan.wasm'), of = path.join(OUT, 'katam-core.wasm')) {
+    if (fs.statSync(scan).mtimeMs < fs.statSync(of).mtimeMs) throw new Error(`${scan} is older than ${path.basename(of)}: build it again`);
+    return fs.readFileSync(scan);
+}
+module.exports = { offline, cpuPlan, staticDiff, tasks, fn, fnTable, doors, tourist, Core, players, player, symbol, scanFile, REGION, ROOT, OUT };

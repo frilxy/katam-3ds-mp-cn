@@ -45,7 +45,7 @@ class CommandLine(unittest.TestCase):
         for how in (signal.SIGINT, signal.SIGTERM):
             server = Server()
             self.assertGreater(server.port, 0)
-            self.assertIn("forward one UDP port, %d," % server.port, server.text())
+            self.assertIn("forward\nUDP port %d to" % server.port, server.text())
             self.assertEqual(server.stop(how), 0)
             self.assertIn("Server stopped.", server.text())
             self.assertNotIn("Traceback", server.text())
@@ -313,7 +313,7 @@ class Logs(unittest.TestCase):
                                    timeout=20, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    universal_newlines=True)
                 self.assertEqual(r.returncode, 1)
-                self.assertIn("Cannot start: the log file", r.stderr)
+                self.assertIn("Can't start: the log file", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
             with open(other) as f:
                 self.assertEqual(f.read(), "Dear friend")
@@ -380,7 +380,7 @@ class EndToEnd(unittest.TestCase):
                 s.close()
             server.stop()
         text = server.text()
-        for expected in ("(Sim3) joined", "Game started with 4 players", "timed out"):
+        for expected in ("(Sim3) joined", "Game started with 4 players", "nothing heard"):
             self.assertIn(expected, text)
         self.assertNotIn("DESYNC", text)
         self.assertNotIn("error", text)

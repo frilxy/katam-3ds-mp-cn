@@ -48,18 +48,18 @@ const char *diag_link_text(void)
     switch (RLOAD(&link_status)) {
     case DIAG_LINK_UNPAIRED:
         switch (RLOAD(&note)) {
-        case N_DECLINED: return "Not paired. Looking for a computer again.";
-        case N_FAILED: return "Pairing did not work. Trying again.";
-        case N_NO_RANDOM: return "Pairing is not possible: no secure random numbers.";
-        default: return "Looking for a computer. Start the pairing there.";
+        case N_DECLINED: return "Not paired. Looking again...";
+        case N_FAILED: return "Pairing failed. Trying again...";
+        case N_NO_RANDOM: return "Can't pair: no secure random numbers.";
+        default: return "Looking for a computer...";
         }
-    case DIAG_LINK_PAIRING: return "Computer found. Agreeing on a key...";
+    case DIAG_LINK_PAIRING: return "Computer found. Pairing...";
     case DIAG_LINK_CONFIRM: return "Does the computer show the same number?";
-    case DIAG_LINK_SEARCHING: return "Paired. Looking for the computer.";
-    case DIAG_LINK_CONNECTED: return "Connected to the computer.";
-    case DIAG_LINK_REFUSED: return "The computer does not know this console. Forget it here and pair again.";
-    case DIAG_LINK_PAUSED: return "Waits until the online game is over.";
-    default: return "Off. Logs stay on the SD card.";
+    case DIAG_LINK_SEARCHING: return "Looking for your computer...";
+    case DIAG_LINK_CONNECTED: return "Connected to your computer.";
+    case DIAG_LINK_REFUSED: return "The computer doesn't know this console. Forget it here and pair again.";
+    case DIAG_LINK_PAUSED: return "Paused while you play online.";
+    default: return "Off";
     }
 }
 
@@ -597,25 +597,32 @@ static void send_piece(void)
     queue(M_DATA, 8 + n);
 }
 
-/* ---- the speed test's result, next to our folder: sent when it is new to this connection */
+/* ---- the speed test's results, next to our folder: each is sent when it is new to this connection */
 
-static struct { int32_t size; int64_t time; } text_sent;
-static int send_text(void)
+static const char *const text_name[] = {"speedtest.txt", "speedtest-old.txt", "speedtest-old3ds.txt"};
+enum { TEXTS = sizeof text_name / sizeof text_name[0] };
+static struct { int32_t size; int64_t time; } text_sent[TEXTS];
+
+static int send_text(void)                          /* one at a time; 0: none is new */
 {
     char path[192];
     struct stat st;
     const char *slash = strrchr(G.dir, '/');
-    snprintf(path, sizeof path, "%.*sspeedtest.txt", slash ? (int)(slash - G.dir) + 1 : 0, G.dir);
-    if (stat(path, &st) || st.st_size <= 0 || ((int32_t)st.st_size == text_sent.size && (int64_t)st.st_mtime == text_sent.time)) return 0;
-    text_sent.size = (int32_t)st.st_size;
-    text_sent.time = (int64_t)st.st_mtime;
-    int fd = open(path, O_RDONLY), n;
-    uint32_t len = 0;
-    if (fd < 0) return 0;
-    while (len < MAX_TEXT && (n = (int)read(fd, con.tx + HEAD + len, MAX_TEXT - len)) > 0) len += (uint32_t)n;
-    close(fd);
-    if (len) queue(M_TEXT, len);
-    return len != 0;
+    for (int i = 0; i < TEXTS; i++) {
+        snprintf(path, sizeof path, "%.*s%s", slash ? (int)(slash - G.dir) + 1 : 0, G.dir, text_name[i]);
+        if (stat(path, &st) || st.st_size <= 0 || ((int32_t)st.st_size == text_sent[i].size && (int64_t)st.st_mtime == text_sent[i].time)) continue;
+        text_sent[i].size = (int32_t)st.st_size;
+        text_sent[i].time = (int64_t)st.st_mtime;
+        int fd = open(path, O_RDONLY), n;
+        uint32_t len = 0;
+        if (fd < 0) continue;
+        while (len < MAX_TEXT && (n = (int)read(fd, con.tx + HEAD + len, MAX_TEXT - len)) > 0) len += (uint32_t)n;
+        close(fd);
+        if (!len) continue;
+        queue(M_TEXT, len);
+        return 1;
+    }
+    return 0;
 }
 
 /* ---- one connection */
@@ -666,7 +673,7 @@ static void talk(void)
     for (int i = 0; i < 16; i++) snprintf(id + 2 * i, 3, "%02x", G.build_hash[i]);
     queue(M_INFO, (uint32_t)snprintf(text, 1024, "link=2\ngit_commit=%s\nbuild_hash=%s\n", G.git_commit, id));
     con.last_rx = con.last_ping = now;
-    text_sent.size = 0;
+    memset(text_sent, 0, sizeof text_sent);
     RSTORE(&note, N_NONE);
     ASTORE(&live.tail, ALOAD(&live.head));
     ASTORE(&link_status, DIAG_LINK_CONNECTED);
@@ -691,7 +698,7 @@ static void talk(void)
             else if (now - con.last_ping > 5000) { con.last_ping = now; queue(M_PING, 0); }
             else if (RLOAD(&writer_online)) ;       /* the game needs the network: files wait */
             else if (out.active == 1) { send_piece(); busy = 1; }
-            else if (!RLOAD(&writer_playing) && now - last_text > 10000) { last_text = now; send_text(); }
+            else if (!RLOAD(&writer_playing) && now - last_text > 10000) { if (!send_text()) last_text = now; }
             else if (!out.number && now - last_scan > 3000) { last_scan = now; offer_file(); }
         }
         port_sleep_ms(busy ? 1 : 15);

@@ -1,6 +1,7 @@
 #include "menu.h"
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static void go(Menu *m, Screen s) {
     m->screen = s;
@@ -10,7 +11,8 @@ static void go(Menu *m, Screen s) {
 // To the screen before this one, on the row that led here.
 static void go_back(Menu *m) {
     static const struct { Screen to; int row; } from[] = {
-        [SCR_ONLINE] = {SCR_MAIN, 1}, [SCR_SETTINGS] = {SCR_MAIN, 2}, [SCR_COPY] = {SCR_SETTINGS, 2}, [SCR_LINK] = {SCR_SETTINGS, 3}, [SCR_FORGET] = {SCR_LINK, 1}};
+        [SCR_MULTI] = {SCR_MAIN, 1}, [SCR_ONLINE] = {SCR_MULTI, 0}, [SCR_LOCAL] = {SCR_MULTI, 1}, [SCR_NEAR] = {SCR_LOCAL, 1},
+        [SCR_SETTINGS] = {SCR_MAIN, 2}, [SCR_LINK] = {SCR_SETTINGS, 2}, [SCR_FORGET] = {SCR_LINK, 1}};
     int row = from[m->screen].row;
     go(m, from[m->screen].to);
     m->cursor = row;
@@ -20,186 +22,219 @@ void menu_init(Menu *m) { memset(m, 0, sizeof *m); }
 
 void menu_message(Menu *m, Screen back_to, const char *text) {
     m->back_row = m->screen == back_to ? m->cursor : 0;
-    m->done = false;
     snprintf(m->message, sizeof m->message, "%s", text);
     m->back_to = back_to;
     go(m, SCR_MESSAGE);
 }
 
-void menu_game_over(Menu *m, bool online, const char *why) {
-    Screen s = online ? SCR_ONLINE : SCR_MAIN;
-    if (why) menu_message(m, s, why);
-    else go(m, s);
+// Where a session was chosen.
+static Screen origin(const Menu *m) { return m->way == NIF_LOCAL_HOST ? SCR_LOCAL : m->way == NIF_LOCAL_JOIN ? SCR_NEAR : SCR_ONLINE; }
+
+static void to_near(Menu *m) { // a new look around
+    go(m, SCR_NEAR);
+    m->nears = -1;
+    m->near_chosen = false;
+}
+
+static void to_origin(Menu *m) {
+    if (origin(m) == SCR_NEAR) to_near(m);
+    else go(m, origin(m));
+}
+
+static unsigned to_saves(Menu *m, SavesFor what) { // the list, read again: the card may have changed
+    go(m, SCR_SAVES);
+    m->saves_for = what;
+    m->list = NULL;
+    m->first = 0;
+    m->save_busy = m->ask_delete = false;
+    return ACT_LOOK;
+}
+
+unsigned menu_game_over(Menu *m, bool online, const char *why) {
+    if (!online) m->list = NULL; // out of date
+    if (why) menu_message(m, online ? origin(m) : SCR_SAVES, why);
+    else if (online) to_origin(m);
+    else return to_saves(m, SAVES_PLAY);
+    return 0;
 }
 
 int menu_rows(const Menu *m, const Config *cfg) {
     switch (m->screen) {
-    case SCR_MAIN: return 3;
+    case SCR_MAIN: case SCR_MULTI: case SCR_LOCAL: return 3;
+    case SCR_NEAR: return (m->nears > 0 ? m->nears : 0) + 1;
     case SCR_ONLINE: return cfg->server[0] ? 3 : 2; // nothing to edit without an address
-    case SCR_SETTINGS: return 6;
-    case SCR_LOBBY: return m->host ? m->games : 0;
-    case SCR_LINK: return cfg->mac_link ? 3 : 2;
-    case SCR_COPY: return 4; // the files, and back
-    case SCR_COPY_SURE: return 2;
+    case SCR_SETTINGS: return 5;
+    case SCR_LOBBY: return m->host ? 1 : 0;
+    case SCR_LINK: return cfg->mac_link ? 4 : 3;
+    case SCR_SAVES: return m->list ? 1 + m->list->count : 0;
+    case SCR_SAVE_EDIT: return 4;
     default: return 0;
     }
 }
 
 void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t size) {
-    static const char *const main_rows[] = {"Single Player", "Multiplayer", "Settings"};
+    static const char *const main_rows[] = {"Single Player", "Multiplayer", "Settings"}, *const multi_rows[] = {"Internet", "Local play"},
+                      *const local_rows[] = {"Host a game", "Join a game"};
     out[0] = 0;
     if (row < 0 || row >= menu_rows(m, cfg)) return;
-    if (m->screen == SCR_LOBBY) {
-        GameSource g = m->game[row].from;
-        bool both = m->games > 1 && m->game[1].from == GAME_GROUP;
-        if (g == GAME_SINGLE) snprintf(out, size, "My file %d", m->game[row].file + 1);
-        else snprintf(out, size, "%s", g == GAME_NEW ? "New game" : !both ? "Multiplayer" : g == GAME_OWN ? "You hosted" : "You joined");
-    } else if (m->screen == SCR_COPY && row < 3) {
-        snprintf(out, size, "File %d", row + 1);
-    } else if (m->screen == SCR_COPY_SURE) {
-        if (row == 0) snprintf(out, size, "Cancel");
-        else snprintf(out, size, m->saves.single.file[m->copy_file].used ? "Replace file %d" : "Copy to file %d", m->copy_file + 1);
+    static const char *const edit_rows[] = {"Rename", "Copy", "Delete"};
+    if (m->screen == SCR_LOBBY || m->screen == SCR_SAVES) {
+        const SaveEntry *e = m->screen == SCR_LOBBY ? menu_chosen(m) : menu_save(m, row);
+        snprintf(out, size, "%s", e ? e->name : m->screen == SCR_LOBBY && !m->save_id ? "Choose save" : "New save");
+    } else if (m->screen == SCR_SAVE_EDIT && row < 3) {
+        snprintf(out, size, "%s", edit_rows[row]);
     } else if (m->screen == SCR_MAIN) {
         snprintf(out, size, "%s", main_rows[row]);
     } else if (row == menu_rows(m, cfg) - 1) {
         snprintf(out, size, "Back");
+    } else if (m->screen == SCR_MULTI || m->screen == SCR_LOCAL) {
+        snprintf(out, size, "%s", (m->screen == SCR_MULTI ? multi_rows : local_rows)[row]);
+    } else if (m->screen == SCR_NEAR) {
+        snprintf(out, size, "%s", m->near[row].tag);
     } else if (m->screen == SCR_ONLINE) {
         if (row == 1) snprintf(out, size, "Edit address");
         else if (cfg->server[0]) snprintf(out, size, "Connect to %s", cfg->server);
         else snprintf(out, size, "Enter address");
     } else if (m->screen == SCR_LINK) {
         if (row == 0) snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
-        else snprintf(out, size, "Forget this computer");
+        else snprintf(out, size, row == 1 && cfg->mac_link ? "Forget this computer" : "Wireless test");
     } else if (row == 0) {
         snprintf(out, size, "Nametag: %s", cfg->tag[0] ? cfg->tag : "(not set)");
     } else if (row == 1) {
         snprintf(out, size, "Picture: %s", picture_name[cfg->picture]);
-    } else if (row == 2) {
-        snprintf(out, size, "Copy save");
-    } else if (row == 4) {
+    } else if (row == 3) {
         snprintf(out, size, "Speed test");
     } else {
         snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
     }
 }
 
+// --- Games nearby ----------------------------------------------------------------------
+
+void menu_near(Menu *m, const NifNear *games, int count) {
+    if (m->screen != SCR_NEAR) return;
+    const bool on_game = m->cursor < m->nears;
+    const uint32_t id = on_game ? m->near[m->cursor].id : 0;
+    if (count > NIF_NEAR_MAX) count = NIF_NEAR_MAX;
+    m->nears = count;
+    for (int i = 0; i < count; i++) m->near[i] = games[i];
+    if (count <= 0) m->near_chosen = false; // the first one to appear is a new choice
+    m->cursor = count > 0 ? count : 0;      // Back, also if the chosen game is gone: another one must not take its place
+    for (int i = count - 1; i >= 0; i--)
+        if (m->near_chosen ? on_game && games[i].id == id : games[i].fit == NIF_NEAR_FITS) m->cursor = i;
+}
+
+const char *menu_near_value(const NifNear *n, char *out, size_t size) {
+    static const char *const why[] = {[NIF_NEAR_ROM] = "No match", [NIF_NEAR_BUILD] = "No match", [NIF_NEAR_FULL] = "Full", [NIF_NEAR_STARTED] = "Playing"};
+    if (n->fit == NIF_NEAR_FITS) snprintf(out, size, "%d of %d", n->players, APP_PLAYERS);
+    else snprintf(out, size, "%s", why[n->fit]);
+    return out;
+}
+
+void menu_near_text(const Menu *m, char *out, size_t size) {
+    static const char *const why[] = {
+        [NIF_NEAR_ROM] = "%s has a different ROM.\nYou both need the same one.",
+        [NIF_NEAR_BUILD] = "%s has a different version.\nYou both need the same one.",
+        [NIF_NEAR_FULL] = "%s's game is full.",
+        [NIF_NEAR_STARTED] = "%s's game has already started."};
+    if (m->nears <= 0) {
+        snprintf(out, size, "Looking for games...%s", m->nears ? "" : "\nOne of you has to host.");
+    } else if (m->cursor >= m->nears) {
+        out[0] = 0;
+    } else {
+        const NifNear *n = &m->near[m->cursor];
+        if (n->fit == NIF_NEAR_FITS) out[0] = 0; // nothing to add
+        else snprintf(out, size, why[n->fit], n->tag);
+    }
+}
+
 // --- Saves -----------------------------------------------------------------------------
 
-static bool playable(const Menu *m, int file) { return m->saves.single.file[file].valid && m->saves.single.file[file].used; }
+const SaveEntry *menu_save(const Menu *m, int row) { return m->list && row > 0 && row <= m->list->count ? &m->list->entry[row - 1] : NULL; }
 
-void menu_file_text(const KatamSaveFile *f, char *out, size_t size) {
-    if (!f->used) snprintf(out, size, "empty");
-    else if (!f->valid) snprintf(out, size, "damaged");
-    else snprintf(out, size, "%d%%", f->percent);
+const SaveEntry *menu_save_by(const Menu *m, int id) { return menu_save(m, m->list ? savelist_find(m->list, id) + 1 : 0); }
+
+const SaveEntry *menu_chosen(const Menu *m) { return m->save_id > 0 ? &m->save : NULL; }
+
+bool menu_in_lobby(const Menu *m) {
+    const Screen s = m->screen == SCR_MESSAGE ? m->back_to : m->screen;
+    return s == SCR_CONNECTING || s == SCR_LOBBY || ((s == SCR_SAVES || s == SCR_SAVE_EDIT) && m->saves_for == SAVES_LOBBY);
 }
 
-static const SaveLook *online_save(const Menu *m, GameSource g) { return g == GAME_GROUP ? &m->saves.group : &m->saves.own; }
-
-static void copy_open(Menu *m) {
-    const Saves *s = &m->saves;
-    m->copy_wanted = false;
-    if (s->last < 0) {
-        menu_message(m, SCR_SETTINGS, s->own.unreadable || s->group.unreadable ? "The multiplayer save could not be read. Check the SD card."
-                                      : s->own.damaged || s->group.damaged ? "The multiplayer save is damaged and cannot be copied. Nothing was changed."
-                                      : "There is no multiplayer save on this console yet. Play online first.");
-    } else if (s->single.unreadable || s->single.damaged) {
-        menu_message(m, SCR_SETTINGS, s->single.unreadable ? "Your single player save could not be read. Nothing was changed. Check the SD card."
-                                                           : "Your single player save is damaged. Nothing was changed.");
-    } else {
-        go(m, SCR_COPY);
-        while (m->cursor < 3 && s->single.file[m->cursor].used) m->cursor++;
-        m->cursor %= 3; // an empty one, where nothing can get lost, else the first
-    }
-}
-
-void menu_saves(Menu *m, const Saves *s) {
-    m->saves = *s;
-    m->saves_known = true;
-    // The games for the lobby. Of two online saves the one that goes on from the other is enough.
-    bool own = s->own.there, group = s->group.there, unsure = own && group && s->order == SAVE_UNKNOWN;
-    if (own && group && !unsure) own = s->order != SAVE_SHARED_NEWER, group = !own;
-    m->games = 0;
-    if (own) m->game[m->games++].from = GAME_OWN;
-    if (group) m->game[m->games++].from = GAME_GROUP;
-    m->game_now = 0;
-    for (int i = 0, best = -1; i < 3; i++) {
-        if (!playable(m, i)) continue;
-        if (!own && !group && s->single.file[i].percent > best) best = s->single.file[i].percent, m->game_now = m->games; // the one that got furthest
-        m->game[m->games].file = i;
-        m->game[m->games++].from = GAME_SINGLE;
-    }
-    m->game[m->games++].from = GAME_NEW;
-    bool lost = s->own.unreadable || s->own.damaged || s->group.unreadable || s->group.damaged;
-    if ((unsure && !s->refused) || (!own && !group && lost) || m->game_failed) m->game_now = -1;
-    if (m->copy_wanted && m->screen == SCR_SETTINGS) copy_open(m);
-}
-
-void menu_game_text(const Menu *m, char *out, size_t size) {
-    const Saves *s = &m->saves;
+void menu_date(int64_t when, char *out, size_t size) {
+    static const char month[12][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const time_t t = (time_t)when;
+    const struct tm *d = when > 0 ? gmtime(&t) : NULL; // the console's clock has no time zone
     out[0] = 0;
-    if (!m->saves_known) return;
-    if (m->game_now < 0) {
-        const char *t = m->game_failed ? "The game could not be started. Choose a game."
-                        : s->own.there && s->group.there ? "There are two multiplayer games. Which one do you want to continue?"
-                        : s->own.unreadable || s->group.unreadable ? "The multiplayer save could not be read. Check the SD card, or choose a game."
-                        : "The multiplayer save is damaged. Choose another game. The damaged save will be kept.";
-        snprintf(out, size, "%s", t);
-        return;
-    }
-    GameSource g = m->game[m->game_now].from;
-    if (g == GAME_NEW) {
-        snprintf(out, size, "A new game from the beginning.%s", m->games > 1 ? " Your other games are kept." : "");
-    } else if (g == GAME_SINGLE) {
-        snprintf(out, size, "A copy of your file %d will be played. Your own save is not changed.", m->game[m->game_now].file + 1);
-    } else {
-        const char *names = online_save(m, g)->info.names;
-        if (names[0]) snprintf(out, size, "Played with %s.", names);
-        else snprintf(out, size, "Continue the multiplayer game.");
-    }
+    if (d) snprintf(out, size, "%d %s %d", d->tm_mday, month[d->tm_mon % 12], d->tm_year + 1900);
 }
 
-void menu_copy_text(const Menu *m, char *out, size_t size) {
-    out[0] = 0;
-    if (m->saves.last < 0) return;
-    const SaveLook *from = online_save(m, (GameSource)m->saves.last);
-    const char *names = from->info.names;
-    const KatamSaveFile *to = &m->saves.single.file[m->copy_file];
-    int percent = from->file[from->file_now].percent, n = m->copy_file + 1;
-    char now[12];
-    if (m->screen == SCR_COPY) {
-        snprintf(out, size, "The multiplayer game%s%s: %d%%\n\nWhich single player file should it be copied to?", names[0] ? " with " : "", names, percent);
-    } else if (!to->used) {
-        snprintf(out, size, "File %d is empty, so nothing will be overwritten. The multiplayer game (%d%%) will be copied to it.\n\nYour other files are not changed.", n, percent);
-    } else {
-        menu_file_text(to, now, sizeof now);
-        snprintf(out, size, "Your single player file %d (%s) will be replaced by the multiplayer game (%d%%).\n\nYour other files are not changed. "
-                            "A copy of the old save stays on the SD card.", n, now, percent);
-    }
+static int last_first(const Menu *m) { // the list at its end
+    const int rows = m->list ? 1 + m->list->count : 0;
+    return rows > MENU_LIST_ROWS ? rows - MENU_LIST_ROWS : 0;
 }
 
-void menu_copied(Menu *m, CopyResult r, const char *kept) {
-    static const char *const bad[] = {
-        [COPY_NO_SOURCE] = "The multiplayer save could not be read. Nothing was changed. Check the SD card.",
-        [COPY_UNREADABLE] = "Your single player save could not be read. Nothing was changed. Check the SD card.",
-        [COPY_DAMAGED] = "Your single player save is damaged. Nothing was changed.",
-        [COPY_NOT_KEPT] = "Your old save could not be kept, so nothing was changed. The SD card may be full or locked.",
-        [COPY_NOT_WRITTEN] = "The save could not be written. Your single player save was not changed. The SD card may be full or locked."};
-    char text[sizeof m->message];
-    const char *name = strrchr(kept, '/');
-    name = name ? name + 1 : kept;
-    if (r == COPY_DONE) snprintf(text, sizeof text, "File %d of your single player save is now the multiplayer game.%s%s", m->copy_file + 1,
-                                 name[0] ? "\n\nThe old save stays on the SD card:\n" : "", name);
-    else snprintf(text, sizeof text, "%s", bad[r]);
-    menu_message(m, SCR_SETTINGS, text);
-    m->back_row = 2;
-    m->done = r == COPY_DONE;
+static void keep_in_sight(Menu *m) { // the star, and no empty rows at the end
+    if (m->cursor < m->first) m->first = m->cursor;
+    if (m->cursor >= m->first + MENU_LIST_ROWS) m->first = m->cursor - MENU_LIST_ROWS + 1;
+    if (m->first > last_first(m)) m->first = last_first(m);
 }
 
-static unsigned look(Menu *m) {
-    m->saves_known = m->copy_wanted = false;
-    m->games = 0;
-    m->game_failed = false;
-    return ACT_LOOK;
+void menu_scroll(Menu *m, int by) { // the star stays on the page
+    if (m->screen != SCR_SAVES || !by || m->save_busy) return;
+    m->first = m->first + by < 0 ? 0 : m->first + by > last_first(m) ? last_first(m) : m->first + by;
+    if (m->cursor < m->first) m->cursor = m->first;
+    if (m->cursor >= m->first + MENU_LIST_ROWS) m->cursor = m->first + MENU_LIST_ROWS - 1;
+}
+
+static void star_on(Menu *m, int id, int otherwise) {
+    const int at = savelist_find(m->list, id);
+    m->cursor = at >= 0 ? at + 1 : otherwise < m->list->count ? otherwise : m->list->count;
+    keep_in_sight(m);
+}
+
+void menu_saves(Menu *m, const SaveList *l) {
+    const bool first = !m->list;
+    m->list = l;
+    m->save_busy = false;
+    if (m->save_id > 0 && menu_save_by(m, m->save_id)) m->save = *menu_save_by(m, m->save_id);
+    else if (m->save_id > 0) m->save_id = 0; // deleted
+    if (m->screen == SCR_SAVES) star_on(m, m->saves_for == SAVES_LOBBY ? m->save_id : 0, first ? 1 : m->cursor); // else on the one played last
+}
+
+void menu_save_done(Menu *m, const SaveList *l, SaveResult r, int made) {
+    const bool here = m->screen == SCR_SAVE_EDIT && m->save_busy;
+    menu_saves(m, l);
+    if (!here) return; // the lobby has ended meanwhile
+    if (r == SAVE_DONE && m->save_do == SAVE_RENAME) return;
+    go(m, SCR_SAVES);
+    star_on(m, m->save_do == SAVE_COPY && r == SAVE_DONE ? made : m->save_edit, m->list_row);
+    if (r != SAVE_DONE)
+        menu_message(m, SCR_SAVES, r == SAVE_NOT_READ ? "Can't read the SD card." : r == SAVE_IS_DAMAGED ? "This save is damaged." : "That didn't work. Is the SD card full?");
+}
+
+static unsigned save_do(Menu *m, SaveDo what) {
+    m->save_do = what;
+    m->save_busy = true;
+    m->ask_delete = false;
+    return ACT_SAVE;
+}
+
+static unsigned connect_by(Menu *m, NifWay way) {
+    m->way = way;
+    if (way != NIF_LOCAL_HOST) m->save_id = 0; // nothing is chosen by itself: a group must not end up in the wrong save
+    go(m, SCR_CONNECTING);
+    return ACT_CONNECT;
+}
+
+static unsigned save_chosen(Menu *m) {
+    const SaveEntry *e = menu_save(m, m->cursor);
+    if (e ? e->damaged : m->list->unreadable || !m->list->next_id) return 0; // the page says why
+    m->save_id = e ? e->id : SAVE_NEW;
+    if (e) m->save = *e;
+    if (m->saves_for == SAVES_HOST) return connect_by(m, NIF_LOCAL_HOST);
+    go(m, m->saves_for == SAVES_PLAY ? SCR_GAME : SCR_LOBBY);
+    return m->saves_for == SAVES_PLAY ? ACT_PLAY_SINGLE : 0;
 }
 
 // --- Buttons ---------------------------------------------------------------------------
@@ -209,36 +244,43 @@ static unsigned choose(Menu *m, Config *cfg) {
     bool last = row == menu_rows(m, cfg) - 1;
     switch (m->screen) {
     case SCR_MAIN:
-        if (row == 0) {
-            go(m, SCR_GAME);
-            return ACT_PLAY_SINGLE;
-        }
-        go(m, row == 1 ? SCR_ONLINE : SCR_SETTINGS);
-        return row == 1 ? 0 : look(m);
-    case SCR_ONLINE:
+        if (row == 0) return to_saves(m, SAVES_PLAY);
+        go(m, row == 1 ? SCR_MULTI : SCR_SETTINGS);
+        return 0;
+    case SCR_MULTI:
+        if (last) go_back(m);
+        else go(m, row == 0 ? SCR_ONLINE : SCR_LOCAL);
+        return 0;
+    case SCR_ONLINE: case SCR_LOCAL:
         if (last) {
             go_back(m);
             return 0;
         }
-        if (row == 1 || !cfg->server[0]) return ACT_ASK_SERVER;
+        if (m->screen == SCR_ONLINE && (row == 1 || !cfg->server[0])) return ACT_ASK_SERVER;
         if (!cfg->tag[0]) {
-            m->connect_after_tag = true;
+            m->go_on_after_tag = true;
             return ACT_ASK_TAG;
         }
-        go(m, SCR_CONNECTING);
-        return ACT_CONNECT | look(m);
+        if (m->screen == SCR_ONLINE) return connect_by(m, NIF_INTERNET);
+        if (row == 0) return to_saves(m, SAVES_HOST);
+        to_near(m);
+        return 0;
+    case SCR_NEAR:
+        if (last) {
+            go_back(m);
+            return 0;
+        }
+        if (m->near[row].fit != NIF_NEAR_FITS) return 0; // the text says why
+        m->near_id = m->near[row].id;
+        memcpy(m->near_tag, m->near[row].tag, sizeof m->near_tag);
+        return connect_by(m, NIF_LOCAL_JOIN);
     case SCR_SETTINGS:
         if (row == 0) return ACT_ASK_TAG;
         if (row == 1) {
             cfg->picture = picture_next(cfg->picture);
             return ACT_SAVE_CONFIG;
         }
-        if (row == 2) {
-            m->copy_wanted = true;
-            if (m->saves_known) copy_open(m);
-            return 0;
-        }
-        if (row == 4) return ACT_SPEED_TEST;
+        if (row == 3) return ACT_SPEED_TEST;
         if (last) go_back(m);
         else go(m, SCR_LINK);
         return 0;
@@ -248,88 +290,129 @@ static unsigned choose(Menu *m, Config *cfg) {
             return ACT_SAVE_CONFIG | ACT_LINK;
         }
         if (last) go_back(m);
+        else if (row == 2 || !cfg->mac_link) return ACT_WIRELESS_TEST;
         else go(m, SCR_FORGET);
         return 0;
-    case SCR_COPY:
+    case SCR_SAVES:
+        return save_chosen(m);
+    case SCR_SAVE_EDIT:
         if (last) {
-            go_back(m);
-            return 0;
+            go(m, SCR_SAVES);
+            star_on(m, m->save_edit, m->list_row);
+        } else if (row == 2) {
+            m->ask_delete = true, m->ask_cursor = 1;
+        } else if (!menu_save_by(m, m->save_edit) || menu_save_by(m, m->save_edit)->damaged) {
+            return 0; // greyed out
+        } else {
+            return row == 0 ? ACT_ASK_NAME : save_do(m, SAVE_COPY);
         }
-        m->copy_file = row;
-        go(m, SCR_COPY_SURE); // on "Cancel"
         return 0;
-    case SCR_COPY_SURE:
-        if (row == 0) {
-            go(m, SCR_COPY);
-            m->cursor = m->copy_file;
-            return 0;
-        }
-        go(m, SCR_COPYING);
-        return ACT_COPY;
     default:
         return 0;
     }
 }
 
-// The player who starts chooses the game. True: with this one.
-static bool choose_game(Menu *m, unsigned keys) {
-    if (!m->host || !m->games) return false;
-    if (keys & MK_UP) m->game_now = m->game_now <= 0 ? m->games - 1 : m->game_now - 1;
-    if (keys & MK_DOWN) m->game_now = (m->game_now + 1) % m->games;
-    return keys & MK_START && m->game_now >= 0;
+// The list of saves and the page about one, also while a lobby is open behind them.
+static unsigned saves_update(Menu *m, Config *cfg, unsigned keys) {
+    const int rows = menu_rows(m, cfg);
+    if (m->save_busy) return 0;
+    if (m->ask_delete) {
+        if (keys & (MK_LEFT | MK_RIGHT)) m->ask_cursor = !(keys & MK_LEFT);
+        if (keys & MK_B || (keys & MK_A && m->ask_cursor)) m->ask_delete = false;
+        else if (keys & MK_A) return save_do(m, SAVE_DELETE);
+        return 0;
+    }
+    if (keys & MK_B) {
+        if (m->screen == SCR_SAVE_EDIT) go(m, SCR_SAVES), star_on(m, m->save_edit, m->list_row);
+        else if (m->saves_for == SAVES_LOBBY) go(m, SCR_LOBBY);
+        else go(m, m->saves_for == SAVES_HOST ? SCR_LOCAL : SCR_MAIN);
+        return 0;
+    }
+    if (!rows) return 0;
+    if (keys & MK_UP) m->cursor = (m->cursor + rows - 1) % rows;
+    if (keys & MK_DOWN) m->cursor = (m->cursor + 1) % rows;
+    if (m->screen == SCR_SAVES) keep_in_sight(m);
+    if (keys & MK_A) return choose(m, cfg);
+    if (keys & MK_X && m->screen == SCR_SAVES && menu_save(m, m->cursor)) {
+        m->save_edit = menu_save(m, m->cursor)->id, m->list_row = m->cursor;
+        go(m, SCR_SAVE_EDIT);
+    }
+    return 0;
+}
+
+static unsigned message_update(Menu *m, unsigned keys) {
+    const int row = m->back_row;
+    if (!(keys & (MK_A | MK_B))) return 0;
+    if (m->back_to == SCR_NEAR) {
+        to_near(m);
+    } else if (m->back_to == SCR_SAVES && !m->list) {
+        return to_saves(m, SAVES_PLAY); // after a game
+    } else {
+        go(m, m->back_to);
+        m->cursor = row;
+        if (m->screen == SCR_SAVES) keep_in_sight(m);
+    }
+    return 0;
 }
 
 unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can_start, const char *net_error) {
-    if (m->screen == SCR_CONNECTING || m->screen == SCR_LOBBY) {
-        if (keys & MK_B) {
-            go(m, SCR_ONLINE);
-            return ACT_LEAVE;
-        }
+    const bool on_saves = m->screen == SCR_SAVES || m->screen == SCR_SAVE_EDIT;
+    if (menu_in_lobby(m)) {
+        const bool behind = m->screen != SCR_CONNECTING && m->screen != SCR_LOBBY; // the list, or a message about it
         if (net == NIF_ERROR || net == NIF_OFF) {
-            menu_message(m, SCR_ONLINE, net == NIF_ERROR ? net_error : "The connection was closed.");
+            menu_message(m, origin(m), net == NIF_ERROR ? net_error : "The game has ended.");
             return ACT_LEAVE;
         }
         if (net == NIF_PLAYING) {
             go(m, SCR_GAME);
             return ACT_PLAY_ONLINE;
         }
-        m->screen = net == NIF_CONNECTING ? SCR_CONNECTING : SCR_LOBBY;
-        return net == NIF_LOBBY && choose_game(m, keys) && can_start ? ACT_REQUEST_START : 0;
-    }
-    if (m->screen == SCR_MESSAGE) {
-        if (keys & (MK_A | MK_B)) {
-            go(m, m->back_to);
-            m->cursor = m->back_row;
-            if (m->back_to == SCR_SETTINGS) return look(m);
+        if (behind && net == NIF_LOBBY && m->host) return on_saves ? saves_update(m, cfg, keys) : message_update(m, keys);
+        if (behind) {
+            go(m, net == NIF_CONNECTING ? SCR_CONNECTING : SCR_LOBBY);
+            return 0;
         }
-        return 0;
+        if (keys & MK_B) {
+            to_origin(m);
+            return ACT_LEAVE;
+        }
+        m->screen = net == NIF_CONNECTING ? SCR_CONNECTING : SCR_LOBBY;
+        if (net != NIF_LOBBY || !m->host) return 0;
+        if (keys & MK_A || (keys & MK_START && !m->save_id)) return to_saves(m, SAVES_LOBBY);
+        return keys & MK_START && can_start ? ACT_REQUEST_START : 0;
     }
+    if (on_saves) return saves_update(m, cfg, keys);
+    if (m->screen == SCR_MESSAGE) return message_update(m, keys);
     if (m->screen == SCR_FORGET) {
         if (keys & (MK_A | MK_B)) go_back(m);
         return keys & MK_A && !(keys & MK_B) ? ACT_FORGET : 0;
     }
     int rows = menu_rows(m, cfg);
     if (!rows) return 0;
-    if (keys) m->copy_wanted = false;
     if (keys & MK_UP) m->cursor = (m->cursor + rows - 1) % rows;
     if (keys & MK_DOWN) m->cursor = (m->cursor + 1) % rows;
+    if (keys & (MK_UP | MK_DOWN)) m->near_chosen = true;
     if (keys & MK_A) return choose(m, cfg);
     if (m->screen == SCR_MAIN) return keys & MK_START ? ACT_EXIT : 0;
-    if (keys & MK_B && m->screen == SCR_COPY_SURE) {
-        go(m, SCR_COPY);
-        m->cursor = m->copy_file;
-    } else if (keys & MK_B) {
-        go_back(m);
-    }
+    if (keys & MK_B) go_back(m);
     return 0;
 }
 
 unsigned menu_text(Menu *m, Config *cfg, TextKind kind, const char *text) {
-    bool connect = kind == TEXT_TAG && m->connect_after_tag;
+    bool go_on = kind == TEXT_TAG && m->go_on_after_tag;
     const char *why = "";
     NetAddr a;
-    m->connect_after_tag = false;
+    m->go_on_after_tag = false;
     if (!text) return 0;
+    if (kind == TEXT_NAME) {
+        if (m->screen != SCR_SAVE_EDIT || m->save_busy) return 0; // the lobby has ended behind the keyboard
+        if (!savelist_name_ok(text, &why)) {
+            menu_message(m, SCR_SAVE_EDIT, why);
+            return 0;
+        }
+        snprintf(m->save_name, sizeof m->save_name, "%s", text);
+        return save_do(m, SAVE_RENAME);
+    }
     bool ok = kind == TEXT_TAG ? nametag_valid(text, &why) : netaddr_parse(text, &a, &why);
     if (!ok) {
         menu_message(m, m->screen, why);
@@ -341,8 +424,7 @@ unsigned menu_text(Menu *m, Config *cfg, TextKind kind, const char *text) {
     } else {
         strcpy(cfg->tag, text);
     }
-    if (connect) go(m, SCR_CONNECTING);
-    return ACT_SAVE_CONFIG | (connect ? ACT_CONNECT | look(m) : 0);
+    return ACT_SAVE_CONFIG | (go_on ? choose(m, cfg) : 0);
 }
 
 int menu_sound(const Menu *was, const Menu *now, const Config *cfg, unsigned keys, unsigned actions) {
@@ -352,13 +434,15 @@ int menu_sound(const Menu *was, const Menu *now, const Config *cfg, unsigned key
     if (actions & ACT_EXIT) return MENU_BACK;
     if (keys & MK_B && moved) return MENU_BACK;
     if (keys & MK_A && (moved || actions)) {
-        bool back = rows && moved && !(actions & ~ACT_LOOK) && was->screen != SCR_MAIN && was->cursor == menu_rows(was, cfg) - 1;
-        if (was->screen == SCR_COPY_SURE) back = !was->cursor;
+        bool back = rows && moved && !actions && was->screen != SCR_MAIN && was->screen != SCR_SAVES && was->screen != SCR_LOBBY && was->cursor == menu_rows(was, cfg) - 1;
         return back ? MENU_BACK : MENU_OK;
     }
+    if (keys & MK_X && moved) return MENU_OK;
+    if (was->ask_delete != now->ask_delete) return now->ask_delete ? MENU_OK : MENU_BACK;
+    if (keys & MK_A && (was->screen == SCR_NEAR || was->screen == SCR_SAVES || was->screen == SCR_SAVE_EDIT) && !was->save_busy) return MENU_ERROR; // greyed out
     if (keys & MK_START && was->screen == SCR_LOBBY) return actions ? MENU_OK : MENU_ERROR;
     if (!rows || moved) return -1;
-    return keys & MK_TAP || was->cursor != now->cursor || was->game_now != now->game_now ? MENU_CURSOR : -1;
+    return keys & MK_TAP || was->cursor != now->cursor || was->ask_cursor != now->ask_cursor ? MENU_CURSOR : -1;
 }
 
 void link_question_init(LinkQuestion *q) { *q = (LinkQuestion){.number = -1, .answered = -1}; }

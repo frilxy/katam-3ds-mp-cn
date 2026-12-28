@@ -58,9 +58,9 @@ Only the host does this. The other players change nothing on their routers.
 3. Add a rule: protocol **UDP**, external port **27885**, internal port **27885**, to the
    address from step 1.
 4. Find your public IP address. The router usually shows it on its status page. Send it to
-   your friends. They type it on their 3DS.
+   your friends. They enter it on their 3DS.
 
-Players in the host's own home type the address from step 1 instead.
+Players in the host's own home enter the address from step 1 instead.
 
 ### Or let the server ask the router
 
@@ -73,12 +73,12 @@ It prints one of these:
 - **Opened**, with the address to give to your friends. The port is closed again when you stop the
   server. If the computer crashes, the router should close it by itself within an hour. A router
   that only makes permanent openings is not used.
-- **Not supported**, or **refused**. Forward the port by hand as above. Many routers have a switch
+- **Your router can't open ports**, or **didn't open it**. Forward the port by hand as above. Many routers have a switch
   for this, with a name like "UPnP", "NAT-PMP" or "Allow automatic port sharing". On some it is
   set for each computer. The server keeps asking every 5 minutes, because after a power cut the
   router is often not ready yet. It says so when the port opens. Only a router that makes nothing
   but permanent openings is not asked again.
-- **A warning** that friends still cannot connect, because your router has no public address of
+- **A warning** that friends can't connect, because your router has no public address of
   its own.
 
 If the server cannot confirm that the port was closed, it says so. This can take up to 12 seconds
@@ -127,11 +127,13 @@ in its firewall and use its public address.
 | "UDP port 27885 is already in use" | The server is already running in another window. |
 | Nothing appears when a friend tries to join | Their packets do not arrive. Let them run `katam_check.py`. Check the forwarding rule (UDP, not TCP), the firewall, and the address they typed. |
 | It works at home but not from outside, and the rule is right | Compare the router's own internet address with your public one. If they differ, your provider shares one address between customers. Ask them for a public IPv4 address, or let someone else host. |
-| "Refused: ... ROM" or "... build" | Everyone needs the same game version and the same build of the 3DS app. |
-| "timed out" | That console lost its connection for 5 seconds. Its Kirby is now computer-controlled. |
-| "no progress with the save" | That console was still connected but stopped receiving or sending the save, so it was removed. If two or more players are left, the game starts without it. |
-| "no new inputs" | That console was still connected but its game stood still for 15 seconds while the others waited for it. Its Kirby is now computer-controlled. |
+| "Refused: Different ROM" or "Different version" | Everyone needs the same game version and the same build of the 3DS app. |
+| "dropped out (nothing heard for 12 seconds)" | That console lost its connection for so long. The CPU now plays its Kirby. Shorter gaps are no problem: the others wait, then the game goes on. In the lobby 5 seconds are enough. |
+| "too slow: no progress with the save" | That console was still connected but stopped receiving or sending the save, so it was removed. If two or more players are left, the game starts without it. |
+| "too slow: no new inputs" | That console was still connected but its game stood still for 25 seconds while the others waited for it. The CPU now plays its Kirby. |
+| "The server was restarted" on the 3DS | A new server does not know the old game. Everyone joins again. |
 | "messages not shown" | Too much happened at once, or the window was paused (Ctrl-S pauses it, Ctrl-Q continues). The game is not affected. |
+| "has a slow connection" | That console's Wi-Fi carries fewer packets than the game sends. It gets fewer, larger ones until it is better. Move it closer to its router. |
 | "DESYNC" | The consoles no longer agree on the game. Note the whole line and start a new game. |
 
 ## Options
@@ -152,3 +154,13 @@ at the end. It never grows past 5 MB; the oldest ones are dropped.
 From the project folder:
 
     python3 -m unittest discover -s server/tests
+
+`stress.py` lets real clients play whole games over bad connections against the real server code, in fast
+time and only on this computer: links that are slow, stop or lose packets, heavy frames, players who
+leave, floods of foreign packets, a long game. It shows the speed, the longest standstill, the time to
+recover and the server's memory and work, and fails if a limit is broken.
+
+    python3 server/tests/stress.py            under a minute, before every build
+    python3 server/tests/stress.py --long     some minutes, before a release
+    python3 server/tests/stress.py --host     the relay of a console that hosts instead
+    python3 server/tests/stress.py --list     what each scenario does

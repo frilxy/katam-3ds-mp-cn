@@ -5,8 +5,8 @@
 //   node leaks.js [seed] [frames] [cpu] > list
 //   node leaks.js <file.bin> > list
 'use strict';
-const fs = require('fs'), path = require('path');
-const { Core, players, tourist, doors, cpuPlan, tasks, fn, symbol, OUT } = require('./core.js');
+const fs = require('fs');
+const { Core, players, tourist, doors, cpuPlan, tasks, fn, symbol, scanFile } = require('./core.js');
 const file = /\.bin$/.test(process.argv[2] || '') && fs.readFileSync(process.argv[2]);
 const [seed = 1, frames = 3000] = file ? [8, 4].map((o) => file.readUInt32LE(o)) : process.argv.slice(2, 4).map(Number), drop = process.argv[4] === 'cpu';
 const LOCAL = 0x03006F00, SIZE = 0x48000; // EWRAM, then IWRAM
@@ -55,7 +55,7 @@ const hooks = {
 
 (async () => {
     Error.stackTraceLimit = 12;
-    const wasm = await WebAssembly.compile(fs.readFileSync(path.join(OUT, 'katam-scan.wasm')));
+    const wasm = await WebAssembly.compile(scanFile());
     scan = await Core.open(null, null, { instantiateWasm: (imports, done) => {
         for (const { module, name } of WebAssembly.Module.imports(wasm)) {
             if (hooks[name]) imports[module][name] = hooks[name];

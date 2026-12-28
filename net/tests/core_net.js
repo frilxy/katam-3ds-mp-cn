@@ -48,6 +48,13 @@ CASES.push(
 for (const ms of [100, 180]) CASES.push({ name: `stops of 0.2 s, ${ms} ms`, players: 2, ms, plan: 'together',
     faults: [1121, 1161, 1201, 1361, 1391, 1451, 1521].map((after) => ({ who: 0, kind: 'freeze', ms: 200, after })).concat([1137, 2000, 2010].map((after) => ({ who: 1, kind: 'freeze', ms: 200, after }))) });
 
+// Consoles that can go back less far than the others. Equal ones with the same buttons and links beside them.
+for (const [ms, limits] of [[6, 0], [6, [0, 4]], [50, 0], [50, [0, 4]], [75, 0], [75, [0, 4]], [75, [0, 2]], [100, [0, 4]]])
+    CASES.push({ name: `${ms} ms, ${limits ? '12 and ' + limits[1] : 'equal'}`, players: 2, ms, plan: 'together', limits, fixed: [30, 5] });
+CASES.push({ name: '75 ms, 12 12 12 4', players: 4, ms: 75, plan: 'doors', limits: [0, 0, 0, 4] },
+    { name: '25 ms, 12 12 4 4, boss', players: 4, ms: 25, plan: 'bosses', limits: [0, 0, 4, 4] },
+    { name: '50 ms, 4 leads, leaves', players: 3, ms: 50, plan: 'together', limits: [4], faults: [{ who: 0, kind: 'silent', after: 1500 }] });
+
 // --- What happens in the game ------------------------------------------------
 // Places and pokes are functions of the frame and the state only, so every console does the same in
 // every replay. The door itself hangs on a button, so the others learn of it as late as of any button.
@@ -246,7 +253,7 @@ async function runCase(k, number) {
     });
     const tick = (g, i) => {
         if (!g.joined && cl.slice(0, i).some((x, j) => net._net_get(j, SLOT) < 0)) { g.next += g.period; return; }
-        if (!g.joined) { g.joined = true; if (net._net_join(i, 1000 + i * 17 + number, now())) problem('join failed'); }
+        if (!g.joined) { g.joined = true; if (net._net_join(i, 1000 + i * 17 + number, now(), (k.limits || [])[i] || 0)) problem('join failed'); }
         const was = net._net_get(i, STATE) === PLAYING;
         for (let n = 0; n < 64 && g.box.length && g.box[0].at <= T; n++) {
             const { data } = g.box.shift();

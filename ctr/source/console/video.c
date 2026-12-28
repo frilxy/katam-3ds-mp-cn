@@ -3,6 +3,9 @@
 #include "../video_conv.h"
 #include "diag.h"
 #include "input.h"
+#include "picture_gx.h"
+#include <string.h>
+
 
 static C3D_RenderTarget *top, *bottom;
 // Two of each, so the GPU never reads one while the CPU writes it.
@@ -18,6 +21,42 @@ static AppPicture picture; // the last upload; width 0: none
 static PicturePlace place;
 static C2D_TextBuf glyphs;
 static u32 last_refresh;
+static bool in_frame;
+
+// 1: the graphics chip turns the picture into the texture, in the same queue as the drawing. 0: the processor does it. The
+// speed test says whether the chip makes the same texture.
+#ifndef CHIP_PICTURE
+#define CHIP_PICTURE 0
+#endif
+static u16 *chip_wide, *chip_classic; // where the game draws then
+static LightEvent chip_done;
+static bool chip_queued, chip_reads;
+
+// The first transfer that ends after video_upload_picture() is that of the picture: the queue is empty when a frame begins.
+static void transfer_ended(void *unused) {
+    (void)unused;
+    LightEvent_Signal(&chip_done);
+}
+
+// The next picture is drawn into the same memory. By then the chip has long been done, unless frames follow at once.
+static void chip_wait(void) {
+    if (chip_reads) LightEvent_WaitTimeout(&chip_done, 50000000);
+    chip_reads = false;
+}
+
+void video_chip_picture(bool on) {
+    if (!on || !app_picture_memory || chip_wide) return;
+    chip_wide = linearAlloc(GX_WIDE_BYTES), chip_classic = linearAlloc(GX_CLASSIC_BYTES);
+    if (!chip_wide || !chip_classic) {
+        linearFree(chip_wide), linearFree(chip_classic);
+        chip_wide = chip_classic = NULL;
+        return;
+    }
+    memset(chip_wide, 0, GX_WIDE_BYTES), memset(chip_classic, 0, GX_CLASSIC_BYTES);
+    LightEvent_Init(&chip_done, RESET_STICKY);
+    gspSetEventCallback(GSPGPU_EVENT_PPF, transfer_ended, NULL, false);
+    app_picture_memory(chip_wide, chip_classic, chip_wait);
+}
 
 static bool make_texture(C3D_Tex *t, u16 w, u16 h) {
     if (!C3D_TexInit(t, w, h, GPU_RGBA5551)) return false;
@@ -43,6 +82,7 @@ bool video_init(void) {
         twice = C3D_RenderTargetCreateFromTex(&twice_tex, GPU_TEXFACE_2D, 0, -1);
     }
     video_forget_refreshes();
+    video_chip_picture(CHIP_PICTURE);
     return true;
 }
 
@@ -73,6 +113,7 @@ bool video_begin(void) {
     bool in_time = C3D_FrameBegin(C3D_FRAME_NONBLOCK);
     if (!in_time) C3D_FrameBegin(0);
     C2D_TextBufClear(glyphs);
+    in_frame = true;
     return in_time;
 }
 
@@ -86,6 +127,8 @@ void video_bottom(u32 clear) { target(bottom, clear); }
 void video_bottom_keep(void) { C2D_SceneBegin(bottom); }
 void video_end(void) {
     C3D_FrameEnd(0);
+    in_frame = false;
+    chip_reads |= chip_queued, chip_queued = false;
 #ifdef AUTOTEST
     autotest_after_frame();
 #endif
@@ -110,6 +153,13 @@ static void log_cost(bool wide, u64 ticks) {
     cost[wide].frames = 0, cost[wide].next = 600, cost[wide].sum = cost[wide].worst = 0;
 }
 
+// No cache flush in a frame: C3D_FrameEnd(0) writes back all linear memory before the graphics chip starts. Outside
+// of one, which is for tests, that very flush is done here: so its time still counts.
+extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
+static void flush_outside(void) {
+    if (!in_frame) GSPGPU_FlushDataCache((void *)__ctru_linear_heap, __ctru_linear_heap_size);
+}
+
 static u32 convert_ticks, flush_ticks; // of the last upload
 void video_upload_ticks(uint32_t *convert, uint32_t *flush) { *convert = convert_ticks, *flush = flush_ticks; }
 
@@ -120,17 +170,29 @@ void video_upload_picture(const AppPicture *p) {
     shown ^= 1;
     twice_done = false;
     picture = *p;
-    if (wide) {
-        // The renderer could write RGBA5551 itself (PPU_FORMAT 0). Then this only
-        // has to reorder pixels, for about half the time.
-        video_tile_wide(p->pixels, p->width, p->height, p->stride, wide_tex[shown].data);
+    if (p->for_chip) {
+        chip_wait(); // for one made outside a frame
+        if (!wide) picture_gx_edges(chip_classic);
         converted = svcGetSystemTick();
-        GSPGPU_FlushDataCache(wide_tex[shown].data, VTEX_WIDE_BYTES);
-    } else {
-        video_tile(p->pixels, tex[shown].data);
-        converted = svcGetSystemTick();
-        C3D_TexFlush(&tex[shown]);
+        flush_outside();
+        u64 end = svcGetSystemTick();
+        LightEvent_Clear(&chip_done);
+        picture_gx_start(p->pixels, wide ? &wide_tex[shown] : &tex[shown], wide);
+        chip_queued = in_frame, chip_reads = !in_frame;
+        flush_ticks = (u32)(end - converted), convert_ticks = (u32)(converted - start);
+        log_cost(wide, end - start);
+        return;
     }
+    if (wide) {
+        if (p->colours == APP_RGBX5551) video_order_wide(p->pixels, p->stride, wide_tex[shown].data);
+        else video_tile_wide(p->pixels, p->width, p->height, p->stride, wide_tex[shown].data);
+        converted = svcGetSystemTick();
+    } else {
+        if (p->colours == APP_RGBX5551) video_order(p->pixels, p->stride, tex[shown].data);
+        else video_tile(p->pixels, tex[shown].data);
+        converted = svcGetSystemTick();
+    }
+    flush_outside();
     u64 end = svcGetSystemTick();
     flush_ticks = (u32)(end - converted), convert_ticks = (u32)(converted - start);
     log_cost(wide, end - start);
@@ -138,7 +200,15 @@ void video_upload_picture(const AppPicture *p) {
 
 static void draw_part(C3D_Tex *t, float x, float y, float w, float h, float scale) { // the top left w x h of it
     Tex3DS_SubTexture part = {(u16)w, (u16)h, 0.0f, 1.0f, w / t->width, 1.0f - h / t->height};
+    if (picture.for_chip) { // its alpha bit means nothing
+        C2D_Flush();
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    }
     C2D_DrawImageAt((C2D_Image){t, &part}, x, y, 0.5f, NULL, scale, scale);
+    if (picture.for_chip) {
+        C2D_Flush();
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+    }
 }
 
 // Enlarged 1.5 times, two pixels A B become A, (A+B)/2, B in both directions: the

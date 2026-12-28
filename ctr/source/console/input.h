@@ -12,6 +12,8 @@ bool autotest_typed(char *out, size_t size); // answers the system keyboard
 void autotest_after_frame(void);             // takes the pictures the script asks for
 extern bool autotest_card_full; // every write fails
 extern int autotest_card_slow;  // ms for each piece of work
+extern int autotest_picture;    // a PictureSize to change to during the game, -1: none
+extern bool autotest_title;   // single player begins with the title screen
 void autotest_note(const char *s);
 void platform_test_event(APT_HookType type); // as if the system had sent it
 void autotest_end(void);

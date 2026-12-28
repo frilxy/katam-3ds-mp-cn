@@ -49,7 +49,7 @@ static uint64_t others_total, last_tidy;
 static struct session_slot *ses;            /* the running session */
 static const char *const kinds[] = { "app", "game", "crash" };
 static const char *const exts[] = { ".kdg", ".rep", ".snt", ".run" };
-static struct { int fd; uint32_t number, size, seq, is_game, failed, truncated, manual, automatic; char leaf[40]; } cur;
+static struct { int fd; uint32_t number, size, seq, is_game, failed, truncated, manual, automatic, wanted; char leaf[40]; } cur;   /* wanted: sent without a report too */
 static uint32_t cur_number, cur_size;       /* for the link thread */
 static uint64_t start_time, now_us, last_sync;
 static uint32_t disk_errors;
@@ -365,7 +365,7 @@ static void stop_log(int keep)
     }
     if (keep && parse_name(cur.leaf, &e)) {
         e.size = cur.size;
-        if (cur.manual || cur.automatic) { e.has |= HAS_REP; AADD(&G.reported, 1); }
+        if (cur.manual || cur.automatic || cur.wanted) { e.has |= HAS_REP; AADD(&G.reported, 1); }
         add_entry(&e);
     }
     cur.size = 0;
@@ -549,6 +549,8 @@ static void open_file(const char *kind)
     if (cur.fd < 0) { cur.failed = 1; disk_errors++; return; }
     disk_errors = 0;
     touch(cur.leaf, ".run");
+    cur.wanted = cur.is_game && ses->s.online;
+    if (cur.wanted) touch(cur.leaf, ".rep");
     h[8] = FMT_VERSION;
     h[10] = FMT_FILE_HEADER;
     put_u32(h + 12, e.uid);
@@ -594,7 +596,7 @@ static void close_file(const char *reason)
         struct entry e;
         if (parse_name(cur.leaf, &e)) {
             e.size = cur.size;
-            if (cur.manual || cur.automatic) { e.has |= HAS_REP; AADD(&G.reported, 1); }
+            if (cur.manual || cur.automatic || cur.wanted) { e.has |= HAS_REP; AADD(&G.reported, 1); }
             add_entry(&e);
         }
     }
@@ -1091,7 +1093,7 @@ static void sample(void)
     put_time(e, now_us);
     put_s(e, wifi);
     put_s(e, battery);
-    put_u(e, free_kb);
+    put_u(e, free_kb + RLOAD(&G.app_free_kb));
 }
 
 static void pass(void)

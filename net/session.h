@@ -24,7 +24,7 @@ typedef struct {
     /* Load the save and seed, put the game at frame 0. Return nonzero on failure. */
     int (*start)(void *user, const uint8_t *save, uint32_t save_len, uint32_t seed,
                  uint8_t my_slot, uint8_t player_mask);
-    uint8_t max_rollback, save_interval;    /* 0 = defaults */
+    uint8_t max_rollback, save_interval;    /* 0 = defaults. The others are told the first */
     kn_pace_mode pace;
     kn_trace_fn trace;          /* optional, see rollback.h */
     void *trace_user;
@@ -35,9 +35,31 @@ typedef struct {
     kn_client client;
     kn_rollback rb;
     uint32_t bad_inputs;                    /* unusable INPUT packets, should stay 0 */
+    /* The last INPUT sent: what it said, how often it went out, ticks since then. */
+    uint32_t sent_end, sent_ack[KN_SLOTS];
+    unsigned sent_copies, sent_ago;
+    /* While our link is slow: one INPUT every so many ticks, normally 1. See session.c. */
+    unsigned send_every, send_every_max;
+    unsigned ticks, stalled;                /* ticks and stalled ticks of the current window */
+    unsigned slow_for, calm_for, calm_needed;   /* windows */
+    int least_delay;                        /* best round trip to the server, -1 = none */
+    uint32_t left_out;                      /* INPUTs not sent, for the log */
 } kn_session;
 
-/* net->event and net->event_user are ignored; the session handles events. */
+/* Where the game waits, for the log. */
+typedef struct {
+    int waits_for;              /* slot whose inputs are the oldest, -1 = nobody */
+    uint32_t behind;            /* frames we ran without that player's inputs */
+    int unconfirmed_by;         /* slot that confirmed the fewest of our inputs, -1 = nobody */
+    uint32_t unconfirmed;       /* our inputs that this player has not confirmed */
+    int delay_ms;               /* last round trip to the server as measured, -1 = unknown */
+    unsigned send_every;        /* 1 = normal, more: our link is slow */
+    uint32_t left_out;          /* INPUTs not sent so far, repeats included */
+} kn_link_info;
+
+kn_link_info kn_session_link(const kn_session *s);
+
+/* net->event, event_user and max_rollback are ignored: the session sets them. */
 int kn_session_init(kn_session *s, const kn_session_config *cfg, const kn_client_config *net);
 void kn_session_recv(kn_session *s, const uint8_t *data, size_t len, uint32_t now_ms);
 kn_frame_result kn_session_frame(kn_session *s, uint32_t now_ms, const uint16_t *keys);

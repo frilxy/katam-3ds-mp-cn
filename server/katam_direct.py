@@ -98,9 +98,9 @@ class Direct:
     def set_peer(self, code):
         found = read_code(code)
         if not found:
-            self.say("That is not a complete code. Paste the other side's code again.")
+            self.say("That code isn't complete. Paste the other side's code again.")
         elif found[1] == self.token:
-            self.say("That is your own code. Paste the one from the other side.")
+            self.say("That's your own code. Paste the other side's.")
         else:
             self.peer, self.peer_token = found
             self.heard = self.connected = self.said_stuck = False
@@ -118,14 +118,14 @@ class Direct:
         if self.connected and now - self.last_in > LOST_AFTER:
             self.connected = self.heard = False
             self.since = now
-            self.say("The connection was lost. Trying again...")
+            self.say("Connection lost. Trying again...")
         if self.peer and now >= self.next_knock:
             self.next_knock = now + (ALIVE_EVERY if self.connected else KNOCK_EVERY)
             self.send(self.outside, MAGIC + bytes([HEARD if self.heard else HELLO]) + self.peer_token, self.peer)
         if self.peer and not self.connected and not self.said_stuck and now - self.since > 30:
             self.said_stuck = True
-            self.say("No answer for 30 seconds. Did both sides paste the newest code of the other?\n"
-                     "If so, one of the two routers does not allow this way.")
+            self.say("No answer for 30 seconds. Did both sides paste the newest code?\n"
+                     "If so, one of the routers doesn't allow it.")
 
     def from_outside(self, data, addr):
         if data[:4] == MAGIC:
@@ -150,10 +150,10 @@ class Direct:
                 if len(set(self.seen.values())) > 1 and not self.told_strict and len({v[1] for v in self.seen.values()}) > 1 \
                         and found != self.address:
                     self.told_strict = True
-                    self.say("Note: your router uses a new port for every destination. This may not work.")
+                    self.say("Your router may not allow this.")
                 if found != self.address and (not self.address or addr == self.first):
                     self.address, self.first = found, addr
-                    self.say("\nYour code, send it to the other side:\n\n    %s\n" % make_code(*found, self.token))
+                    self.say("\nYour code. Send it to the other side:\n\n    %s\n" % make_code(*found, self.token))
 
     def from_game(self, data, addr):
         if self.server:
@@ -163,7 +163,7 @@ class Direct:
             return
         else:
             if self.console != addr:
-                self.say("A 3DS uses this connection now.")
+                self.say("A 3DS is connected.")
             self.console = addr
         if self.connected:
             self.send(self.outside, data, self.peer)
@@ -228,7 +228,7 @@ def main(argv=None):
             if line.strip():
                 typed.put(line)
 
-    print("Finding out your outside address...", flush=True)
+    print("Looking up your public address...", flush=True)
     link = Direct(outside, game, ("127.0.0.1", args.port) if host else None, stun, lambda text: print(text, flush=True))
     threading.Thread(target=listen, daemon=True).start()
     asked = told = False
@@ -243,7 +243,7 @@ def main(argv=None):
             if link.connected and not told:
                 told = True
                 print("The friend is the next player in the lobby." if host else
-                      "On the 3DS type this address: %s" % (own_address() + ("" if args.port == GAME_PORT else ":%d" % args.port)), flush=True)
+                      "On the 3DS, enter this address: %s" % (own_address() + ("" if args.port == GAME_PORT else ":%d" % args.port)), flush=True)
     except KeyboardInterrupt:
         print("\nStopped.")
 

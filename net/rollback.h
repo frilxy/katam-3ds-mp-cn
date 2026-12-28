@@ -17,6 +17,10 @@
  * starts up to K-1 frames early, which pays off when a save costs more than a
  * frame without picture and sound.
  *
+ * Consoles may have different limits. The one that can go back further then runs
+ * ahead of the other (kn_rb_pace_ppm), so that the slower one gets inputs in time
+ * and rarely has to correct anything. Nobody's own input waits for that.
+ *
  * Most calls in one kn_rb_run(), R = max_rollback = 12:
  *                         load  replay    save       new frame  checksum
  *   nothing predicted      0     0         0 (1)      1          0 (1)
@@ -55,7 +59,7 @@
 
 enum {
     KN_RB_DEFAULT_ROLLBACK = 12,
-    KN_RB_MAX_ROLLBACK = 24,        /* keeps unacked inputs below 64 */
+    KN_RB_MAX_ROLLBACK = KN_MAX_ROLLBACK,   /* keeps unacked inputs below 64 */
     KN_RB_DEFAULT_INTERVAL = 3,
     KN_RB_MAX_INTERVAL = 8,
     KN_RB_MAX_SLOTS = 32,
@@ -114,6 +118,7 @@ typedef enum {
 typedef struct {
     uint8_t local_slot, player_mask;    /* slots not in player_mask are CPU from frame 0 */
     uint8_t max_rollback;               /* 0 = default 12 */
+    uint8_t peer_rollback[KN_SLOTS];    /* the others' limits, 0 = the same as ours. Only for pacing */
     uint8_t save_interval;              /* K, 0 = default 3. Players may use different values */
     uint8_t sync_test;                  /* N > 0: offline sync test, see kn_rb_sync_test_tick */
     kn_pace_mode pace;
@@ -159,6 +164,7 @@ typedef struct {
     int peer_ahead[KN_SLOTS];               /* the peer's lead over us as it saw it */
     int peer_field[KN_SLOTS];               /* the packet's advantage field */
     int32_t skew[KN_SLOTS];                 /* smoothed lead over the peer, frames * 4096 */
+    int32_t delay[KN_SLOTS];                /* smoothed age of its newest input, without the lead, same unit */
 
     uint64_t sync_hash[KN_RB_MAX_SLOTS];
 } kn_rollback;
@@ -205,13 +211,17 @@ int kn_rb_confirmed_snapshot(const kn_rollback *rb, uint32_t *frame);
 int kn_rb_pop_checksum(kn_rollback *rb, uint32_t *frame, uint64_t *hash);
 
 /* Suggested change of the time per frame, in parts per million, within
- * +-30000. Positive: we are ahead, run slower. Advice only. A caller locked to
+ * +-30000. Positive: we are further ahead than planned, run slower. Advice only. A caller locked to
  * the display can add this up and hold one frame each time it reaches 1000000.
  * Ignoring negative values is fine: players ahead slow down to meet the rest. */
 int32_t kn_rb_pace_ppm(const kn_rollback *rb);
 
 /* Replays done by the last kn_rb_run; 0 if it did not roll back. */
 uint32_t kn_rb_last_depth(const kn_rollback *rb);
+
+/* Replays the next kn_rb_run will do, given what has arrived so far. Exact as
+ * long as nothing more arrives: ask before deciding what to draw. */
+uint32_t kn_rb_pending(const kn_rollback *rb);
 
 /* Replays a recorded trace on a fresh session: call for every event in order.
  * Events that are results (ROLLBACK, HASH, DESYNC) are skipped; compare them

@@ -25,5 +25,7 @@ void diag_shutdown(void) {}
 void diag_session_start(const struct diag_session *session) { (void)session; }
 void diag_session_end(const char *reason) { (void)reason; }
 void diag_pause(int on) { (void)on; }
+void diag_thread_done(void) {}
+void diag_free_memory(uint32_t kb) { (void)kb; }
 int diag_ready(void) { return 1; }
 int diag_last_run_failed(void) { return 0; }

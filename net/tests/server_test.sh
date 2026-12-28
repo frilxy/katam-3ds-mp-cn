@@ -1,18 +1,26 @@
 #!/bin/sh
 # Bots against the real Python server on loopback. Starts and stops its own
-# server for each game. Output files are reused, and removed at the end.
-#   server_test.sh <root> <bot> <port> [frames]
+# server for each game. Each run has its own folder, removed at the end, and the
+# server takes a free port, so several runs do not disturb each other.
+#   server_test.sh <root> <bot> [frames]
 set -u
-ROOT=${1:?} BOT=${2:?} PORT=${3:?} FRAMES=${4:-1800}
-OUT=${ROOT:?}/tmp/net/server_test
-mkdir -p "$OUT"
-SRV=
-trap '[ -n "$SRV" ] && kill $SRV 2>/dev/null; rm -rf "${ROOT:?}/tmp/net/server_test"' EXIT
+ROOT=${1:?} BOT=${2:?} FRAMES=${3:-1800}
+mkdir -p "$ROOT/tmp/net"
+OUT=$(mktemp -d "$ROOT/tmp/net/server_test.XXXXXX") || exit 1
+SRV= PORT=
+trap '[ -n "$SRV" ] && kill $SRV 2>/dev/null; rm -rf "${OUT:?}"' EXIT
+trap 'exit 1' HUP INT TERM
 failed=0
 
 serve() {
-    PYTHONDONTWRITEBYTECODE=1 python3 -u "$ROOT/server/katam_server.py" --port "$PORT" --bind 127.0.0.1 > "$OUT/server" 2>&1 & SRV=$!
-    sleep 0.6
+    PYTHONDONTWRITEBYTECODE=1 python3 -u "$ROOT/server/katam_server.py" --port 0 --bind 127.0.0.1 > "$OUT/server" 2>&1 & SRV=$!
+    PORT= tries=0
+    while [ -z "$PORT" ]; do
+        tries=$((tries + 1))
+        [ $tries -gt 100 ] && { echo "the server does not start:"; cat "$OUT/server"; exit 1; }
+        sleep 0.1
+        PORT=$(sed -n 's/^Listening on UDP port \([0-9][0-9]*\).*/\1/p' "$OUT/server")
+    done
 }
 stop() { kill $SRV 2>/dev/null; wait $SRV 2>/dev/null; SRV=; }
 

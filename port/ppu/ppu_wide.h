@@ -104,7 +104,8 @@ extern const size_t ppu_wide_frame_size, ppu_wide_work_size; // both need 8-byte
 void ppu_wide_begin(PpuWideFrame *f, const PpuWideScene *s);
 // Once per picture on each core that draws, with its own work.
 void ppu_wide_work_begin(PpuWideWork *w, const PpuWideFrame *f);
-// Lines y0 to y1 - 1, to out + y * stride (in pixels, even). out: 4-byte aligned.
+// Lines y0 to y1 - 1, to out + y * stride (in pixels, even). out: 4-byte aligned. With a stride of 424 or more, what lies
+// behind the 400 pixels of a line is written over.
 void ppu_wide_lines(PpuWideWork *w, const PpuWideFrame *f, int y0, int y1, uint16_t *out, size_t stride);
 
 #ifdef __cplusplus

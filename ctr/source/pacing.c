@@ -48,3 +48,16 @@ uint32_t late_delay_us(const LateStart *l) {
     uint32_t d = PACE_VBLANK_US - (uint32_t)need;
     return d > LATE_MAX_US ? LATE_MAX_US : d;
 }
+
+void leave_out_begin(LeftOut *l) {
+    l->replays = 0;
+    l->now = false;
+}
+
+bool leave_out(LeftOut *l) {
+    l->now = l->replays && l->in_row < LEFT_OUT_MAX;
+    l->in_row = l->now ? l->in_row + 1 : 0;
+    l->all += l->now;
+    if ((uint32_t)l->in_row > l->most) l->most = (uint32_t)l->in_row;
+    return l->now;
+}

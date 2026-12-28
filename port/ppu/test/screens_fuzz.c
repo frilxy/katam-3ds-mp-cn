@@ -85,6 +85,7 @@ static void registers(void) {
     now.s.layers = rnd() & (mode == 1 ? 7u : mode == 2 ? 12u : 15u);
     if (mode) now.s.layers |= now.s.turned;
     for (int i = 0; i < 2; i++) now.s.window[i] = (PpuScreenWindow){below(400), below(401), below(240), below(241)};
+    for (int i = 0; i < 2; i++) if (below(3) == 0) now.s.window[i].left = 0, now.s.window[i].right = 400; // as wide as the picture
 }
 static void sprites(void) {
     PpuWideScene *s = &now.scene;
@@ -135,6 +136,12 @@ int main(int argc, char **argv) {
         ref_screen_draw(&now.scene, &now.s, a + 8, PPU_WIDE_W);
         ppu_screen_draw(&now.scene, &now.s, b + 8, PPU_WIDE_W);
         turned += (now.s.layers & now.s.turned) != 0, two += (now.s.layers & now.s.turned) == 12;
+#ifdef TEXTURE_COLOURS
+        for (int i = 8; i < 8 + PPU_WIDE_W * PPU_WIDE_H; i++) {
+            a[i] = (uint16_t)(a[i] << 11 | (a[i] & 0x3E0) << 1 | (a[i] >> 9 & 0x3E));
+            b[i] &= 0xFFFE; // a mark may stay in the spare bit, as in bit 15 of the other colours
+        }
+#endif
         if (memcmp(a, b, sizeof a)) {
             int i = 0;
             while (a[i] == b[i]) i++;

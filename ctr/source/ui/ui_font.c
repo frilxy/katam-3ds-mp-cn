@@ -325,48 +325,55 @@ int font_draw(int tex, Font f, int x, int y, const char *s, uint16_t ink, int ed
     return font_draw_n(tex, f, x, y, s, strlen(s), ink, edge);
 }
 
-static size_t line_end(Font f, const char *s, int width) {
+static size_t line_end(Font f, const char *s, size_t len, int width) {
     size_t n = 0, good = 0;
     const int gap = gap_of(f);
     for (int w = 0;; n++) {
-        if (!s[n] || s[n] == '\n' || s[n] == ' ') {
+        if (n == len || s[n] == ' ') {
             if (w - gap <= width || !good) good = n;
             else break;
         }
-        if (!s[n] || s[n] == '\n') break;
+        if (n == len) break;
         w += advance(f, s[n]);
     }
     while (good > 1 && font_width_n(f, s, good) > width) good--; // one word wider than the line
     return good;
 }
 
-static int lines_of(Font f, const char *s, int width) { // up to the next line end
+static int lines_of(Font f, const char *s, size_t len, int width) {
     int lines = 0;
-    while (*s && *s != '\n') {
-        s += line_end(f, s, width), lines++;
-        if (*s == ' ') s++;
-    }
+    for (size_t n = 0; n < len; n += s[n] == ' ') n += line_end(f, s + n, len - n, width), lines++;
     return lines;
 }
 
-// Breaks at spaces and line ends. Returns the number of lines. Centred lines get about the same
-// length, so that no single word is left for the last one.
+// What is broken into lines as one piece: up to the next line end, or only one sentence if that is wider than the line.
+static size_t piece(Font f, const char *s, int width) {
+    const size_t len = strcspn(s, "\n");
+    if (font_width_n(f, s, len) > width)
+        for (size_t n = 0; n + 1 < len; n++)
+            if (strchr(".?!", s[n]) && s[n + 1] == ' ') return n + 1;
+    return len;
+}
+
+// Breaks at spaces and line ends. Returns the number of lines. In a centred text a new sentence begins a new line
+// unless all fits in one, and the lines get about the same length, so that no single word is left for the last one.
 int font_wrap(int tex, Font f, int x, int y, int width, int pitch, int most, bool centred, const char *s, uint16_t ink) {
     int lines = 0, use = width;
-    bool begins = true;
+    size_t len = 0;
     while (*s && lines < most) {
-        if (begins && centred && tex >= 0) {
-            int n = lines_of(f, s, width);
+        if (!len) {
+            len = centred ? piece(f, s, width) : strcspn(s, "\n");
             use = width;
+            int n = centred && tex >= 0 ? lines_of(f, s, len, width) : 0;
             for (int step = n > 1 ? 64 : 0; step; step /= 2)
-                if (use - step > width / 2 && lines_of(f, s, use - step) == n) use -= step;
+                if (use - step > width / 2 && lines_of(f, s, len, use - step) == n) use -= step;
         }
-        size_t good = line_end(f, s, use);
+        size_t good = line_end(f, s, len, use);
         if (tex >= 0) font_draw_n(tex, f, centred ? x + (width - font_width_n(f, s, good)) / 2 : x, y + lines * pitch, s, good, ink, -1);
         lines++;
-        s += good;
-        begins = *s == '\n';
-        if (*s == '\n' || *s == ' ') s++;
+        s += good, len -= good;
+        if (len && *s == ' ') s++, len--;
+        else if (!len && (*s == '\n' || *s == ' ')) s++;
     }
     return lines;
 }

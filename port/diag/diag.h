@@ -10,7 +10,8 @@ enum diag_timer { DIAG_T_FRAME, DIAG_T_SIM, DIAG_T_REPLAY, DIAG_T_SNAPSHOT, DIAG
     DIAG_T_DRAW, DIAG_T_MIX, DIAG_T_PRESENT, DIAG_T_NET, DIAG_T_IDLE, DIAG_T_COUNT };
 enum diag_counter { DIAG_C_ROLLBACK_DEPTH, DIAG_C_REPLAYED, DIAG_C_STALL, DIAG_C_PACING_US,
     DIAG_C_AUDIO_FILL, DIAG_C_AUDIO_UNDERRUN, DIAG_C_PKT_IN, DIAG_C_PKT_OUT, DIAG_C_PKT_LATE,
-    DIAG_C_PKT_LOST, DIAG_C_RTT_MS, DIAG_C_OBJECTS, DIAG_C_COUNT };
+    DIAG_C_PKT_LOST, DIAG_C_RTT_MS, DIAG_C_OBJECTS,
+    DIAG_C_WAITS_FOR, DIAG_C_UNCONFIRMED, DIAG_C_DELAY_MS, DIAG_C_SEND_EVERY, DIAG_C_LEFT_OUT, DIAG_C_NET_ERRORS, DIAG_C_COUNT };
 enum diag_event { DIAG_E_APP_STATE, DIAG_E_LOBBY, DIAG_E_ROOM, DIAG_E_DEATH, DIAG_E_BOSS,
     DIAG_E_SAVE, DIAG_E_STUB, DIAG_E_BAD_DMA, DIAG_E_ASSERT, DIAG_E_HOME, DIAG_E_SLEEP,
     DIAG_E_WIFI, DIAG_E_DESYNC, DIAG_E_CPU_SWITCH, DIAG_E_REPORT, DIAG_E_NOTE, DIAG_E_COUNT };
@@ -41,8 +42,13 @@ void diag_report(const char *reason);
  * Additions. What the arguments mean, precisely:
  *
  *  - Every function may be called before diag_init or after diag_shutdown; it does nothing.
- *  - Counters. Added up within a frame: REPLAYED, STALL, AUDIO_UNDERRUN, PKT_*. Largest of the
- *    frame: ROLLBACK_DEPTH. Smallest: AUDIO_FILL. Last value: PACING_US, RTT_MS, OBJECTS.
+ *  - Counters. Added up within a frame: REPLAYED, STALL, AUDIO_UNDERRUN, PKT_*, LEFT_OUT, NET_ERRORS.
+ *    Largest of the frame: ROLLBACK_DEPTH. Smallest: AUDIO_FILL. Last value: PACING_US, RTT_MS, OBJECTS,
+ *    WAITS_FOR, UNCONFIRMED, DELAY_MS, SEND_EVERY.
+ *  - Online game, as in kn_link_info (net/session.h). WAITS_FOR: slot whose inputs are the oldest, -1 nobody.
+ *    UNCONFIRMED: own inputs that some player has not confirmed. DELAY_MS: last round trip to the server, -1
+ *    unknown. SEND_EVERY: 1, more while the own link is slow. LEFT_OUT: INPUT packets not sent. NET_ERRORS:
+ *    failed calls of the socket.
  *  - Timers and counters used on another thread (mixer, network) join the next displayed frame.
  *  - DIAG_T_FRAME is measured by diag_frame_begin/end themselves; no need to start it. Time spent
  *    waiting for the display belongs in DIAG_T_IDLE, or every frame looks full.
@@ -55,7 +61,7 @@ void diag_report(const char *reason);
  */
 
 /* What the rollback session did, in order. net/ users: see diag_net_trace.h. */
-enum diag_step { DIAG_S_STALL, DIAG_S_HOLD, DIAG_S_ROLLBACK, DIAG_S_CPU, DIAG_S_COUNT };
+enum diag_step { DIAG_S_STALL, DIAG_S_HOLD, DIAG_S_ROLLBACK, DIAG_S_CPU };
 
 /* All of these are optional; NULL members are skipped. Called on the game thread inside
  * diag_frame_end, one per frame, only after a report was asked for. After a crash or hang they are
@@ -75,7 +81,6 @@ struct diag_config {            /* everything is copied; zero or NULL = default 
     const uint8_t *build_hash;  /* 16 bytes */
     const char *git_commit;
     const char *settings;       /* "key=value" lines; no personal data */
-    const char *app_path;       /* not used */
     const struct diag_supplier *supplier;
     uint32_t total_limit;       /* bytes on the card for all logs together, default 64 MB */
     uint32_t slow_frame_us;     /* work above this is a slow frame, default 16700 */
@@ -120,6 +125,8 @@ void diag_pause(int on);
 void diag_second_stack(const void *base, uint32_t size);
 /* Optional: last call of a thread that used diag, so its ring can be reused. */
 void diag_thread_done(void);
+/* The app's free memory that only its own thread may ask for (linear memory, which has no lock), in KB; now and then. */
+void diag_free_memory(uint32_t kb);
 void diag_step(enum diag_step kind, uint32_t local_frame, uint32_t frame, int32_t value);
 
 int diag_report_status(void);

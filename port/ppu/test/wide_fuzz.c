@@ -170,6 +170,14 @@ int main(int argc, char **argv) {
         if (pthread_create(&other, NULL, lower, &part)) return 2;
         ppu_wide_work_begin(w[0], f), ppu_wide_lines(w[0], f, 0, cut, a + 16, stride);
         pthread_join(other, NULL);
+#ifdef TEXTURE_COLOURS
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            uint16_t *c = b + 16 + (size_t)y * stride + x;
+            *c = (uint16_t)(*c << 11 | (*c & 0x3E0) << 1 | (*c >> 9 & 0x3E));
+            a[16 + (size_t)y * stride + x] &= 0xFFFE; // a mark may stay in the spare bit
+        }
+#endif
+        for (int y = 0; stride == LONG && y < H; y++) memset(a + 16 + (size_t)y * stride + W, 0x5A, 24 * sizeof *a); // may be written over
         if (memcmp(a, b, sizeof a)) {
             int q = 0;
             while (a[q] == b[q]) q++;

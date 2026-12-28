@@ -51,7 +51,7 @@ class Opening(Case):
                 self.assertEqual(router.forwards, {PORT: PORT})
                 self.assertEqual(router.rules[PORT][3], 3600)       # a limited lease
                 self.assertIn("opened UDP port 27885", self.text())
-                self.assertIn("type this address on the 3DS: 8.8.4.4", self.text())
+                self.assertIn("enter this address: 8.8.4.4", self.text())
                 said = len(self.lines)
                 self.assertEqual(opener.renew(), 1800)
                 self.assertEqual(len(self.lines), said)             # renewing is quiet
@@ -70,7 +70,7 @@ class Opening(Case):
             opener.open()
             router.public = "1.1.1.1"
             opener.renew()
-            self.assertIn("address on the 3DS: 1.1.1.1", ks.for_console(self.lines[-1]))
+            self.assertIn("enter this address: 1.1.1.1", ks.for_console(self.lines[-1]))
             self.assertNotIn("1.1.1.1", ks.for_file("\n".join(self.lines)))
 
     def test_router_that_stops_answering(self):
@@ -79,7 +79,7 @@ class Opening(Case):
         opener.open()
         router.stop()
         self.assertEqual(opener.renew(), ks.RETRY_AFTER)
-        self.assertIn("did not renew", self.lines[-1])
+        self.assertIn("didn't keep the port open", self.lines[-1])
         opener.close()
         self.assertIn("may stay open for up to an hour", self.lines[-1])
 
@@ -106,7 +106,7 @@ class Opening(Case):
                 self.assertEqual(opener.open(), ks.AGAIN_AFTER)
                 opener.close()
                 self.assertEqual(router.rules, {PORT: ["192.168.1.77", 5000, "xbox", 0]})
-                self.assertIn("refused to open the port: the port is already", self.text())
+                self.assertIn("didn't open the port: the port is already", self.text())
                 self.assertNotIn("AddPortMapping", [a[0] for a in router.actions])
 
     def test_a_rule_made_by_hand_is_used_and_left_alone(self):
@@ -136,8 +136,8 @@ class Opening(Case):
     def test_nothing_there(self):
         with FakeRouter(()) as router:
             self.assertEqual(self.opener(router).open(), ks.AGAIN_AFTER)
-        self.assertIn("does not support", self.text())
-        self.assertIn("The server works", self.text())
+        self.assertIn("can't open ports by itself", self.text())
+        self.assertIn("by hand", self.text())
 
 
 class ImperfectRouters(Case):
@@ -224,7 +224,7 @@ class ImperfectRouters(Case):
         router = self.router(set_rule=set_rule)
         self.assertIsNone(self.opener(router).open())
         self.assertEqual(router.rules, {})
-        self.assertIn("refused to open the port: it only makes permanent openings", self.text())
+        self.assertIn("didn't open the port: it only makes permanent openings", self.text())
 
     def test_endless_pcp_and_pmp_leases_are_refused(self):
         def pcp(router, data):
@@ -275,7 +275,7 @@ class ImperfectRouters(Case):
         self.assertIsNone(opener.open())
         opener.close()
         self.assertEqual(router.rules, {})
-        self.assertNotIn("does not support", self.text())
+        self.assertNotIn("can't open ports by itself", self.text())
 
     def test_new_home_address(self):
         router = self.router()
@@ -284,14 +284,14 @@ class ImperfectRouters(Case):
         places = [(None, "no network"), (("127.0.0.1", "127.0.0.9"), None)]
         opener.locate = lambda: places.pop(0)
         self.assertEqual(opener.renew(), ks.RETRY_AFTER)        # no network for a moment
-        self.assertIn("connection to the router is gone", self.lines[-1])
+        self.assertIn("No connection to the router", self.lines[-1])
         self.assertEqual(len(router.rules), 1)
         opened = []
         with mock.patch.object(ks.PortOpener, "open", lambda o: opened.append(o.place)):
             opener.renew()
         self.assertEqual(router.rules, {})                      # the old one is gone
         self.assertEqual(opened, [("127.0.0.1", "127.0.0.9")])
-        self.assertIn("home network is now 127.0.0.9", self.text())
+        self.assertIn("At home, enter this new address on the 3DS: 127.0.0.9", self.text())
         self.assertNotIn("127.0.0.9", ks.for_file("\n".join(self.lines)))
 
     def test_renewal_that_works_again(self):
@@ -304,7 +304,7 @@ class ImperfectRouters(Case):
                 self.assertEqual(opener.renew(), ks.RETRY_AFTER)
         self.assertEqual(len(self.lines), said + 1)             # not a line every minute
         self.assertEqual(opener.renew(), 1800)
-        self.assertIn("has renewed the open port", self.lines[-1])
+        self.assertIn("The port is open again", self.lines[-1])
         self.assertEqual(opener.renew(), 1800)
         self.assertEqual(len(self.lines), said + 2)
         opener.close()
@@ -342,8 +342,8 @@ class LateRouters(Case):
             opener = self.opener(router)
             router.speaks = ()
             self.assertEqual(self.attempts(opener, 1), 3)
-            self.assertIn("does not support", self.lines[0])
-            self.assertIn("forwarded by hand", self.lines[1])
+            self.assertIn("can't open ports by itself", self.lines[0])
+            self.assertIn("by hand", self.lines[1])
             self.assertIn("again every 5 minutes", self.lines[2])
             self.assertEqual(self.attempts(opener, 3), 0)       # said once, not every time
             router.speaks = ("upnp",)
@@ -358,11 +358,11 @@ class LateRouters(Case):
             now = [(None, "the network is not connected")]
             opener.locate = lambda: now[0]
             self.assertEqual(self.attempts(opener, 1), 3)
-            self.assertIn("Cannot open the port: the network is not connected", self.lines[0])
+            self.assertIn("Can't open the port: the network is not connected", self.lines[0])
             self.assertEqual(self.attempts(opener, 3), 0)
             now[0] = (place, None)
             self.opens(opener, router)
-            self.assertNotIn("home network is now", self.text())
+            self.assertNotIn("this new address", self.text())
             opener.close()
             self.assertEqual(router.rules, {})
 
@@ -376,7 +376,7 @@ class LateRouters(Case):
             router.rules.clear()
             router.speaks = ()
             self.attempts(opener, 1)
-            self.assertEqual(self.text().count("home network is now 127.0.0.1"), 1)
+            self.assertEqual(self.text().count("At home, enter this new address on the 3DS: 127.0.0.1"), 1)
             self.assertEqual(self.attempts(opener, 3), 0)
             router.speaks = ("upnp",)
             self.opens(opener, router)
@@ -391,7 +391,7 @@ class LateRouters(Case):
             router.speaks = ("upnp",)
             router.set_rule(PORT, "192.168.1.77", 5000, "xbox", 0)
             self.assertEqual(self.attempts(opener, 2), 1)
-            self.assertIn("refused to open the port: the port is already", self.lines[-1])
+            self.assertIn("didn't open the port: the port is already", self.lines[-1])
             router.rules.clear()
             self.opens(opener, router)
             opener.close()
@@ -464,12 +464,12 @@ class Routes(unittest.TestCase):
 class OutsideAddress(Case):
     def test_addresses(self):
         for ip, expected in (
-                ("8.8.8.8", "type this address on the 3DS: 8.8.8.8"),
-                ("100.64.0.1", "shares one public address"), ("100.127.9.9", "CANNOT"),
-                ("192.168.1.2", "Another router"), ("10.0.0.1", "CANNOT"),
-                ("172.20.0.1", "CANNOT"), ("169.254.1.1", "CANNOT"), ("127.0.0.1", "CANNOT"),
-                ("224.0.0.1", "CANNOT"), ("0.0.0.0", "did not say"), ("", "did not say"),
-                (None, "did not say"), ("1.2.3", "did not say"), ("evil\nline", "did not say")):
+                ("8.8.8.8", "enter this address: 8.8.8.8"),
+                ("100.64.0.1", "shares one public address"), ("100.127.9.9", "CAN'T connect"),
+                ("192.168.1.2", "Another router"), ("10.0.0.1", "CAN'T connect"),
+                ("172.20.0.1", "CAN'T connect"), ("169.254.1.1", "CAN'T connect"), ("127.0.0.1", "CAN'T connect"),
+                ("224.0.0.1", "CAN'T connect"), ("0.0.0.0", "didn't give"), ("", "didn't give"),
+                (None, "didn't give"), ("1.2.3", "didn't give"), ("evil\nline", "didn't give")):
             with self.subTest(ip):
                 self.assertIn(expected, ks.for_console("\n".join(ks.describe_outside(ip))))
 
@@ -481,7 +481,7 @@ class OutsideAddress(Case):
     def test_missing_address_still_opens(self):
         with FakeRouter(("upnp",), twist="no address") as router:
             self.assertTrue(self.opener(router).open())
-        self.assertIn("did not say what its public address is", self.text())
+        self.assertIn("didn't give its public address", self.text())
 
 
 class HostileRouters(Case):
@@ -504,7 +504,7 @@ class HostileRouters(Case):
                                  else ks.AGAIN_AFTER, twist)
                 opener.close()
                 self.assertLess(time.monotonic() - begin, 4, twist)
-                self.assertIn(refused.get(twist, "does not support"), "".join(lines), twist)
+                self.assertIn(refused.get(twist, "can't open ports by itself"), "".join(lines), twist)
                 self.assertNotIn("6.6.6.6", "".join(lines))
                 time.sleep(0.03)
                 self.assertEqual((router.elsewhere, router.rules), (0, {}), twist)
@@ -530,7 +530,7 @@ class HostileRouters(Case):
             lines = []
             with FakeRouter((case[0],), twist=case[1]) as router:
                 self.assertEqual(self.opener(router, lines).open(), ks.AGAIN_AFTER, case)
-                self.assertIn("does not support", "".join(lines), case)
+                self.assertIn("can't open ports by itself", "".join(lines), case)
         at_once(check, (("pcp", "pcp wrong nonce"), ("pcp", "pmp short"), ("pmp", "pmp short"),
                         ("pmp", "pmp garbage"), ("pcp", "pmp wrong sender"),
                         ("pmp", "pmp wrong sender"), ("pmp", "zero lifetime")))
@@ -605,7 +605,7 @@ class WholeProgram(unittest.TestCase):
                         s.settimeout(2)
                         s.sendto(hello(1), ("127.0.0.1", server.port))      # at once
                         self.assertEqual(s.recv(2048)[5], WELCOME)
-                        self.wait_for(lambda: "The server works" in server.text(), "the result")
+                        self.wait_for(lambda: "by hand" in server.text(), "the result")
                         s.sendto(hello(2), ("127.0.0.1", server.port))      # and afterwards
                         while s.recv(2048)[5] != WELCOME:
                             pass
@@ -617,7 +617,7 @@ class WholeProgram(unittest.TestCase):
     def test_broken_helper(self):
         server = Server("--open-port", "--test-router", "nonsense")
         try:
-            self.wait_for(lambda: "Could not ask the router" in server.text(), "the message")
+            self.wait_for(lambda: "Couldn't ask the router" in server.text(), "the message")
             with udp_socket() as s:
                 s.settimeout(2)
                 s.sendto(hello(1), ("127.0.0.1", server.port))

@@ -5,7 +5,7 @@ it is switched on in the settings (and `diag_config.dev_link` is set).
 
 ## Safety
 
-- The link only reads: the live log, problem reports with their pictures and state, and `speedtest.txt`. The
+- The link only reads: the live log, problem reports with their pictures and state, the whole log of every online game, and the results of the speed test. The
   computer can choose from where on it wants a reported file. No message writes a file on the console, runs
   something or changes the game. The console itself writes `link.key` and renames the marker of a file that
   was sent.
@@ -97,7 +97,7 @@ from 0. A body has at most 32,832 bytes. Any error ends the connection; the cons
 | 3 OFFER | u32 number, u32 size, u8 still open, u8 length, name |
 | 4 DATA | u32 number, u32 offset, bytes (at most 16,384) |
 | 5 DONE | u32 number, u32 size, SHA-256 of the whole file |
-| 6 TEXT | the speed test's result, `speedtest.txt` next to the diagnostics folder, at most 32,768 bytes |
+| 6 TEXT | one result of the speed test, at most 32,768 bytes: `speedtest.txt`, `speedtest-old.txt` (slowed down to an Old 3DS) or `speedtest-old3ds.txt` (on one), next to the diagnostics folder. Each has a message of its own, when it is new to this connection |
 | 7 PING | every 5 s |
 
 | Computer to console | Body |

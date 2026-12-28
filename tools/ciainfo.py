@@ -3,6 +3,8 @@
 usage: ciainfo.py FILE.cia   (unencrypted homebrew only)"""
 import struct, sys
 
+import app_version
+
 d = open(sys.argv[1], "rb").read()
 up = lambda n: (n + 63) & ~63
 hdr, _, _, cert, tik, tmd, meta, size = struct.unpack_from("<IHHIIIIQ", d)
@@ -12,6 +14,8 @@ ncch = tmd_at + up(tmd)
 assert d[ncch + 0x100:ncch + 0x104] == b"NCCH", "content is encrypted or missing"
 ex = ncch + 0x200
 print("title id        %016x" % struct.unpack_from(">Q", d, tik_at + 0x1DC)[0])
+version = struct.unpack_from(">H", d, tmd_at + 0x140 + 0x9C)[0]
+print("title version   %d, shown as %s" % (version, app_version.text(version)))
 print("product code   ", d[ncch + 0x150:ncch + 0x160].rstrip(b"\0").decode())
 print("name           ", d[ex:ex + 8].rstrip(b"\0").decode())
 print("stack size      0x%x" % struct.unpack_from("<I", d, ex + 0x1C)[0])

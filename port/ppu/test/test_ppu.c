@@ -221,6 +221,7 @@ static void random_state(uint64_t seed) {
         set(0x2C + b * 16, y); set(0x2E + b * 16, y >> 16);
     }
     set(0x40, edge() << 8 | edge()); set(0x42, edge() << 8 | edge());
+    for (uint32_t n = 0; n < 2; n++) if (chance(20)) set(0x40 + n * 2, 240); // as wide as the picture
     set(0x44, edge() << 8 | edge()); set(0x46, edge() << 8 | edge());
     if (chance(50)) set(0x44, below(80) << 8 | (80 + below(100)));
     set(0x48, rnd()); set(0x4A, rnd()); set(0x4C, rnd());

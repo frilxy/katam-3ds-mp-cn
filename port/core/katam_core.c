@@ -15,6 +15,7 @@
 
 void sub_08031C70(u8);
 void sub_08031CD4(void);
+void sub_08138F68(void);
 
 #ifdef __3DS__
 // Dividing by zero gives 0 on the cartridge. The compiler's library would give the largest number.
@@ -23,7 +24,6 @@ int __aeabi_idiv0(int unused) { return 0; }
 
 struct KatamSession gKatam;
 bool8 gKatamOriginalSearch; // tests only
-bool8 gKatamReplay;
 
 void KatamBoot(const uint8_t *sram, uint32_t len)
 {
@@ -33,6 +33,40 @@ void KatamBoot(const uint8_t *sram, uint32_t len)
         memcpy((void *)GBA_SRAM_BASE, sram, len < GBA_SRAM_SIZE ? len : GBA_SRAM_SIZE);
     KatamLatchKeys(0);
     KatamGameBoot();
+}
+
+static void AwayWithEverything(void) // the start-up screen, mostly
+{
+    gPortSession = FALSE;
+    gPortCpuSlots = 0;
+    TasksDestroyInPriorityRange(0, 0xFFFF);
+    gUnk_03003A04 = gUnk_03003790; // and with the copies it asked for, as in sub_08020298
+    gUnk_030068B0 = 0;
+    gUnk_03006078 = gUnk_030039A4;
+    while (PortSweep(1)) // what an earlier session kept
+        ;
+    VramResetHeapState();
+    EwramInitHeap();
+}
+
+void KatamStartMenu(void)
+{
+    memset(&gKatam, 0, sizeof gKatam);
+    AwayWithEverything();
+    sub_08138B44(); // the page with the files: it reads all three and works out the percentages
+    AwayWithEverything();
+    // What choosing the first one does, sub_0813CA24
+    if (gUnk_0203ACB0[0] < 0)
+        gUnk_0203ACB0[0] = 0;
+    if (WriteSaveSectionByID(SAVE_BUFFER_TYPE_WORLD_PROPS, 0)) { // despite the name: load
+        ClearSaveBuffer(SAVE_BUFFER_TYPE_WORLD_PROPS);
+        UpdateSaveBufferByOffset(SAVE_BUFFER_TYPE_WORLD_PROPS, 0);
+    }
+    gSaveID = 0;
+    gKatam.menu = TRUE;
+    sub_08138F68();
+    gKatam.menu_begun = TRUE;
+    gBldRegs.bldCnt = BLDCNT_TGT1_ALL | BLDCNT_EFFECT_DARKEN; // out of the black, not out of the white
 }
 
 // What the lobby does once everybody is ready, minus the cable.
@@ -48,17 +82,7 @@ void KatamStartSession(uint8_t player_mask, uint8_t local_slot, uint32_t seed)
     gKatam.player_mask = player_mask;
     gKatam.local_slot = local_slot;
 
-    // Away with the start-up screen.
-    gPortSession = FALSE;
-    gPortCpuSlots = 0;
-    TasksDestroyInPriorityRange(0, 0xFFFF);
-    gUnk_03003A04 = gUnk_03003790; // and with the copies it asked for, as in sub_08020298
-    gUnk_030068B0 = 0;
-    gUnk_03006078 = gUnk_030039A4;
-    while (PortSweep(1)) // what an earlier session kept
-        ;
-    VramResetHeapState();
-    EwramInitHeap();
+    AwayWithEverything();
     EwramMalloc(0x1000); // stays: FindHolders in the port's tools/portify.py needs addresses above this
     memset(gBgPalette, 0, sizeof(gBgPalette));
     memset(gObjPalette, 0, sizeof(gObjPalette));
@@ -125,6 +149,23 @@ void PortSessionOver(void)
     gKatam.over = gKatam.online;
 }
 
+void PortTitle(void)
+{
+    gKatam.over = gKatam.online || gKatam.menu;
+}
+
+u8 PortMenuLeft(void)
+{
+    if (gKatam.menu)
+        gKatam.over = TRUE;
+    return gKatam.menu;
+}
+
+u8 PortMenuRow(void)
+{
+    return gKatam.menu && !gKatam.menu_begun ? 0 : 2;
+}
+
 u16 PortPressedKeys(void)
 {
     u16 keys = 0, i;
@@ -144,7 +185,6 @@ uint8_t KatamSessionOver(void)
 
 void KatamFrame(const uint16_t keys[KATAM_PLAYERS], uint8_t cpu_mask, uint32_t flags)
 {
-    gKatamReplay = !!(flags & KATAM_REPLAY);
     // From the snapshot, so it is the same on every console and in every replay.
     gPortSession = gKatam.online;
     gPortCpuSlots = gKatam.online ? cpu_mask | ~gKatam.player_mask : 0;
@@ -154,12 +194,13 @@ void KatamFrame(const uint16_t keys[KATAM_PLAYERS], uint8_t cpu_mask, uint32_t f
     KatamLatchKeys(gKatam.online ? 0 : keys[0]);
     if (gKatam.online)
         SetSlotKeys(keys, cpu_mask);
+    // HBlank transfers and line interrupts always run; only the pixels are optional, and in ppu_wide_game.c the list of
+    // sprites for them.
+    PortSetRenderEnabled(!(flags & KATAM_NO_VIDEO));
     KatamGameLoopOnce();
     if (gKatam.online && gKatam.frame % 8 == 0 && !gInGameInterludeTask) // no menus with sprites of the local view
         PortSweep(0);
     PortVBlankEnd();
-    // HBlank transfers and line interrupts always run; only the pixels are optional.
-    PortSetRenderEnabled(!(flags & KATAM_NO_VIDEO));
     PortRenderFrame();
     gKatam.frame++;
 }

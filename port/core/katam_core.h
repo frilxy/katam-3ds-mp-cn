@@ -11,7 +11,6 @@ extern "C" {
 
 enum {
     KATAM_NO_VIDEO = 1,
-    KATAM_REPLAY = 2, // this frame has run before: report no events
 };
 
 // Once, after the ROM is in place and PortMemInit() has run. sram may be NULL.
@@ -20,6 +19,11 @@ void KatamBoot(const uint8_t *sram, uint32_t sram_len);
 // After KatamBoot(). Starts play for up to four people without the link-cable lobby.
 // player_mask: bit s = slot s is a person. The other slots are CPU from frame 0.
 void KatamStartSession(uint8_t player_mask, uint8_t local_slot, uint32_t seed);
+
+// After KatamBoot(). Begins on the page that has START GAME, as if the first of the three files had been chosen, without
+// the title screen and without the page with the files. Going back there, erasing the file and the title screen after
+// the ending are where play is over then, see KatamSessionOver().
+void KatamStartMenu(void);
 
 // One GBA frame. Outside a session only keys[0] counts and cpu_mask is ignored.
 void KatamFrame(const uint16_t keys[KATAM_PLAYERS], uint8_t cpu_mask, uint32_t flags);

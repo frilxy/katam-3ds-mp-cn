@@ -1,19 +1,25 @@
 0 fight 918 7 3
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
-50 START
-60 wait game
-2000 shot game 50_dark_mind
-7900 shot game 51_dark_mind
-7950 stats
-8010 hold ZL+ZR+START+SELECT
-8014 hold -
-8040 touch 175 225
-8080 touch 82 210
-8090 wait online
-8170 B
-8180 wait main
-8190 START
+50 A
+51 wait saves
+59 A
+60 wait lobby
+75 START
+85 wait game
+2025 shot game 50_dark_mind
+7925 shot game 51_dark_mind
+7975 stats
+8035 hold ZL+ZR+START+SELECT
+8039 hold -
+8065 touch 175 225
+8105 touch 95 145
+8115 wait online
+8195 B
+8202 B
+8205 wait main
+8215 START

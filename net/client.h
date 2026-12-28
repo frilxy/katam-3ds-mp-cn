@@ -39,6 +39,7 @@ typedef struct {
         struct {
             uint32_t seed;
             uint8_t my_slot, player_mask;
+            const uint8_t *max_rollback;    /* everybody's, KN_SLOTS of them */
             const uint8_t *save;
             uint32_t save_len;
         } start;
@@ -51,6 +52,7 @@ typedef struct {
 typedef struct {
     uint8_t rom_sha1[20], build_hash[16];
     char tag[KN_TAG_MAX + 1];
+    uint8_t max_rollback;           /* what we tell the others we can do, 1..KN_MAX_ROLLBACK */
     uint8_t *save_buf;              /* KN_SAVE_MAX bytes, must outlive the client */
     void (*send)(void *send_user, const uint8_t *data, size_t len);
     void *send_user;
@@ -75,9 +77,9 @@ typedef struct {
     uint32_t nonce;
     uint64_t token;
     uint8_t slot;                   /* KN_SLOT_NONE until welcomed */
-    uint32_t last_rx, last_hello, last_ping, last_request;
+    uint32_t last_rx, last_hello, last_ping, last_request, asked_at;    /* asked_at: the first PING since the last PONG */
     unsigned hellos, answers;       /* HELLOs sent, WELCOMEs and REFUSEs received */
-    int ping_sent, request_sent;
+    int ping_sent, unanswered, request_sent;
 
     int have_lobby;
     kn_lobby_msg lobby;
@@ -92,7 +94,7 @@ typedef struct {
     char refuse_text[KN_TEXT_MAX + 1];
 
     int have_rtt;
-    uint32_t rtt_ms;
+    uint32_t rtt_ms, last_rtt;      /* smoothed; the last one as measured */
 
     uint32_t save_len, save_crc;
     unsigned chunk_total, chunk_done, chunk_next;
@@ -105,12 +107,12 @@ typedef struct {
     int save_ready, ack_due;
 
     uint32_t game_id;
-    uint8_t player_mask, dropped_mask;
+    uint8_t player_mask, dropped_mask, gone_reason[KN_SLOTS];
     int desync;                     /* 1 once the server reported one */
     kn_desync_msg desync_info;
 } kn_client;
 
-/* Returns 0, or -1 for an invalid nametag or missing callback/buffer. */
+/* Returns 0, or -1 for an invalid nametag or rollback limit, or a missing callback/buffer. */
 int kn_client_init(kn_client *c, const kn_client_config *cfg);
 
 /* Starts joining. nonce must be different for every attempt (use a random value). */
@@ -143,7 +145,16 @@ uint8_t kn_client_present(const kn_client *c);      /* bit per occupied slot */
 const char *kn_client_tag(const kn_client *c, int slot);    /* "" if empty */
 const kn_client_stats *kn_client_get_stats(const kn_client *c);
 int kn_client_rtt_ms(const kn_client *c);           /* to the server; -1 if unknown */
+/* The last round trip as measured, -1 if unknown. */
+int kn_client_delay_ms(const kn_client *c);
+/* How long the way to the server or back has been dead: 0 to a few hundred on a good link, over
+ * 1000 = trouble of this console's own connection. Counts from the last packet heard and from
+ * the last answered PING, so it also shows if only our packets get lost. */
+uint32_t kn_client_silent_ms(const kn_client *c, uint32_t now_ms);
+void kn_client_ping_soon(kn_client *c);     /* the next kn_client_update() sends a PING */
+int kn_client_ping_ms(const kn_client *c, int slot);    /* the same for any player; -1 if unknown or empty */
 void kn_client_save_progress(const kn_client *c, unsigned *done, unsigned *total);
+int kn_client_gone(const kn_client *c, int slot);       /* why it left the running game: kn_gone_reason, or -1 */
 /* Plain text for the final states; "" otherwise. */
 const char *kn_client_error_text(const kn_client *c);
 

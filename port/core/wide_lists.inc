@@ -70,6 +70,7 @@ void PortSolidAdd(struct Object *o, unsigned room)
 }
 
 #define HERE 0x40000000 // of ObjectBase.unkC
+#define BEGUN 0x20000000 // the same: has begun what it does, or was hit, and never waits again
 static int InView(const struct ObjectBase *b, int x, int y, int around, int players)
 {
     int i;
@@ -91,6 +92,8 @@ int PortHere(struct Object *o)
 
     if (!PORT_WIDE(&gCurLevelInfo[PortLevel(b->unk56)]))
         return 1;
+    if (b->unkC & BEGUN)
+        return 1;
     // The original's removal: 48 pixels around, some by their first place too.
     if (b->unkC & HERE && !(b->flags & 0x2000000) && !InView(b, b->x >> 8, b->y >> 8, 48, gNumKirbys)
         && !(b->unkC & 0x100 && t && InView(b, t->x, t->y, 48, gNumKirbys)))
@@ -98,6 +101,17 @@ int PortHere(struct Object *o)
     if (InView(b, b->x >> 8, b->y >> 8, 0, gNumHumanPlayers))
         b->unkC |= HERE; // came by itself
     return !!(b->unkC & HERE);
+}
+
+// Only the beginning waits. Who has begun to fall, to aim or to come down goes on until he is removed, 48 pixels outside
+// the picture like everybody. Else he would stop in sight as soon as the original view has moved away.
+int PortBegin(struct Object *o)
+{
+    if (!PortHere(o))
+        return 0;
+    if (PORT_WIDE(&gCurLevelInfo[PortLevel(o->base.unk56)]))
+        o->base.unkC |= BEGUN;
+    return 1;
 }
 
 // Marks what the original would create now for a player: all around his view when a room is entered or the view jumps,
@@ -232,11 +246,18 @@ int PortWaits(struct Object *o)
 
     if (o->type >= OBJ_SMALL_FOOD && o->type <= OBJ_INVINCIBLE_CANDY && PORT_WIDE(&gCurLevelInfo[PortLevel(o->base.unk56)]))
         PortHere(o); // in time, before a Snooter holds it
+    // Hit, frozen, inhaled or eaten while it waited: from then on it goes on like any other, or it would stand there
+    // without health.
+    if (o->type <= 0x37 && (o->base.flags & 0x1000000 || o->base.unkC & 0x400 || o->unk80 <= 0)
+        && PORT_WIDE(&gCurLevelInfo[PortLevel(o->base.unk56)])) {
+        o->base.unkC |= BEGUN;
+        return 0;
+    }
     if (o->type >= OBJ_MR_FROSTY && o->type <= OBJ_DARK_META_KNIGHT_W8) // 0x200: cannot be touched yet; the room's own, not a part made in the fight
         return o->base.flags & 0x200 && o->objTemplate && (uintptr_t)o->objTemplate >> 25 == 0x08000000 >> 25 && !PortHere(o);
     if (o->type != OBJ_PRANK && o->type != OBJ_LASER_BALL && o->type != OBJ_SNOOTER_1)
         return 0;
-    if (PortHere(o))
+    if (PortBegin(o))
         return 0;
     if (o->type != OBJ_SNOOTER_1)
         return 1;

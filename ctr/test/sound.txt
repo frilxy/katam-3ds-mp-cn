@@ -1,25 +1,30 @@
+0 title
 35 route route2.txt
 50 A
-51 wait game
-400 stats
-600 X
-700 X
-800 X
-1100 stats
-1200 warp 101 3 7
-1400 stats
-1500 warp 144 4 4
-1800 stats
-1850 event home
-1853 event back
-1950 event lid
-1953 event open
-2100 stats
-2110 warp 101 3 7
-2400 stats
-2410 hold ZL+ZR+START+SELECT
-2414 hold -
-2430 touch 175 225
-2470 touch 82 210
-2480 wait main
-2490 START
+51 wait saves
+59 A
+60 wait game
+409 stats
+609 picture classic_1.5x
+709 picture classic_1x
+809 picture wide
+1109 stats
+1209 warp 101 3 7
+1409 stats
+1509 warp 144 4 4
+1809 stats
+1859 event home
+1862 event back
+1959 event lid
+1962 event open
+2109 stats
+2119 warp 101 3 7
+2409 stats
+2419 hold ZL+ZR+START+SELECT
+2423 hold -
+2439 touch 175 225
+2479 touch 95 145
+2489 wait saves
+2499 B
+2500 wait main
+2510 START

@@ -130,14 +130,17 @@ $(call obj,$(ORIG)): $(O)/obj/%.s.o: $(R)/%.s $(O)/gen/symbols.inc $(HERE)/venee
 	@awk -v glue="$(GLUE)" -v symbols=$(O)/gen/symbols.inc -f $(HERE)/veneers.awk $< $< > $(O)/gen/$(notdir $<)
 	@cd $(DEC) && $(AS) -g -mcpu=arm7tdmi -mthumb-interwork -I. $(O)/gen/$(notdir $<) -o $@
 
-# The wide view puts functions of its own in front of these two; see port/ppu/ppu_wide_game.h.
-$(call obj,$(WEB)/port-src/src/sprite.c): EXTRA += -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8
+# The wide view puts functions of its own in front of these three; see port/ppu/ppu_wide_game.h.
+$(call obj,$(WEB)/port-src/src/sprite.c): EXTRA += -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8 -DDrawToOamBuffer=GameDrawToOamBuffer
 
 # app.c times the drawing.
 $(call obj,$(SESSION)): EXTRA += -DPortRenderFrame=CtrRenderFrame
 
-# BGR555 is what app_framebuffer() promises.
-$(call obj,$(PPU)): EXTRA := -DPPU_FORMAT=1 -DPPU_PORT_RGBA32=0
+# The texture's colours but for the alpha bit, so that only the order of the pixels has to change. app.c says so.
+COLOURS ?= 2
+CFLAGS += -DPPU_FORMAT=$(COLOURS)
+$(call obj,$(PPU)): EXTRA := -DPPU_PORT_RGBA32=0
+$(call obj,$(PPU) $(HERE)/app.c): $(HERE)/Makefile # all of them have to agree on the colours
 
 # What lies around small rooms and screens. These take long to make, so they are not made here. Without them
 # everything compiles and shows less: a warning, and with RELEASE=1 an error.
@@ -203,7 +206,7 @@ $(HOST)/psgtest: $(HERE)/test/psg_test.c $(HERE)/psg.c $(HERE)/psg.h
 COREOBJ := $(filter-out %/port-src/src/main.o $(addprefix %/platform/,main.o m4a_mixer.o audio.o audio_out.o web/host_web.o \
     web/audio_out_web.o web/sram_web.o),\
     $(shell find $(WEB)/obj -name '*.o')) $(filter-out %/bios_math.o,$(wildcard $(R)/build/core/*.o)) # bios.c includes that one
-SNDEXP := _app_menu_sound_begin _app_menu_sound_play _app_menu_sound_block _app_menu_sound_end _SndRunning _SndTake _SndSampled _SndMix _SndStarts _SndCalls _SndCount _SndDo _KatamHashRegionCount _NodeHash _NodeBoot _NodeWarp _NodeFramebuffer _gPortWideView \
+SNDEXP := _app_menu_sound_begin _app_menu_sound_play _app_menu_sound_block _app_menu_sound_end _SndRunning _SndTake _SndSampled _SndMix _SndStarts _SndCalls _SndCount _SndDo _KatamHashRegionCount _NodeHash _NodeBoot _KatamStartMenu _NodeWarp _NodeFramebuffer _gPortWideView \
     _KatamStartSession _KatamFrame _KatamStateSize _KatamStateSave _KatamStateLoad _malloc _free
 WRAP := PsgRender m4aSongNumStart m4aSongNumStartOrChange m4aSongNumStop m4aSongNumContinue MPlayStart MPlayStop m4aMPlayAllStop \
     m4aMPlayFadeIn m4aMPlayFadeOut m4aMPlayVolumeControl m4aSoundVSyncOff m4aSoundVSyncOn m4aSoundInit m4aSoundMode m4aSoundMain

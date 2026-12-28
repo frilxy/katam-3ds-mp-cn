@@ -14,22 +14,30 @@
 700 UP
 710 UP
 720 A
-721 wait game
-800 hold ZL+ZR+START+SELECT
-804 hold -
-820 touch 175 225
-860 touch 238 210
-900 touch 175 225
-940 touch 82 210
-950 wait main
-1060 DOWN
-1070 A
-1071 wait online
-1080 B
-1081 wait main
+721 wait saves
+729 A
+730 wait game
+809 hold ZL+ZR+START+SELECT
+813 hold -
+829 touch 175 225
+869 touch 215 145
+909 touch 175 225
+949 touch 95 145
+959 wait saves
+969 B
+970 wait main
+1080 DOWN
 1090 A
-1091 wait online
-1100 B
-1101 wait main
-1110 UP
-1130 START
+1098 A
+1099 wait online
+1108 B
+1116 B
+1117 wait main
+1126 A
+1134 A
+1135 wait online
+1144 B
+1152 B
+1153 wait main
+1162 UP
+1182 START

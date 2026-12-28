@@ -8,6 +8,7 @@ and needs no ROM. `Relay` holds all protocol rules and touches no socket, clock 
 random source of its own; `serve` connects it to a real UDP socket.
 """
 import argparse
+import collections
 import errno
 import hmac
 import ipaddress
@@ -35,40 +36,44 @@ except ImportError:  # not macOS or Linux
 
 DEFAULT_PORT = 27885
 MAGIC = b"KAMP"
-VERSION = 1
+VERSION = 2
 MAX_DATAGRAM = 1200
 MAX_PLAYERS = 4
 SERVER_SLOT = 0xFF
 
 (HELLO, WELCOME, REFUSE, LOBBY, PING, PONG, START_REQ, SAVE_CHUNK, SAVE_ACK, START,
- START_ACK, INPUT, DROP, DROP_ACK, CHECKSUM, DESYNC, BYE) = range(1, 18)
+ START_ACK, INPUT, DROP, DROP_ACK, CHECKSUM, DESYNC, BYE, INPUTS) = range(1, 19)
 
 (BAD_VERSION, WRONG_ROM, WRONG_BUILD, SESSION_FULL, GAME_STARTED, BAD_NAMETAG) = range(1, 7)
 REFUSE_TEXT = {
-    BAD_VERSION: "Server and game use different protocol versions",
-    WRONG_ROM: "Your ROM is not the same as the other players' ROM",
-    WRONG_BUILD: "Your game build is not the same as the other players'",
-    SESSION_FULL: "The session is full (4 players)",
+    BAD_VERSION: "The game has a different version than the server",
+    WRONG_ROM: "Different ROM than the other players",
+    WRONG_BUILD: "Different version than the other players",
+    SESSION_FULL: "The game is full",
     GAME_STARTED: "The game has already started",
-    BAD_NAMETAG: "That nametag is not allowed",
+    BAD_NAMETAG: "That name isn't allowed",
 }
 
 IN_LOBBY, SENDING_SAVE, IN_GAME = 0, 1, 2
-SERVER_CLOSED, TIMED_OUT = 0, 1             # BYE reasons, server to client
+# BYE reasons, server to client. BEHIND: no new inputs. TOO_LATE: the slot was gone. UNKNOWN: this
+# server never saw that client, so it was restarted.
+SERVER_CLOSED, TIMED_OUT, BEHIND, SAVE_STALLED, TOO_LATE, UNKNOWN = range(6)
+# Reasons in DROP. The first three are the client's own BYE reasons.
+GONE_LEFT, GONE_APP_CLOSED, GONE_ERROR, GONE_TIMED_OUT, GONE_BEHIND = range(5)
 LEFT_TEXT = {1: "closed the game", 2: "left because of an error"}   # client to server
 
 HEADER = struct.Struct("<4sBBBBQ")
-S_HELLO = struct.Struct("<I20s16sB12s")
+S_HELLO = struct.Struct("<I20s16sB12sB")
 S_WELCOME = struct.Struct("<IBB")
 S_REFUSE = struct.Struct("<IBB64s")
-S_LOBBY = struct.Struct("<IBBBB" + "B12s" * MAX_PLAYERS)
+S_LOBBY = struct.Struct("<IBBBB" + "B12s" * MAX_PLAYERS + "%dHI" % MAX_PLAYERS)
 S_U32 = struct.Struct("<I")
 S_START_REQ = struct.Struct("<II")
 S_CHUNK = struct.Struct("<IIHHH")
 S_SAVE_ACK = struct.Struct("<I16s")
-S_START = struct.Struct("<IIB3xI")
+S_START = struct.Struct("<IIB3xI4B")
 S_INPUT = struct.Struct("<II4IbB")
-S_DROP = struct.Struct("<IIIBB")
+S_DROP = struct.Struct("<IIIBBB")
 S_DROP_ACK = struct.Struct("<IB")
 S_CHECKSUM = struct.Struct("<IIQ")
 S_DESYNC = struct.Struct("<IIB3x4Q")
@@ -92,21 +97,49 @@ INPUT_HEAD = HEAD + S_INPUT.size
 CHUNK_SIZE = 1024
 MAX_SAVE = 131072
 MAX_KEYS = 64            # inputs in one packet
-MAX_AHEAD = 32           # frames ahead of the slowest other player; a console stops at 12
+MAX_ROLLBACK = 24        # highest limit a console may announce
+MAX_AHEAD = 32           # frames ahead of the slowest other player; a console stops at its limit
 KEEP_FRAMES = 1024       # inputs kept per player, to check repeats against
 MAX_CHECKSUMS = 32       # unmatched checksums kept per player
 
 TICK_EVERY = 0.010
 LOBBY_EVERY = 0.250
 PING_EVERY = 1.0
+MAX_PINGS = 32           # unanswered PINGs remembered per player
+PING_UNKNOWN = 0xFFFF   # in LOBBY
 RESEND_EVERY = 0.100     # START, DROP and DESYNC
 DESYNC_COPIES = 10
 BYE_EVERY = 0.020
 BYE_COPIES = 3
+BYE_AGAIN = 0.5          # and again, if a removed client still sends after so long
+MAX_REMOVED = 8          # removed clients remembered for that
 CLOSE_WITHIN = 0.060     # longest delay on exit, to tell the players
 CHUNK_RESEND = 0.500     # longer than an overseas round trip
-TIMEOUT = 5.0
-STALL = 15.0             # without progress, while the others wait for it
+TIMEOUT = 12.0           # a console can be without Wi-Fi for several seconds
+LOBBY_TIMEOUT = 5.0      # for a silence that began in the lobby: it must not delay the start
+
+# Slow connections: see Forwarding.
+TICK = 1 / 60
+REPEAT_TICKS = 12        # longest wait between repeats without news
+STEPS = (1, 2, 4, 8, 12) # ticks between packets for a player whose connection is jammed
+JAMMED = 0.200           # an answer this much later than the fastest one: a queue on the way
+STUCK = 0.500            # the same for confirmations of INPUTs, which loss delays as well
+SILENCE = 0.250          # nothing heard for so long: the connection was gone, not jammed
+PING_AGAIN = 0.250       # PINGs follow each other this fast while an answer is late
+CALM = 1.0               # without a late answer for so long: send more often again...
+CALM_MAX = 32.0          # ...later each time, if that brings the queue back...
+CALM_AGAIN = 5.0         # ...within this time
+SLOW_LOG_EVERY = 60.0    # say so at most this often per player
+FREE_STEPS = 2           # up to this step at once; further only if the game is slow as well:
+SLOW = 0.85              # share of the full speed...
+SLOW_FOR = 1.5           # ...during this time
+SAME = 0.080             # late answers that differ by less than this from the start: no queue, the
+SAME_ANSWERS = 4         # way is just longer now. So many after the first one decide it
+DECIDED = 2.0            # after this time they can no longer
+NEW_ROUTE = 10.0         # the same, if sending less did not help for so long
+# Without progress, while the others wait for it. Well above TIMEOUT, so that whoever was silent for
+# so long still has time to catch up.
+STALL = 25.0
 HOLD_SLOT = 2.0          # how long a slot waits for the first packet with the token
 MAX_JOINING = 2048       # clients remembered that have not sent one yet
 NEVER = float("-inf")
@@ -147,10 +180,178 @@ def chunk_count(save_len):
     return (save_len + CHUNK_SIZE - 1) // CHUNK_SIZE
 
 
+class Forwarding:
+    """Decides which INPUTs one player gets, and when.
+
+    Every INPUT holds all inputs that are not confirmed yet, so leaving one out loses nothing: a
+    later one repeats them, and its sender goes on sending until they are confirmed. If a
+    player's connection carries fewer packets than the others send, they pile up in a queue on the
+    way until everybody waits for inputs that are seconds old. So:
+
+    - Normally everything is passed on at once, as it is.
+    - While answers show such a queue, the latest INPUTs of all others go to this player in one
+      packet, at most one per tick, then every second tick and so on. Repeats without news are
+      left out more and more.
+    - When answers are quick again, the way back takes the same steps.
+    - A route can also become longer without any queue. Then sending less only hurts. A queue grows,
+      so answers that are late by the same time from the start mean a longer way.
+    """
+
+    def __init__(self):
+        self.latest = {}                # sender -> (end, ack, INPUT body)
+        self.said = {}                  # sender -> [end, ack, copies, time] of the last one sent
+        self.best = None                # fastest answer so far, seconds
+        self.step = None                # index in STEPS while the connection is jammed
+        self.back_at = NEVER            # end of the last silence
+        self.sent = self.changed = self.late_at = self.late_since = NEVER
+        self.calm = CALM
+        self.open = {}                  # sender -> {end: time it first went out}, not confirmed yet
+        self.took = []                  # the late answers in a row, seconds
+        self.marks = collections.deque()    # (time, frame that all others had reached)
+        self.jams = self.left_out = 0
+
+    @property
+    def ticks(self):
+        return 1 if self.step is None else STEPS[self.step]
+
+    def late(self, took):
+        return self.best is not None and took > self.best + JAMMED
+
+    def answered(self, took, now):
+        """A PING came back."""
+        if self.best is None or took < self.best:
+            self.best = took
+        if not self.late(took):
+            self.took.clear()
+        elif len(self.took) < MAX_PINGS:
+            self.took.append(took)
+        self.judge(self.late(took) and now - took >= self.back_at, took, now)
+        if self.step is not None and len(self.took) > SAME_ANSWERS and self.steady():
+            self.best, self.late_since = min(self.took), NEVER
+            self.step, self.changed = None, now
+            self.took.clear()
+
+    def steady(self):
+        """The first one may have gone one way before and one way after the change."""
+        took = self.took[1:]
+        return not took or max(took) - min(took) < SAME
+
+    def slow(self, now):
+        """The game has not run at full speed lately."""
+        if not self.latest or not self.marks or now - self.marks[0][0] < SLOW_FOR - 0.1:
+            return False
+        since, frame = self.marks[0]
+        return self.reached() - frame < SLOW * (now - since) / TICK
+
+    def reached(self):
+        return min(end for end, _, _ in self.latest.values())
+
+    def judge(self, late, took, now):
+        if late:
+            if self.late_since == NEVER:
+                self.late_since = now
+            self.late_at = now
+            if self.step is None:
+                if now - self.changed < CALM_AGAIN:
+                    self.calm = min(CALM_MAX, 2 * self.calm)
+                self.step = 0 if len(self.latest) > 1 else 1
+                self.changed = now
+                self.jams += 1
+            elif (self.step + 1 < len(STEPS)
+                  and (self.step < FREE_STEPS or self.slow(now))):
+                if now - self.changed >= PING_AGAIN:
+                    self.step += 1
+                    self.changed = now
+            elif now - self.late_since >= NEW_ROUTE:
+                self.best, self.late_since = took, NEVER
+            return
+        self.late_since = NEVER
+        if self.step is None:
+            if now - self.changed >= CALM_AGAIN:
+                self.calm = CALM
+        elif now - max(self.late_at, self.changed) >= self.calm:
+            self.step = self.step - 1 if self.step else None
+            self.changed = now
+
+    def confirmed(self, sender, end, now):
+        """This player has all inputs of `sender` before frame `end`."""
+        ends = self.open.get(sender, {})
+        if end in ends:
+            took = now - ends[end]
+            if self.best is not None and took > self.best + STUCK and ends[end] >= self.back_at:
+                self.judge(True, took, now)
+        for e in [e for e in ends if e <= end]:
+            del ends[e]
+
+    def suspicious(self, now):
+        """Something takes too long. Loss does that too, so only PINGs can tell. They take up room
+        themselves, so at the last step only while they can show that the way is just longer."""
+        if self.step is not None:
+            return (self.step + 1 < len(STEPS)
+                    or (now - self.late_since < DECIDED and self.steady()))
+        return any(self.late(now - next(iter(e.values()), now) + JAMMED / 2)
+                   for e in self.open.values())
+
+    def news(self, sender):
+        end, ack, _ = self.latest[sender]
+        last = self.said.get(sender)
+        return last is None or end > last[0] or ack > last[1]
+
+    def due(self, sender, now):
+        """Whether a repeat should go out now."""
+        last = self.said[sender]
+        return now - last[3] >= (min(REPEAT_TICKS, 1 + last[2] // 2) - 0.5) * TICK
+
+    def add(self, sender, end, ack, body, now):
+        """An INPUT for this player came in. Returns [(sender, body)] to send now."""
+        held = self.latest.get(sender)
+        # One that was overtaken on the way must not replace a newer one that still waits.
+        if self.step is None or held is None or (end, ack) >= held[:2]:
+            self.latest[sender] = (end, ack, body)
+        if not self.marks or now - self.marks[-1][0] >= 0.1:
+            self.marks.append((now, self.reached()))
+            while now - self.marks[0][0] > SLOW_FOR + 0.1:
+                self.marks.popleft()
+        if self.step is None:
+            return self.send([sender], now)
+        out = self.pending(now)
+        if not out:
+            self.left_out += 1
+        return out
+
+    def pending(self, now, spare=-0.5):
+        """What waits for its turn while the connection is jammed, if it is its turn now."""
+        if self.step is None or now - self.sent < (self.ticks + spare) * TICK:
+            return []
+        return self.send([s for s in self.latest if self.news(s) or self.due(s, now)], now)
+
+    def overdue(self, now):
+        """The same if no INPUT came in that would have taken it along: others wait as well."""
+        return self.pending(now, 1) if any(self.news(s) for s in self.latest) else []
+
+    def send(self, out, now):
+        if not out:
+            return []
+        self.sent = now
+        for s in out:
+            end, ack, _ = self.latest[s]
+            self.said[s] = [end, ack, 0 if self.news(s) else self.said[s][2] + 1, now]
+            ends = self.open.setdefault(s, {})
+            if len(ends) < MAX_KEYS:
+                ends.setdefault(end, now)
+        return [(s, self.latest[s][2]) for s in out]
+
+    def forget(self, sender):
+        self.latest.pop(sender, None)
+        self.said.pop(sender, None)
+        self.open.pop(sender, None)
+
+
 class Client:
     """One occupied slot."""
 
-    def __init__(self, slot, addr, nonce, tag, token, rom, build, now):
+    def __init__(self, slot, addr, nonce, tag, token, rom, build, max_rollback,
+                 now):
         self.slot = slot
         self.addr = addr
         self.hello_addr = addr
@@ -158,11 +359,14 @@ class Client:
         self.tag = tag
         self.token = token              # 8 bytes, as on the wire
         self.rom, self.build = rom, build
+        self.max_rollback = max_rollback    # frames; the server only passes it on
         self.joined_at = now
         self.last_rx = now
         self.progress_at = now          # when it last brought the transfer or game along
         self.probes = {}                # unproven address -> [stamp, copies left, next time]
-        self.next_ping = now + PING_EVERY
+        self.next_ping = now
+        self.pings = {}                 # stamp not yet answered -> time sent
+        self.ping_ms = None             # round trip, for display only
         self.clear_save()
         self.clear_game()
 
@@ -187,6 +391,8 @@ class Client:
         self.keys = bytearray()         # u16 inputs for frames base..next_frame-1
         self.base = 0
         self.checksums = {}             # frame -> hash, not yet compared
+        self.forwarding = Forwarding()
+        self.slow_logged = NEVER
 
 
 class Allowance:
@@ -226,11 +432,13 @@ class Relay:
         self.held_since = [NEVER] * MAX_PLAYERS     # when each slot was last given to one
         self.lobby_seq = 0
         self.next_lobby = 0.0
+        self.lobby_left = NEVER         # when Start was pressed last
         self.log_allowance = Allowance(LOG_BURST)
         self.game_log_allowance = Allowance(GAME_LOG_BURST)
         self.log_hidden = 0
         self.refuse_logged = {}
         self.goodbyes = []              # [packet, address, copies left, time of the next]
+        self.removed = {}               # token -> [BYE packet, not before]
         self.reset()
 
     def reset(self):
@@ -241,7 +449,7 @@ class Relay:
         self.game_id = 0
         self.start_body = b""
         self.drops = {}                 # dropped slot -> [body, waiting slots, resend time]
-        self.desync_sent = False
+        self.desync_sent = None         # the frame, once DESYNC was sent
         self.desync = None              # [body, copies left, time of the next]
 
     def clear_save(self):
@@ -324,7 +532,10 @@ class Relay:
         if client is None or not hmac.compare_digest(data[8:16], client.token):
             client = self.confirm(slot, data[8:16], now)
             if client is None:
+                self.remind(kind, data[8:16], addr, now)
                 return
+        if now - client.last_rx > SILENCE:
+            client.forwarding.back_at = now
         client.last_rx = now
         if addr != client.addr:
             self.on_new_address(client, addr, data, now)
@@ -357,11 +568,12 @@ class Relay:
                           + probe[0], addr)
 
     def on_hello(self, data, addr, now):
-        nonce, rom, build, tag_len, tag = S_HELLO.unpack_from(data, HEAD)
+        nonce, rom, build, tag_len, tag, max_rollback = S_HELLO.unpack_from(data, HEAD)
         if data[4] != VERSION:
             self.refuse(addr, nonce, BAD_VERSION, now, data[4])
             return
-        if data[6] != SERVER_SLOT or data[8:16] != bytes(8):
+        if (data[6] != SERVER_SLOT or data[8:16] != bytes(8)
+                or not 1 <= max_rollback <= MAX_ROLLBACK):
             return
         earlier = self.joining.get(addr)
         for c in self.clients + ([earlier] if earlier else []):
@@ -397,7 +609,8 @@ class Relay:
         while (token == bytes(8) or token in self.joining_tokens
                or any(token == c.token for c in self.clients)):
             token = self.rand(8)
-        client = Client(slot, addr, nonce, tag[:tag_len], token, rom, build, now)
+        client = Client(slot, addr, nonce, tag[:tag_len], token, rom, build,
+                        max_rollback, now)
         self.joining[addr] = self.joining_tokens[token] = client
         self.held_since[slot] = now
         self.welcome(client, addr)
@@ -417,11 +630,11 @@ class Relay:
                 or (self.rom is not None and client.rom != self.rom)
                 or (self.build is not None and client.build != self.build)):
             # Another player was faster. The next HELLO gets a REFUSE with the reason.
-            self.say_goodbye(client, TIMED_OUT, now)
+            self.say_goodbye(client, TOO_LATE, now)
             return None
         self.slots[slot] = client
         self.rom, self.build = client.rom, client.build
-        client.last_rx = now
+        client.last_rx = client.next_ping = now     # measure at once
         self.say(now, "%s joined%s" % (client.name, private(" from %s:%d" % client.addr[:2], "")))
         self.send_lobby(now)
         return client
@@ -451,10 +664,26 @@ class Relay:
         self.send_to(client, PONG, data[HEAD:])
 
     def on_pong(self, client, data, now):
-        pass
+        """Each stamp that was really sent counts once."""
+        sent = client.pings.pop(data[HEAD:], None)
+        if sent is None or not 0 <= now - sent <= TIMEOUT:
+            return
+        if self.state == IN_GAME:
+            client.forwarding.answered(now - sent, now)
+        rtt = round((now - sent) * 1000)
+        client.ping_ms = rtt if client.ping_ms is None else (client.ping_ms * 3 + rtt + 2) // 4
+
+    def ping(self, client, now):
+        """The stamp is random, so nobody can answer it before it arrives."""
+        client.next_ping = now + PING_EVERY
+        if len(client.pings) >= MAX_PINGS:
+            del client.pings[next(iter(client.pings))]
+        stamp = self.rand(4)
+        client.pings[stamp] = now
+        self.send_to(client, PING, stamp)
 
     def on_bye(self, client, data, now):
-        self.remove(client, LEFT_TEXT.get(data[HEAD], "left"), now)
+        self.remove(client, LEFT_TEXT.get(data[HEAD], "left"), min(data[HEAD], GONE_ERROR), now)
 
     # ---- sending the save -------------------------------------------------
 
@@ -464,13 +693,14 @@ class Relay:
                 or not 1 <= save_len <= MAX_SAVE):
             return
         self.state = SENDING_SAVE
+        self.lobby_left = now
         self.uploader = client
         self.save_len = save_len
         self.save_crc = save_crc
         self.chunks = [None] * chunk_count(save_len)
         self.missing = len(self.chunks)
         client.progress_at = now
-        self.say(now, "%s pressed Start. Sending the save to everyone." % client.name)
+        self.say(now, "%s started the game. Sending the save." % client.name)
         self.send_lobby(now)
 
     def on_save_chunk(self, client, data, now):
@@ -561,7 +791,9 @@ class Relay:
         while self.game_id in (0, previous):
             self.game_id = self.random_u32()
         mask = sum(1 << c.slot for c in players)
-        self.start_body = S_START.pack(self.game_id, self.random_u32(), mask, self.save_crc)
+        limits = [c.max_rollback if c else 0 for c in self.slots]
+        self.start_body = S_START.pack(self.game_id, self.random_u32(), mask, self.save_crc,
+                                       *limits)
         self.state = IN_GAME
         self.clear_save()               # everyone has it; free the memory
         self.say_game(now, "Game started with %d players: %s"
@@ -590,6 +822,14 @@ class Relay:
         if self.state == IN_GAME and S_U32.unpack_from(data, HEAD)[0] == self.game_id:
             client.started = True
 
+    def send_inputs(self, client, inputs):
+        if len(inputs) > 1:
+            self.send_to(client, INPUTS, inputs[0][1][:4] + bytes((len(inputs),))
+                         + b"".join(bytes((slot,)) + body[4:] for slot, body in inputs))
+        elif inputs:
+            slot, body = inputs[0]
+            self.send(MAGIC + bytes((VERSION, INPUT, slot, 0)) + client.token + body, client.addr)
+
     def on_input(self, client, data, now):
         fields = S_INPUT.unpack_from(data, HEAD)
         first, count = fields[1], fields[7]
@@ -610,11 +850,13 @@ class Relay:
         at = 2 * (first - client.base)
         if client.keys[at:at + known] != keys[:known]:
             return
-        head = MAGIC + bytes((VERSION, INPUT, client.slot, 0))
         body = data[HEAD:]
         for other in self.slots:
-            if other is not None and other is not client:
-                self.send(head + other.token + body, other.addr)
+            if other is None or other is client:
+                continue
+            client.forwarding.confirmed(other.slot, fields[2 + other.slot], now)
+            self.send_inputs(other, other.forwarding.add(client.slot, end, fields[2 + other.slot],
+                                                         body, now))
         client.started = True
         if end > client.next_frame:
             client.keys += keys[known:]
@@ -633,7 +875,7 @@ class Relay:
 
     def on_checksum(self, client, data, now):
         game_id, frame, value = S_CHECKSUM.unpack_from(data, HEAD)
-        if (self.state != IN_GAME or game_id != self.game_id or self.desync_sent
+        if (self.state != IN_GAME or game_id != self.game_id or self.desync_sent is not None
                 or frame > client.next_frame + MAX_KEYS or frame in client.checksums):
             return
         client.checksums[frame] = value
@@ -643,7 +885,7 @@ class Relay:
 
     def compare_checksums(self, frame, now):
         players = self.clients
-        if (self.desync_sent or len(players) < 2
+        if (self.desync_sent is not None or len(players) < 2
                 or not all(frame in c.checksums for c in players)):
             return
         hashes = [0] * MAX_PLAYERS
@@ -651,7 +893,7 @@ class Relay:
             hashes[c.slot] = c.checksums.pop(frame)
         if len({hashes[c.slot] for c in players}) == 1:
             return
-        self.desync_sent = True
+        self.desync_sent = frame
         self.say_game(now, "DESYNC at frame %d: the games no longer match. %s" % (
             frame, ", ".join("%s %016x" % (c.name, hashes[c.slot]) for c in players)))
         body = S_DESYNC.pack(self.game_id, frame, sum(1 << c.slot for c in players), *hashes)
@@ -662,14 +904,14 @@ class Relay:
 
     # ---- leaving ----------------------------------------------------------
 
-    def remove(self, client, why, now):
+    def remove(self, client, why, reason, now):
         slot = client.slot
         self.slots[slot] = None
         self.say(now, "%s %s" % (client.name, why))
         players = self.clients
         if not players:
             self.reset()
-            self.say(now, "Everyone has left. Ready for a new game.")
+            self.say(now, "Everyone left. Ready for a new game.")
             return
         if self.state == SENDING_SAVE:
             if len(players) < 2:
@@ -679,6 +921,8 @@ class Relay:
             else:
                 self.start_if_ready(now)
         elif self.state == IN_GAME:
+            for c in players:
+                c.forwarding.forget(slot)
             for other in list(self.drops):
                 self.drops[other][1].discard(slot)
                 if not self.drops[other][1]:
@@ -686,11 +930,11 @@ class Relay:
             keys = bytes(client.keys[-2 * MAX_KEYS:])
             count = len(keys) // 2
             body = S_DROP.pack(self.game_id, client.next_frame, client.next_frame - count,
-                               slot, count) + keys
+                               slot, reason, count) + keys
             self.drops[slot] = [body, {c.slot for c in players}, now + RESEND_EVERY]
             for c in players:
                 self.send_to(c, DROP, body)
-            self.say_game(now, "%s is computer-controlled from frame %d"
+            self.say_game(now, "The CPU plays %s from frame %d"
                           % (client.name, client.next_frame))
             for frame in sorted(players[0].checksums):
                 self.compare_checksums(frame, now)
@@ -702,6 +946,22 @@ class Relay:
                   + bytes((reason,)))
         self.send(packet, client.addr)
         self.goodbyes.append([packet, client.addr, BYE_COPIES - 1, now + BYE_EVERY])
+        while len(self.removed) >= MAX_REMOVED:
+            del self.removed[next(iter(self.removed))]
+        self.removed[client.token] = [packet, now + BYE_AGAIN]
+
+    def remind(self, kind, token, addr, now):
+        """A client goes on that is none: it missed every BYE, or this server was restarted. The
+        answer is never longer than the packet, and only the console with the token believes it."""
+        if kind == BYE or token == bytes(8):
+            return
+        goodbye = self.removed.get(token)
+        if goodbye is None:
+            self.send(MAGIC + bytes((VERSION, BYE, SERVER_SLOT, 0)) + token + bytes((UNKNOWN,)),
+                      addr)
+        elif now >= goodbye[1]:
+            goodbye[1] = now + BYE_AGAIN
+            self.send(goodbye[0], addr)
 
     def repeat_goodbyes(self, now):
         for goodbye in self.goodbyes:
@@ -717,11 +977,12 @@ class Relay:
 
     # ---- timers -----------------------------------------------------------
 
-    def send_lobby(self, now):
+    def send_lobby(self, now, routine=False):
         self.next_lobby = now + LOBBY_EVERY
         self.lobby_seq = (self.lobby_seq + 1) & 0xFFFFFFFF
         present = loaded = 0
         tags = []
+        pings = [PING_UNKNOWN] * MAX_PLAYERS
         for slot, c in enumerate(self.slots):
             if c is None:
                 tags += (0, b"")
@@ -729,29 +990,38 @@ class Relay:
             present |= 1 << slot
             loaded |= c.loaded << slot
             tags += (len(c.tag), c.tag)
+            if c.ping_ms is not None:
+                pings[slot] = c.ping_ms
+        # For who missed every DESYNC. Not before those are out, because they say more.
+        desync = max(1, self.desync_sent) if self.desync_sent is not None and not self.desync else 0
         body = S_LOBBY.pack(self.lobby_seq, self.state, present, self.leader().slot,
-                            loaded, *tags)
+                            loaded, *tags, *pings, desync)
         for c in self.clients:
-            self.send_to(c, LOBBY, body)
+            if not routine or c.forwarding.step is None or self.lobby_seq % 4 == 0:
+                self.send_to(c, LOBBY, body)
 
     def tick(self, now):
         for c in self.clients:
-            if now - c.last_rx >= TIMEOUT:
-                self.remove(c, "timed out (nothing heard for %d seconds)" % TIMEOUT, now)
+            in_lobby = self.state == IN_LOBBY or c.last_rx < self.lobby_left
+            limit = LOBBY_TIMEOUT if in_lobby else TIMEOUT
+            if now - c.last_rx >= limit:
+                self.remove(c, "dropped out (nothing heard for %d seconds)" % limit,
+                            GONE_TIMED_OUT, now)
                 self.say_goodbye(c, TIMED_OUT, now)
             elif self.stalled(c, now):
-                self.remove(c, "was removed (no progress with the save for %d seconds)"
-                            % STALL, now)
-                self.say_goodbye(c, TIMED_OUT, now)
+                self.remove(c, "dropped out (too slow: no progress with the save for %d seconds)"
+                            % STALL, GONE_BEHIND, now)
+                self.say_goodbye(c, SAVE_STALLED, now)
         stuck = self.holding_up(now)
         if stuck:
             for c in self.clients:      # they could not go on, so they get a new chance
                 c.progress_at = now
-            self.remove(stuck, "was removed (no new inputs for %d seconds)" % STALL, now)
-            self.say_goodbye(stuck, TIMED_OUT, now)
+            self.remove(stuck, "dropped out (too slow: no new inputs for %d seconds)" % STALL,
+                        GONE_BEHIND, now)
+            self.say_goodbye(stuck, BEHIND, now)
         while self.joining:
             oldest = next(iter(self.joining.values()))
-            if now - oldest.joined_at < TIMEOUT:
+            if now - oldest.joined_at < LOBBY_TIMEOUT:
                 break
             self.forget_joining(oldest)
         if self.goodbyes:
@@ -759,13 +1029,17 @@ class Relay:
         if self.empty:
             return
         if now >= self.next_lobby:
-            self.send_lobby(now)
+            self.send_lobby(now, routine=True)
         for c in self.clients:
-            if now >= c.next_ping:
-                c.next_ping = now + PING_EVERY
-                self.send_to(c, PING, S_U32.pack(int(now * 1000) & 0xFFFFFFFF))
+            if now >= c.next_ping or (self.state == IN_GAME and c.forwarding.suspicious(now)
+                                      and now >= c.next_ping - PING_EVERY + PING_AGAIN):
+                self.ping(c, now)
             if c.probes:
                 self.send_probes(c, now)
+            self.send_inputs(c, c.forwarding.overdue(now))
+            if c.forwarding.step is not None and now - c.slow_logged >= SLOW_LOG_EVERY:
+                c.slow_logged = now
+                self.say_game(now, "%s has a slow connection" % c.name)
             if self.state == SENDING_SAVE and self.save_ready and not c.loaded:
                 self.send_chunk(c, now)
             elif self.state == IN_GAME and not c.started and now >= c.next_start:
@@ -1380,18 +1654,17 @@ def describe_outside(ip):
     except ValueError:
         address = None
     if address is None or address.is_unspecified:
-        return ["The router did not say what its public address is. Look for it on the router's "
-                "status page and give it to your friends."]
+        return ["Your router didn't give its public address. Look it up on the router's status page."]
     shown = private(address, "(address)")
     if address.is_global and not address.is_multicast:
-        return ["Friends outside your home type this address on the 3DS: %s" % shown]
+        return ["Friends outside your home enter this address: %s" % shown]
     if in_network(ip, "100.64.0.0/10"):
         why = "Your internet provider shares one public address between customers."
     else:
         why = "Another router sits between this one and the internet."
-    return ["WARNING: friends outside your home still CANNOT connect. " + why,
-            "Your router's own address is %s, which is not a public one. Ask your provider for "
-            "a public IPv4 address, or let a friend host." % shown]
+    return ["WARNING: friends outside your home CAN'T connect. " + why,
+            "Ask your provider for a public IPv4 address, or let a friend host. (Your router has %s.)"
+            % shown]
 
 
 def default_gateway():
@@ -1430,7 +1703,7 @@ def way_out(bind):
     """((router, this computer), None), or (None, why the port cannot be opened)."""
     gateway = default_gateway()
     if gateway is None or not is_home_address(gateway):
-        return None, ("this computer's way to the internet is not a home router (is a VPN on?)")
+        return None, ("no home router between this computer and the internet (is a VPN on?)")
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect((gateway, 9))  # picks our address; nothing is sent
@@ -1443,8 +1716,7 @@ def way_out(bind):
     return (gateway, local), None
 
 
-MAY_STAY_OPEN = ("Could not confirm that the router closed the port. It may stay open for up to an "
-                 "hour. You can check on the router's settings page.")
+MAY_STAY_OPEN = "The port may stay open for up to an hour. Check your router's settings page."
 
 
 class PortOpener:
@@ -1473,13 +1745,11 @@ class PortOpener:
 
     def not_open(self, why):
         self.complain(why)
-        self.complain("The server works, but friends outside your home need UDP port %d forwarded "
-                      "by hand." % self.port)
+        self.complain("For friends outside your home, forward UDP port %d by hand." % self.port)
 
     def try_later(self, why):
         self.not_open(why)
-        self.complain("The server asks the router again every %d minutes and says so here if the "
-                      "port opens." % (AGAIN_AFTER // 60))
+        self.complain("Trying again every %d minutes." % (AGAIN_AFTER // 60))
         return AGAIN_AFTER
 
     def open(self):
@@ -1510,9 +1780,9 @@ class PortOpener:
         if self.ended(0):
             return None
         if refused is None:
-            return self.try_later("Your router does not support opening ports by itself, or this "
-                                  "is switched off.")
-        why = "Your router refused to open the port: %s." % refused
+            return self.try_later("Your router can't open ports by itself, or this is switched "
+                                  "off.")
+        why = "Your router didn't open the port: %s." % refused
         if str(refused) != ONLY_PERMANENT:
             return self.try_later(why)
         self.not_open(why)              # each attempt could leave the port open for good
@@ -1526,9 +1796,9 @@ class PortOpener:
         """Keep the port open, or open it if it is not. Returns the same as open()."""
         place, problem = self.locate() if self.locate else (self.place, None)
         if problem and self.method is None:
-            return self.try_later("Cannot open the port: %s." % problem)
+            return self.try_later("Can't open the port: %s." % problem)
         if problem:
-            self.complain("The connection to the router is gone. Trying again every %d seconds."
+            self.complain("No connection to the router. Trying again every %d seconds."
                           % RETRY_AFTER)
             return RETRY_AFTER
         if place != self.place:
@@ -1543,12 +1813,12 @@ class PortOpener:
             if isinstance(self.method, Upnp):
                 self.method.service = None      # a restarted router may have moved it
             why = " (%s)" % error if isinstance(error, Refused) else ""
-            self.complain("The router did not renew the open port%s. Trying again every %d "
+            self.complain("The router didn't keep the port open%s. Trying again every %d "
                           "seconds." % (why, RETRY_AFTER))
             return RETRY_AFTER
         if self.troubles:
             self.troubles.clear()
-            self.say("The router has renewed the open port.")
+            self.say("The port is open again.")
         if outside != self.outside:
             self.outside = outside
             for line in describe_outside(outside):
@@ -1558,8 +1828,8 @@ class PortOpener:
     def move(self, place):
         """This computer has another address now, and an open port still leads to the old one."""
         if self.place is not None:
-            self.say("This computer's address in the home network is now %s. Players in your home "
-                     "need the new one." % private(place[1], "another one"))
+            self.say("At home, enter this new address on the 3DS: %s"
+                     % private(place[1], "(address)"))
         self.close()
         self.method = None
         self.place = place
@@ -1785,17 +2055,17 @@ def banner(show, bind, port, open_port=False):
     show()
     addresses = lan_addresses() if bind == "0.0.0.0" else [bind]
     if addresses:
-        show("Players on the same home network type this address on the 3DS:")
+        show("At home, enter this address on the 3DS:")
         for i, address in enumerate(addresses):
-            show("    %s%s" % (address, "" if i == 0 else "   (if the first does not work)"))
+            show("    %s%s" % (address, "" if i == 0 else "   (if the first one doesn't work)"))
     else:
-        show("No network address found. Is this computer connected?")
+        show("No network. Is this computer connected?")
     show()
     if open_port:
-        show("Asking your router to open UDP port %d for players elsewhere..." % port)
+        show("Asking your router to open UDP port %d..." % port)
     else:
-        show("Players elsewhere type your public IP address. For that, your router must")
-        show("forward one UDP port, %d, to this computer. Players forward nothing." % port)
+        show("Everyone else enters your public IP address. Your router has to forward")
+        show("UDP port %d to this computer." % port)
     show()
     show("Press Ctrl-C to stop.")
     show()
@@ -1827,15 +2097,15 @@ def main(argv=None):
             elif error.errno == errno.EADDRNOTAVAIL:
                 reason = "%s is not an address of this computer." % args.bind
             else:
-                reason = "Cannot open UDP port %d: %s" % (args.port, error.strerror)
-            print("Cannot start: " + reason, file=sys.stderr)
+                reason = "Can't open UDP port %d: %s" % (args.port, error.strerror)
+            print("Can't start: " + reason, file=sys.stderr)
             return 1
         with sock:
             if args.log:
                 try:
                     note = Writer(file_writer(LogFile(args.log), show))
                 except OSError as error:
-                    print("Cannot start: the log file %s cannot be used: %s"
+                    print("Can't start: the log file %s can't be used: %s"
                           % (args.log, error.strerror or error), file=sys.stderr)
                     return 1
 
@@ -1850,7 +2120,7 @@ def main(argv=None):
                 note("Server started on UDP port %d" % port)
             relay = Relay(make_sender(sock), log=log)
             helper = side = None
-            no_helper = "Could not ask the router to open the port. The server works without it."
+            no_helper = "Couldn't ask the router to open the port."
             if args.open_port:
                 try:
                     helper = HelperProcess(port, args.bind, args.test_router)

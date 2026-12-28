@@ -91,7 +91,7 @@ Box cell_exit(int dir, bool fresh) { return (Box){(dir + fresh * 8) * 16, 96, 16
 Box cell_tag(int slot) { return (Box){slot * 80, 112, 80, 16}; }
 Box cell_note(int line) { return (Box){line * 144, 128, 144, 16}; }
 Box cell_button(int b) {
-    static const uint16_t x[BTN_COUNT] = {0, 48, 136, 184}, w[BTN_COUNT] = {41, 82, 41, 30};
+    static const uint16_t x[BTN_COUNT] = {0, 48, 136, 184, 216}, w[BTN_COUNT] = {41, 82, 41, 30, 41};
     return (Box){x[b], 144, w[b], 32}; // AREA takes the place of two
 }
 
@@ -476,6 +476,41 @@ static void draw_button(int b, const char *s) {
         }
 }
 
+// An arrow that points into an open door.
+static void draw_door(void) {
+    static const char door[23][30] = {
+        ".............############....",
+        ".............#YYYYYYYYYYY#...",
+        ".............#YYYYYYYYYYY##..",
+        ".............#YYDDDDDDDOOO##.",
+        ".............#YYDDDDDDDOOOo#.",
+        ".............#YYDDDDDDDOOOoo#",
+        "......##.....#YYDDDDDDDOOOoo#",
+        "......#W#....#YYDDDDDDDOOOoo#",
+        "......#WW#...#YYDDDDDDDOOOoo#",
+        "#######WWW#..#YYDDDDDDDOOOoo#",
+        "#WWWWWWWWWW#.#YYDDDDDDDOOOoo#",
+        "#WWWWWWWWWWW##YYDDDDDDD##Ooo#",
+        "#WWWWWWWWWWW##YYDDDDDDD##Ooo#",
+        "#WWWWWWWWWW#.#YYDDDDDDDOOOoo#",
+        "#######WWW#..#YYDDDDDDDOOOoo#",
+        "......#WW#...#YYDDDDDDDOOOoo#",
+        "......#W#....#YYDDDDDDDOOOoo#",
+        "......##.....#YYDDDDDDDOOOoo#",
+        ".............#YYDDDDDDDOOOoo#",
+        ".............#YYDDDDDDDOOOoo#",
+        ".............###########OOoo#",
+        ".......................#OOoo#",
+        ".......................######"};
+    static const struct { char c; uint16_t bgr; } ink[] = {{'#', 0}, {'W', 0x7FFF}, {'Y', 0x237F}, {'O', 0x025F}, {'o', 0x0178}, {'D', 0x2022}};
+    const int high = sizeof door / sizeof *door, wide = sizeof *door - 1;
+    const Box b = cell_button(BTN_LEAVE);
+    for (int y = 0; y < high; y++)
+        for (int x = 0; x < wide; x++)
+            for (unsigned i = 0; i < sizeof ink / sizeof *ink; i++)
+                if (door[y][x] == ink[i].c) atlas_put(b.x + (b.w - wide) / 2 + x, b.y + (b.h - high) / 2 + y, ink[i].bgr);
+}
+
 static void draw_signs(void) {
     static const char bend[6][7] = {"######", "#oooo#", "#o####", "#o#   ", "#o#   ", "###   "};
     uint32_t signs = SIGNS + 56u * (rd16(LANGUAGE) % 6u), labels = LABELS + 44u * (rd16(LANGUAGE) % 6u);
@@ -550,6 +585,7 @@ bool tex_init(uint16_t *back_texels, uint16_t *atlas_texels) {
     draw_button(BTN_AREA, "AREA");
     draw_button(BTN_ZOOM, "ZOOM");
     draw_button(BTN_FIND, "");
+    draw_button(BTN_LEAVE, ""), draw_door();
     clear((Box){0, 176, 96, 16});
     ui_tiles(cell_side(false), UI_AREA_MAP, 0, 0, UI_TILES, 0x80);
     ui_tiles(cell_side(true), UI_AREA_MAP, 26, 0, UI_TILES, 0x80);

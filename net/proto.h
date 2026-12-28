@@ -1,4 +1,4 @@
-/* Wire codec for docs/PROTOCOL.md version 1. No I/O, no allocation, no
+/* Wire codec for docs/PROTOCOL.md version 2. No I/O, no allocation, no
  * alignment or endianness assumptions. */
 #ifndef KN_PROTO_H
 #define KN_PROTO_H
@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 enum {
-    KN_VERSION = 1,
+    KN_VERSION = 2,
     KN_DEFAULT_PORT = 27885,
     KN_MAX_DATAGRAM = 1200,
     KN_HEADER_SIZE = 16,
@@ -21,13 +21,16 @@ enum {
     KN_MAX_CHUNKS = 128,
     KN_BITMAP_SIZE = 16,
     KN_MAX_KEYS = 64,
-    KN_KEYS_VALID = 0x03FF
+    KN_MAX_ROLLBACK = 24,       /* highest limit a client may announce */
+    KN_KEYS_VALID = 0x03FF,
+    KN_PING_UNKNOWN = 0xFFFF    /* in LOBBY: not measured yet, or nobody there */
 };
 
 typedef enum {
     KN_HELLO = 1, KN_WELCOME, KN_REFUSE, KN_LOBBY, KN_PING, KN_PONG,
     KN_START_REQ, KN_SAVE_CHUNK, KN_SAVE_ACK, KN_START, KN_START_ACK,
-    KN_INPUT, KN_DROP, KN_DROP_ACK, KN_CHECKSUM, KN_DESYNC, KN_BYE
+    KN_INPUT, KN_DROP, KN_DROP_ACK, KN_CHECKSUM, KN_DESYNC, KN_BYE,
+    KN_INPUTS
 } kn_type;
 
 typedef enum {
@@ -36,7 +39,21 @@ typedef enum {
 } kn_refuse_reason;
 
 typedef enum { KN_BYE_LEFT, KN_BYE_APP_CLOSED, KN_BYE_ERROR } kn_client_bye;
-typedef enum { KN_BYE_SERVER_CLOSED, KN_BYE_TIMED_OUT } kn_server_bye;
+typedef enum {
+    KN_BYE_SERVER_CLOSED,
+    KN_BYE_TIMED_OUT,           /* nothing heard for 12 s, in the lobby 5 s */
+    KN_BYE_BEHIND,              /* no new inputs for 25 s while the others waited */
+    KN_BYE_SAVE_STALLED,        /* its part of the save transfer stood still for 25 s */
+    KN_BYE_TOO_LATE,            /* its first packet came after its slot was gone */
+    KN_BYE_UNKNOWN              /* the server knows no such client: it was restarted */
+} kn_server_bye;
+
+/* Why a player became computer-controlled. The first three are the client's own BYE reasons. */
+typedef enum {
+    KN_GONE_LEFT, KN_GONE_APP_CLOSED, KN_GONE_ERROR,
+    KN_GONE_TIMED_OUT, KN_GONE_BEHIND,
+    KN_GONE_UNREACHABLE         /* local wireless: the node is gone */
+} kn_gone_reason;
 
 typedef enum { KN_LOBBY_WAITING, KN_LOBBY_SENDING, KN_LOBBY_IN_GAME } kn_lobby_state;
 
@@ -52,9 +69,16 @@ typedef struct {
     uint16_t keys[KN_MAX_KEYS];
 } kn_input_msg;
 
+/* The latest INPUT of several players in one packet, for a player whose connection is jammed. */
+typedef struct {
+    uint8_t count;                  /* 1 .. KN_SLOTS - 1, every slot at most once */
+    uint8_t slot[KN_SLOTS - 1];
+    kn_input_msg msg[KN_SLOTS - 1]; /* all with the same game_id */
+} kn_inputs_msg;
+
 typedef struct {
     uint32_t game_id, cpu_frame, first_frame;
-    uint8_t slot, count;
+    uint8_t slot, reason, count;    /* reason: kn_gone_reason, or a newer one */
     uint16_t keys[KN_MAX_KEYS];
 } kn_drop_msg;
 
@@ -62,6 +86,8 @@ typedef struct {
     uint32_t seq;
     uint8_t state, present_mask, leader_slot, loaded_mask;
     kn_tag tags[KN_SLOTS];
+    uint16_t ping_ms[KN_SLOTS];     /* round trip between each player and the server, for display only */
+    uint32_t desync_frame;          /* 0, or the frame of this game's DESYNC, for who missed it */
 } kn_lobby_msg;
 
 typedef struct {
@@ -74,7 +100,7 @@ typedef struct {
     uint8_t version, type, slot;
     uint64_t token;
     union {
-        struct { uint32_t nonce; uint8_t rom_sha1[20], build_hash[16]; kn_tag tag; } hello;
+        struct { uint32_t nonce; uint8_t rom_sha1[20], build_hash[16]; kn_tag tag; uint8_t max_rollback; } hello;
         struct { uint32_t nonce; uint8_t slot, max_players; } welcome;
         struct { uint32_t nonce; uint8_t reason, text_len; char text[KN_TEXT_MAX + 1]; } refuse;
         kn_lobby_msg lobby;
@@ -86,9 +112,10 @@ typedef struct {
             const uint8_t *data;                   /* decode: points into the datagram */
         } chunk;
         struct { uint32_t save_crc32; uint8_t bitmap[KN_BITMAP_SIZE]; } save_ack;
-        struct { uint32_t game_id, seed, save_crc32; uint8_t player_mask; } start;
+        struct { uint32_t game_id, seed, save_crc32; uint8_t player_mask, max_rollback[KN_SLOTS]; } start;
         struct { uint32_t game_id; } start_ack;
         kn_input_msg input;
+        kn_inputs_msg inputs;
         kn_drop_msg drop;
         struct { uint32_t game_id; uint8_t slot; } drop_ack;
         struct { uint32_t game_id, frame; uint64_t hash; } checksum;

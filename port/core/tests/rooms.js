@@ -8,8 +8,8 @@
 'use strict';
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { fork } = require('child_process');
-const { Core, doors, offline, tasks, fn, OUT } = require('./core.js');
-const WASM = path.join(OUT, 'katam-scan.wasm'), WAYS = 8, PARTS = +process.env.JOBS || 4, LIMIT = 1500; // frames of play in a visit
+const { Core, doors, offline, tasks, fn, scanFile } = require('./core.js');
+const WAYS = 8, PARTS = +process.env.JOBS || 4, LIMIT = 1500; // frames of play in a visit
 const TOP = [0, 0, 0x02040000, 0x03008000, 0x04001000, 0x05001000, 0x06018000, 0x07001000, 0x09000000, 0x09020000];
 // Stands in for gCurLevelInfo[0xFF], see the port's tools/gba_reads.py: always zero.
 const NO_LEVEL = [0x0203B590, 0x0203BBF8];
@@ -246,7 +246,7 @@ function guarded(...a) {
 }
 
 async function part() { // a process that gets one visit after the other
-    const bytes = fs.readFileSync(WASM);
+    const bytes = scanFile();
     if (hash(bytes) !== process.env.ROOMS_BUILD) { process.send({ error: 'the build changed during the test' }); return; }
     const starts = await boot(bytes);
     process.on('message', ([r, target, way]) => {
@@ -266,7 +266,7 @@ async function lists() {
 }
 
 async function all(first, last) {
-    const bytes = fs.readFileSync(WASM), env = { ...process.env, ROOMS_BUILD: hash(bytes) }, began = Date.now();
+    const bytes = scanFile(), env = { ...process.env, ROOMS_BUILD: hash(bytes) }, began = Date.now();
     const { reachable, rest } = await lists();
     const jobs = [], found = new Map(), closed = new Map(), missing = new Map(), stuck = [], ended = new Set();
     for (const [group, list] of [['reachable', reachable], ['unreachable', rest]]) for (const target of list)
@@ -326,7 +326,7 @@ async function all(first, last) {
 
 async function one(r, way) {
     const { reachable, rest } = await lists(), target = [...reachable, ...rest].find((d) => d[0] === r);
-    const missing = guarded(await boot(fs.readFileSync(WASM)), r, target, way);
+    const missing = guarded(await boot(scanFile()), r, target, way);
     if (missing && missing.error) console.log('  ended:', missing.error);
     for (const h of hits.values()) console.log('  frame', h.frame, 'x' + h.n, h.text);
     console.log(hits.size || !missing || missing.error ? 'FAIL' : 'ok', 'room', r, 'way', way, '(' + wayName(way) + ')', frame, 'frames,', hits.size, 'places outside memory,',

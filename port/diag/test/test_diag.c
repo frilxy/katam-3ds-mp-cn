@@ -5,7 +5,7 @@
  *                                         disturbed once at frame BREAK
  *   test_diag startup DIR [play|crash] [FRAMES]     with DIAG_TEST_DISK_MS for a slow card
  *   test_diag overflow|threads|crash|hang|hangcrash|stopping|boundary|torn|rotate|long|flood|slow DIR
- *   test_diag link DIR SECONDS yes|no|silent [no-report|online|online-too|forget]     DIAG_TEST_PORTS: the computers
+ *   test_diag link DIR SECONDS yes|no|silent [no-report|online|online-quiet|online-too|forget]     DIAG_TEST_PORTS: the computers
  *   test_diag x25519 -         lines of "secret point" on stdin
  *   test_diag bench DIR
  */
@@ -619,6 +619,7 @@ int main(int argc, char **argv)
         const char *mode = argc > 5 ? argv[5] : "";
         int32_t shown = -1;
         start(0, 1);
+        diag_free_memory(12345);
         diag_link_online(!strcmp(mode, "online-too"));
         diag_link_start();
         ses = toy_session(!strncmp(mode, "online", 6));
@@ -629,7 +630,7 @@ int main(int argc, char **argv)
             diag_frame_begin(f);
             diag_input(f, k, 0);
             if (f % 100 == 50) diag_event(DIAG_E_ROOM, 0, 7, "live check");
-            if (f == 200 && strcmp(mode, "no-report")) diag_report("over the air");
+            if (f == 200 && strcmp(mode, "no-report") && strcmp(mode, "online-quiet")) diag_report("over the air");
             if (f == end / 2 && !strcmp(mode, "forget")) diag_link_forget();
             diag_frame_end();
             if ((uint32_t)diag_link_status() != said) {

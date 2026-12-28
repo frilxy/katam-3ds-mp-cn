@@ -221,7 +221,7 @@ void port_sample(int32_t *wifi, int32_t *battery, uint32_t *free_kb)
     *wifi = osGetWifiStrength();
     if (!have_battery) have_battery = R_SUCCEEDED(ptmuInit()) ? 1 : -1;
     if (have_battery > 0 && R_SUCCEEDED(PTMU_GetBatteryLevel(&level))) *battery = level;
-    *free_kb = (uint32_t)mallinfo().fordblks / 1024 + (uint32_t)linearSpaceFree() / 1024;
+    *free_kb = (uint32_t)mallinfo().fordblks / 1024; /* linear memory comes from diag_free_memory */
 }
 
 int port_list(const char *dir, void (*fn)(void *, const char *, uint32_t), void *user)

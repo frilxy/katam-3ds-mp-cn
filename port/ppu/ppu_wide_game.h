@@ -2,13 +2,14 @@
 // draws it with ppu_wide.c. Where a room is smaller than the picture, its tiles go on beyond its edges.
 // Screens without a room come from ppu_wide_screens.c. So the picture always has the same size.
 //
-// Reads the game and never writes to it. Nothing here is part of a snapshot or a checksum.
+// Drawing reads the game and never writes to it. Nothing here is part of a snapshot or a checksum.
 //
 // Needs one thing from the build: src/sprite.c is compiled with
-//   -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8
-// so that ppu_wide_game.c can put functions with the original names in front of the two that
+//   -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8 -DDrawToOamBuffer=GameDrawToOamBuffer
+// so that ppu_wide_game.c can put functions with the original names in front of the three that
 // put sprites into OAM. They note the sprite, also when it is about to be left out because the
-// original screen does not show it, and call the original.
+// original screen does not show it, and call the original. In a frame without a picture they only
+// count its parts instead, and leave the game the same numbers as the original would.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -31,6 +32,9 @@ typedef struct {
 
 // Hooks into ppu_port.c. Call once at start.
 void PpuWideInit(void);
+// Where the wide picture is drawn from now on: 240 lines, each `stride` pixels long, of which 400 are the picture and the rest
+// may be written over. stride: 400, or 424 and more, even. NULL: own memory, 400.
+void PpuWideSetOutput(uint16_t *out, size_t stride);
 void PpuWideSet(bool on);              // from the next drawn frame on
 void PpuWidePicture(WidePicture *out); // the last drawn frame, wide or classic
 

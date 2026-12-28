@@ -1,5 +1,6 @@
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
@@ -12,8 +13,9 @@
 11050 hold ZL+ZR+START+SELECT
 11054 hold -
 11080 touch 175 225
-11120 touch 82 210
+11120 touch 95 145
 11130 wait online
 11210 B
+11217 B
 11220 wait main
 11230 START

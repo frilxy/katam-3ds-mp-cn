@@ -9,7 +9,11 @@ usage: check_cia.py <ciainfo.py> <file.cia> <banner.bnr> release|test <title> <a
  - The names in the HOME Menu must be the given ones, the settings those of a
    normal game, and the banner the finished one.
 """
-import re, struct, subprocess, sys
+import pathlib, re, struct, subprocess, sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+import app_version  # noqa: E402
+import set_version  # noqa: E402
 
 RELEASE_ID = "000400000fb5e300"
 WANTED = [
@@ -28,11 +32,10 @@ if (title == RELEASE_ID) != (kind == "release"):
     wrong.append("title ID %s in a %s build" % (title, kind))
 
 data = open(cia, "rb").read()
-header, _, _, certs, ticket = struct.unpack_from("<IHHII", data)  # each part starts at a multiple of 64
-tmd = sum((n + 63) & ~63 for n in (header, certs, ticket))
-found = struct.unpack_from(">H", data, tmd + 0x140 + 0x9C)[0]  # after the signature
-if found != int(version):
-    wrong.append("version %d, not %s" % (found, version))
+for at in set_version.places(data):
+    found = struct.unpack_from(">H", data, at)[0]
+    if found != app_version.number(version):
+        wrong.append("version %d, not %d (%s)" % (found, app_version.number(version), version))
 at = data.find(b"SMDH")
 if at < 0:
     wrong.append("no icon and names")

@@ -13,20 +13,20 @@ bool nametag_valid(const char *tag, const char **why) {
         bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' ||
                   c == '_' || c == '.';
         if (n >= NAMETAG_MAX) {
-            *why = "The nametag can be at most 12 characters.";
+            *why = "Up to 12 characters.";
             return false;
         }
         if (!ok) {
-            *why = "Use only A-Z, a-z, 0-9, space, and - _ . in the nametag.";
+            *why = "Only letters, numbers and - _ .";
             return false;
         }
     }
     if (n == 0) {
-        *why = "The nametag needs at least 1 character.";
+        *why = "Enter a name.";
         return false;
     }
     if (tag[0] == ' ' || tag[n - 1] == ' ') {
-        *why = "The nametag cannot start or end with a space.";
+        *why = "No spaces at the start or end.";
         return false;
     }
     *why = "";

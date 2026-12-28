@@ -30,6 +30,6 @@ void app_wide_stub_draw(void) {
 }
 
 void app_picture(AppPicture *out) {
-    if (reason == APP_WIDE_OK) *out = (AppPicture){wide, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, LEFT, TOP, reason};
-    else *out = (AppPicture){app_framebuffer(), APP_FB_W, APP_FB_H, APP_FB_W, 0, 0, reason};
+    if (reason == APP_WIDE_OK) *out = (AppPicture){wide, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, LEFT, TOP, reason, APP_BGR555, false};
+    else *out = (AppPicture){app_framebuffer(), APP_FB_W, APP_FB_H, APP_FB_W, 0, 0, reason, APP_BGR555, false};
 }

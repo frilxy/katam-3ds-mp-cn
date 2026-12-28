@@ -120,14 +120,12 @@ def measure(line, seconds):
 def verdict(one_way, loss):
     """(word, explanation). The limits come from the design: 12 frames of rollback at most."""
     if one_way <= 50 and loss <= 2:
-        return "VERY GOOD", "The other Kirbys should look almost like in the offline game."
+        return "VERY GOOD", "Feels almost like offline."
     if one_way <= 134 and loss <= 5:
-        return "GOOD", ("Your own Kirby responds at once. The other Kirbys may shift a little when "
-                        "they change direction.")
+        return "GOOD", "Other Kirbys may shift a little."
     if one_way <= 200 and loss <= 15:
-        return "PLAYABLE", ("Your own Kirby responds at once. Other Kirbys and enemies they hit "
-                            "will jump now and then.")
-    return "POOR", "The game will often pause to wait for the other players."
+        return "PLAYABLE", "Other Kirbys and enemies will jump now and then."
+    return "POOR", "The game will often stop and wait."
 
 
 def causes(ip):
@@ -139,30 +137,25 @@ def causes(ip):
     home = any(map(in_net, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
     shared = in_net("100.64.0.0/10")
     return [
-        "The server is not running. Ask the host to look at its window.",
-        "The address is wrong. Compare it with the host's public address."
-        + (" This one only works inside the host's own home." if home else ""),
-        "The port is not forwarded. The host's router must send UDP port %d to the computer that "
-        "runs the server: UDP, not TCP.",
-        "A firewall blocks it, on the host's computer, on the host's router, or on this network "
-        "(offices, schools and hotels often do).",
-        "The host's provider shares one public address between customers (carrier-grade NAT). "
-        "Then forwarding cannot work, and someone else should host."
-        + (" The address you typed is of that kind." if shared else ""),
-        "You are in the same home as the server but typed its public address. Many routers do not "
-        "support that. Use the address the server shows for the home network.",
+        "The server isn't running. Ask the host.",
+        "Wrong address. Compare it with the host's."
+        + (" This one only works in the host's home." if home else ""),
+        "The host's router doesn't forward UDP port %d to the server (UDP, not TCP).",
+        "A firewall blocks it. Offices, schools and hotels often do.",
+        "The host's provider shares one address between customers. Then someone else has to host."
+        + (" Your address is one of those." if shared else ""),
+        "You're in the same home as the server. Use the address it shows for home.",
     ]
 
 
 def report_failure(line, ip, port):
-    print("RESULT: the server at %s, port %d, did not answer." % (ip, port))
+    print("RESULT: no answer from %s, port %d." % (ip, port))
     print()
     if line.closed_port:
-        print("A computer at that address said that nothing is listening on this port. So the")
-        print("server is probably not running, or it uses another port.")
+        print("There is a computer at that address, but no server on this port.")
         print()
     elif line.strange:
-        print("Something answered, but it is not this game's server. Check address and port.")
+        print("Something else answered. Check address and port.")
         print()
     print("Likely causes, most common first:")
     for number, text in enumerate(causes(ip), 1):
@@ -173,7 +166,7 @@ def report(line):
     small, large = line.times(SMALL), line.times(LARGE)
     sent = line.sent[SMALL]
     loss = 100 * (1 - len(small) / sent)
-    print("RESULT: the server can be reached from here.")
+    print("RESULT: the server answers.")
     print()
     if small:
         middle = small[len(small) // 2]
@@ -190,19 +183,18 @@ def report(line):
         print("  Large packets  DO NOT ARRIVE (%d bytes, 0 of %d)" % (LARGE, line.sent[LARGE]))
     print()
     if not small:
-        print("The connection broke off during the test. Try again.")
+        print("Lost the connection during the test. Try again.")
         return 1
     if not large:
-        print("Joining will work, but the game cannot start: the save is sent in large packets.")
-        print("A VPN or an unusual internet line can cause this. Try without the VPN.")
+        print("You can join, but the game can't start: the save needs large packets.")
+        print("A VPN can cause this. Try without it.")
         return 1
     word, text = verdict(slow / 2, loss)
     print("Estimate for playing with someone in the server's home: %s" % word)
     print("  About %.0f ms, or %.0f frames, one way. %s"
           % (slow / 2, math.ceil(slow / 2 / FRAME_MS), text))
-    print("  Playing with someone in a third place? Let them run this too and add both one-way")
-    print("  times. Up to 134 ms is good, up to 200 ms is playable.")
-    print("  This is an estimate from this computer. Wi-Fi on the 3DS may be slower.")
+    print("  Someone in a third place? Let them run this too and add both one-way times.")
+    print("  Up to 134 ms is good, up to 200 ms is playable. Wi-Fi on the 3DS may be slower.")
     return 0
 
 
@@ -240,7 +232,7 @@ def main(argv=None):
     try:
         line = Line(ip, port)
     except OSError as error:
-        print("This computer has no way to that address: %s" % error.strerror)
+        print("Can't reach that address from here: %s" % error.strerror)
         return 1
     try:
         if not reach(line):

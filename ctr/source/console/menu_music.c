@@ -112,8 +112,7 @@ static void play_on(u64 start) {
     }
 }
 
-static void run(void *arg) {
-    (void)arg;
+static void all_sounds(void) {
     u64 start = svcGetSystemTick();
     if (!app_menu_sound_begin(rom, rom_size)) {
         diag_event(DIAG_E_NOTE, 0, 0, "menu sound: none");
@@ -141,6 +140,12 @@ static void run(void *arg) {
         play_on(start);
     }
     app_menu_sound_end();
+}
+
+static void run(void *arg) {
+    (void)arg;
+    all_sounds();
+    diag_thread_done(); // a new thread comes with each return to the menu, and the log has room for a few only
 }
 
 void menu_music_start(const uint8_t *data, size_t size) {

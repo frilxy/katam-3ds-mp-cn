@@ -1,0 +1,28 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+52 shot lobby mixed_b_lobby
+60 stats
+80 wait game
+90 hold LEFT
+400 hold RIGHT+B
+800 hold LEFT
+1100 mash A 2600
+1200 hold RIGHT
+1500 shot game mixed_b_play
+1800 hold LEFT+B
+2100 hold RIGHT
+2600 hold -
+2700 stats
+2860 hold ZL+ZR+START+SELECT
+2864 hold -
+2890 touch 175 225
+2930 touch 95 145
+2940 wait online
+2960 B
+2967 B
+2970 wait main
+2980 START

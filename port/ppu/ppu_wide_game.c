@@ -9,8 +9,10 @@
 #include "kirby.h"
 #include "object.h"
 #include "hud.h"
+#include "dark_mind.h"
 #include "task.h"
 #include "constants/kirby.h"
+#include "constants/object_types.h"
 #include "port/port.h"
 #include "port/backend.h"
 #include "gba/gba.h"
@@ -47,6 +49,8 @@ _Static_assert(PORT_VIEW_W == PPU_WIDE_W && PORT_VIEW_H == PPU_WIDE_H, "one size
 // All of this starts as zero, which keeps the large buffers out of the program file.
 #define CACHE_LINE __attribute__((aligned(32)))
 static CACHE_LINE uint16_t sPixels[PPU_WIDE_W * PPU_WIDE_H];
+static uint16_t *sOut = sPixels;
+static size_t sStride = PPU_WIDE_W;
 static struct {
     bool on;
     WidePicture picture;
@@ -163,19 +167,6 @@ static void NoteSprite(const struct Sprite *s, bool8 clipped)
         return;
     }
     FillNote(&sNotes.note[sNotes.count++], s, clipped);
-}
-
-// Noted with the wide view off as well: while the game stands still it keeps sprites from earlier frames.
-void DisplaySprite(struct Sprite *s)
-{
-    NoteSprite(s, FALSE);
-    GameDisplaySprite(s);
-}
-
-void sub_081564D8(struct Sprite *s)
-{
-    NoteSprite(s, TRUE);
-    Game_sub_081564D8(s);
 }
 
 // ---- Reading ROM -----------------------------------------------------------------------------
@@ -367,6 +358,141 @@ static const u8 kSize[12][2] = { // [shape * 4 + size]
     { 8, 8 }, { 16, 16 }, { 32, 32 }, { 64, 64 }, { 16, 8 }, { 32, 8 }, { 32, 16 }, { 64, 32 },
     { 8, 16 }, { 8, 32 }, { 16, 32 }, { 32, 64 },
 };
+
+// ---- The game displays a sprite ---------------------------------------------------------------
+
+// In a frame without a picture nobody sees the list of parts that becomes OAM, and making it is a fifth of a replayed
+// frame. Then the parts are only counted: the game goes on with their number (unk1D, and no more than 128 fit).
+// What then differs from a frame with a picture is the list itself (gUnk_030031C0), the places in it (gUnk_030035F0) and
+// OAM, and the next frame writes all of that before anybody reads it (test/wide_unread.js).
+static enum { LIST_OPEN, LIST_MADE, LIST_COUNTED } sList; // LIST_OPEN: no sprite in this frame yet
+static bool8 sListUsed; // some parts are in the list all the same
+#ifdef PPU_WIDE_TEST
+int gWideTestAlwaysList; // 1: as with a picture, 2: only counted, and the list made at the end of the frame
+#else
+#define gWideTestAlwaysList 0
+#endif
+
+static void ListEmpty(void)
+{
+    gUnk_030024F0 = 0;
+    if (sListUsed) {
+        memset(gUnk_03002450, 0xFF, sizeof gUnk_03002450);
+        memset(gUnk_03006080, 0xFF, sizeof gUnk_03006080);
+        sListUsed = FALSE;
+    }
+}
+
+// Two calls, no pointer: under node that would move the numbers by which the tests know the game's functions.
+static void GameDisplay(struct Sprite *s, bool8 clipped)
+{
+    if (clipped)
+        Game_sub_081564D8(s);
+    else
+        GameDisplaySprite(s);
+}
+
+// The list after all, from the notes.
+static void ListMake(void)
+{
+    s16 x = gUnk_030023F4.unk0, y = gUnk_030023F4.unk2;
+    int i;
+
+    ListEmpty();
+    for (i = 0; i < sNotes.count; i++) {
+        struct Sprite s = sNotes.note[i].sprite;
+
+        s.unk8 &= ~0x4000000; // its tiles are on their way
+        gUnk_030023F4.unk0 = sNotes.note[i].off_x;
+        gUnk_030023F4.unk2 = sNotes.note[i].off_y;
+        GameDisplay(&s, sNotes.note[i].clipped);
+    }
+    gUnk_030023F4.unk0 = x;
+    gUnk_030023F4.unk2 = y;
+    sList = LIST_MADE;
+}
+
+// Dark Mind has just turned the picture upside down, and the list with it (DarkMindForm2FlipSprites() in dark_mind.c), but it was
+// only counted. The game does this after the sprites so far; what comes later in this frame stays as it is.
+static void ListTurn(void)
+{
+    int i;
+
+    ListMake();
+    for (i = 0; i < gUnk_030024F0; i++) {
+        OamData *o = &gUnk_030031C0[i];
+
+        o->all.attr1 ^= 0x2000;
+        o->all.attr0 = ((SCREEN_H - (o->all.attr0 & 0xFF) - kSize[(o->all.attr0 >> 14) * 4 + (o->all.attr1 >> 14)][1]) & 0xFF) | (o->all.attr0 & 0xFF00);
+    }
+}
+
+// FALSE: this one has to go the long way, for the tiles it brings along for example.
+static bool32 CountParts(struct Sprite *s, const struct Note *n)
+{
+    struct Placed p;
+    u32 i, parts;
+
+    if (!Place(n, &p) || (s->unk4 >> 28 == 1 && s->unk8 & 0x4000000))
+        return FALSE;
+    s->numSubframes = parts = p.frame->sub.numSubframes;
+    if (!p.seen)
+        return TRUE;
+    s->unk1D = gUnk_030024F0;
+    if (n->clipped) {
+        for (i = parts, parts = 0; i > 0; i--, p.parts += 3) {
+            const u8 *size = kSize[(p.parts[0] >> 14) * 4 + (p.parts[1] >> 14)];
+            s32 x = (p.parts[1] & 0x1FF) - (p.parts[1] & 0x100) * 2, y = (s8)p.parts[0];
+
+            if (p.flip_y)
+                y = p.h - size[1] - y;
+            if (p.flip_x)
+                x = p.w - size[0] - x;
+            parts += p.y + y + size[1] >= 0 && p.y + y <= SCREEN_H && p.x + x + size[0] >= 0 && p.x + x <= SCREEN_W;
+        }
+    }
+    parts += gUnk_030024F0;
+    gUnk_030024F0 = parts < 128 ? parts : 128;
+    return TRUE;
+}
+
+static void Display(struct Sprite *s, bool8 clipped)
+{
+    if (sList == LIST_OPEN) // while the game keeps the picture or turns it over, it needs the list
+        sList = PortRenderEnabled() || gWideTestAlwaysList == 1 || gMainFlags & 0x4C00 || gUnk_0203AD20 & 8 ? LIST_MADE : LIST_COUNTED;
+    if (sList == LIST_COUNTED && gUnk_0203AD20 & 8)
+        ListTurn();
+    if (sList == LIST_COUNTED && sNotes.count == NOTES && !sNotes.finished && s->unk4 != ~0u)
+        ListMake();
+    NoteSprite(s, clipped);
+    if (sList == LIST_COUNTED && s->unk4 != ~0u) {
+        if (CountParts(s, &sNotes.note[sNotes.count - 1]))
+            return;
+        sListUsed = TRUE;
+    }
+    GameDisplay(s, clipped);
+}
+
+// Noted with the wide view off as well: while the game stands still it keeps sprites from earlier frames.
+void DisplaySprite(struct Sprite *s) { Display(s, FALSE); }
+void sub_081564D8(struct Sprite *s) { Display(s, TRUE); }
+
+void GameDrawToOamBuffer(void);
+void DrawToOamBuffer(void)
+{
+    if (sList == LIST_COUNTED && gUnk_0203AD20 & 8)
+        ListTurn();
+    if (sList == LIST_COUNTED && (gMainFlags & 0x4C00 || gWideTestAlwaysList == 2))
+        ListMake(); // a menu opens: from now on the game shows this frame
+    if (sList == LIST_COUNTED) {
+        ListEmpty();
+        gUnk_03003A00 = 0;
+    } else {
+        GameDrawToOamBuffer();
+    }
+    sList = LIST_OPEN;
+    sListUsed = FALSE;
+}
 
 // ---- Off-screen arrows -----------------------------------------------------------------------
 
@@ -609,8 +735,17 @@ static struct {
     const u16 *map;
     const u8 *kind;
     int room, w, h;    // blocks
-    // For every block of the room the next one that looks the same. The first of them stands for all.
-    u16 next[ROOM_BLOCKS], last[ROOM_BLOCKS], other[ROOM_BLOCKS], first[512];
+    int parts;         // done, of AROUND_PARTS
+    u16 last[ROOM_BLOCKS], other[ROOM_BLOCKS], first[512];
+    // For every block of the room the next one that looks the same. The first of them stands for all. The others hold for one
+    // direction at a time, see LookAhead().
+    struct {
+        u16 next;
+        u16 ahead, beside; // the blocks there, or NONE outside the room
+        u16 may;           // bit 0: the one ahead may be repeated as open space, bit 1: as solid ground
+    } step[ROOM_BLOCKS];
+    u16 marked[ROOM_BLOCKS], mark; // the blocks that were found beside the block marks_of have this mark
+    int marks_of;
     u8 x[ROOM_BLOCKS], y[ROOM_BLOCKS];
     bool8 blank[ROOM_BLOCKS], solid[ROOM_BLOCKS];
     Block block[ROOM_BLOCKS]; // as they were when the room was entered
@@ -648,20 +783,57 @@ static int LooksLike(const Block *b, u16 **from)
     return at;
 }
 
-// Is there a place in the room with block look, and block to next to it?
-static bool32 SeenTogether(int look, int to, int dx, int dy)
+// Before Follow(): new blocks are added in the direction dx, dy, one after the other in the direction px, py.
+static void LookAhead(int dx, int dy, int px, int py)
+{
+    int i = 0, x, y;
+
+    for (y = 0; y < sAround.h; y++)
+        for (x = 0; x < sAround.w; x++, i++) {
+            int tx = x + dx, ty = y + dy;
+
+            sAround.step[i].ahead = Within(tx, ty) ? LOOK(tx, ty) : NONE;
+            sAround.step[i].beside = Within(x + px, y + py) ? LOOK(x + px, y + py) : NONE;
+            sAround.step[i].may = 0;
+            // The lowest two rows are never on the screen.
+            if (!Within(tx, ty) || ty >= sAround.h - 2)
+                continue;
+            if (!Solid(tx, ty))
+                sAround.step[i].may = 1;
+            else if (Within(tx + dx, ty + dy) && Solid(tx + dx, ty + dy))
+                sAround.step[i].may = 2;
+        }
+    sAround.marks_of = NONE;
+}
+
+// Is there a place in the room with block look, and the same block ahead of it, or block to beside it?
+static bool32 SeenAhead(int look)
+{
+    int at, n = 0;
+
+    for (at = look; at != NONE && n < 24; at = sAround.step[at].next, n++)
+        if (sAround.step[at].ahead == look)
+            return TRUE;
+    return FALSE;
+}
+
+static bool32 SeenBeside(int look, int to)
 {
     int at, n = 0;
 
     if (look & TURNED)
         return FALSE;
-    for (at = look; at != NONE && n < 24; at = sAround.next[at], n++) {
-        int x = sAround.x[at] + dx, y = sAround.y[at] + dy;
-
-        if (Within(x, y) && LOOK(x, y) == to)
-            return TRUE;
+    if (sAround.marks_of != look) {
+        if (!++sAround.mark) {
+            memset(sAround.marked, 0, sizeof sAround.marked);
+            sAround.mark = 1;
+        }
+        for (at = look; at != NONE && n < 24; at = sAround.step[at].next, n++)
+            if (sAround.step[at].beside != NONE)
+                sAround.marked[sAround.step[at].beside] = sAround.mark;
+        sAround.marks_of = look;
     }
-    return FALSE;
+    return !(to & TURNED) && sAround.marked[to] == sAround.mark;
 }
 
 // The block at x, y, which follows the one at x - dx, y - dy. The one before it in the same row or column of
@@ -671,34 +843,25 @@ static u16 Follow(int x, int y, int dx, int dy, int px, int py, bool32 solid, bo
     int from = LOOK(x - dx, y - dy), best = from, last = before ? LOOK(x - px, y - py) : from, near = NONE;
     int at, n = 0, most, score;
 
-    if (sAround.blank[from & ~TURNED])
+    if (from & TURNED || sAround.blank[from])
         return from;
     // Repeating it is always possible, and best next to another repeated one.
-    most = !before || LOOK(x - dx - px, y - dy - py) == last ? 4 : SeenTogether(last, best, px, py) ? 3 : 0;
-    if (!SeenTogether(from, from, dx, dy))
+    most = !before || LOOK(x - dx - px, y - dy - py) == last ? 4 : SeenBeside(last, best) ? 3 : 0;
+    if (!SeenAhead(from))
         most -= 2;
-    if (from & TURNED)
-        return from;
     if (Within(x - dx + px, y - dy + py))
         near = LOOK(x - dx + px, y - dy + py);
-    for (at = from; at != NONE && n < 48; at = sAround.next[at], n++) {
-        int cx = sAround.x[at], cy = sAround.y[at], tx = cx + dx, ty = cy + dy, there;
-
-        // The lowest two rows are never on the screen.
-        if (!Within(tx, ty) || ty >= sAround.h - 2 || Solid(tx, ty) != solid)
-            continue;
-        if (solid && (!Within(tx + dx, ty + dy) || !Solid(tx + dx, ty + dy)))
+    // No place scores more than 7.
+    for (at = from; at != NONE && n < 48 && most < 7; at = sAround.step[at].next, n++) {
+        if (!(sAround.step[at].may & (solid ? 2 : 1)))
             continue;
         score = 4 + ((x * 5 + y * 3 + n) & 1);
-        if (near != NONE && Within(cx + px, cy + py) && LOOK(cx + px, cy + py) == near)
+        if (near != NONE && sAround.step[at].beside == near)
             score += 2;
-        if (score <= most)
-            continue;
-        there = LOOK(tx, ty);
-        if (before && !SeenTogether(last, there, px, py))
+        if (score <= most || (before && !SeenBeside(last, sAround.step[at].ahead)))
             continue;
         most = score;
-        best = there;
+        best = sAround.step[at].ahead;
     }
     return best;
 }
@@ -712,15 +875,10 @@ static u16 Mirrored(u16 look)
     return same != NONE ? same : look ^ TURNED;
 }
 
-static void BuildAround(const struct LevelInfo *l, const u16 *map, int w, int h)
+static void ReadBlocks(const u16 *map, int w, int h)
 {
-    int x, y, d, side, i;
+    int x, y, i;
 
-    sAround.map = map;
-    sAround.kind = gUnk_02024ED0[l->unk65E & 3];
-    sAround.room = l->currentRoom;
-    sAround.w = w;
-    sAround.h = h;
     memset(sAround.first, 0xFF, sizeof sAround.first);
     for (i = y = 0; y < h; y++)
         for (x = 0; x < w; x++, i++) {
@@ -734,43 +892,53 @@ static void BuildAround(const struct LevelInfo *l, const u16 *map, int w, int h)
             sAround.y[i] = y;
             sAround.solid[i] = (gCollisionAttributes[sAround.kind[i]] & 0x200) != 0;
             sAround.blank[i] = !((b.cell[0] | b.cell[1] | b.cell[2] | b.cell[3]) & 0x3FF);
-            sAround.next[i] = NONE;
+            sAround.step[i].next = NONE;
             look = LooksLike(&b, &from);
             if (look == NONE) {
                 look = i;
                 sAround.other[i] = *from;
                 *from = i;
             } else {
-                sAround.next[sAround.last[look]] = i;
+                sAround.step[sAround.last[look]].next = i;
             }
             sAround.last[look] = i;
             LOOK(x, y) = look;
         }
-    for (side = 0; side < 2; side++) {
-        int out = side ? 1 : -1, edge = side ? w - 1 : 0;
+}
 
-        for (d = 1; d <= AROUND; d++) {
-            bool32 before = FALSE;
+static void BuildSide(int w, int h, int side)
+{
+    int x, y, d, i, out = side ? 1 : -1, edge = side ? w - 1 : 0;
 
-            for (y = 0; y < h; y++) {
-                u16 *b = &LOOK(edge + out * d, y);
+    LookAhead(out, 0, 0, 1);
+    for (d = 1; d <= AROUND; d++) {
+        bool32 before = FALSE;
 
-                if (Solid(edge, y)) {
-                    *b = Follow(edge + out * d, y, out, 0, 0, 1, TRUE, before);
-                    before = TRUE;
-                    continue;
-                }
-                before = FALSE;
-                // Up to the next wall and back again.
-                for (i = 1; i < AROUND && i < w && !Solid(edge - out * i, y); i++)
-                    ;
-                x = (d - 1) % (2 * i);
-                *b = LOOK(edge - out * (x < i ? x : 2 * i - 1 - x), y);
-                if (x < i)
-                    *b = Mirrored(*b);
+        for (y = 0; y < h; y++) {
+            u16 *b = &LOOK(edge + out * d, y);
+
+            if (Solid(edge, y)) {
+                *b = Follow(edge + out * d, y, out, 0, 0, 1, TRUE, before);
+                before = TRUE;
+                continue;
             }
+            before = FALSE;
+            // Up to the next wall and back again.
+            for (i = 1; i < AROUND && i < w && !Solid(edge - out * i, y); i++)
+                ;
+            x = (d - 1) % (2 * i);
+            *b = LOOK(edge - out * (x < i ? x : 2 * i - 1 - x), y);
+            if (x < i)
+                *b = Mirrored(*b);
         }
     }
+}
+
+static void BuildAbove(int w)
+{
+    int x, d;
+
+    LookAhead(0, -1, 1, 0);
     for (d = 1; d <= AROUND; d++) {
         bool32 before = FALSE, was = FALSE;
 
@@ -784,6 +952,38 @@ static void BuildAround(const struct LevelInfo *l, const u16 *map, int w, int h)
     }
 }
 
+#define AROUND_PARTS 4
+// One more part of it, or all that is missing.
+static void BuildAround(const struct LevelInfo *l, const u16 *map, int w, int h, bool32 all)
+{
+    if (sAround.map != map || sAround.room != l->currentRoom || sAround.w != w || sAround.h != h) {
+        sAround.map = map;
+        sAround.kind = gUnk_02024ED0[l->unk65E & 3];
+        sAround.room = l->currentRoom;
+        sAround.w = w;
+        sAround.h = h;
+        sAround.parts = 0;
+    }
+    while (sAround.parts < AROUND_PARTS) {
+        switch (sAround.parts++) {
+        case 0: ReadBlocks(map, w, h); break;
+        case 1: BuildSide(w, h, 0); break;
+        case 2: BuildSide(w, h, 1); break;
+        default: BuildAbove(w); break;
+        }
+        if (!all)
+            break;
+    }
+}
+
+// Has the camera left the limits that it has in the whole room? For some fights it does, and then soon shows what is
+// around the room.
+static bool32 CameraLeaves(const struct View *v)
+{
+    return v->cam_x < EDGE_LEFT || v->cam_x > v->level->roomWidth - EDGE_RIGHT - SCREEN_W
+        || v->cam_y < EDGE_TOP || v->cam_y > v->level->roomHeight - EDGE_BOTTOM - SCREEN_H;
+}
+
 static bool32 OfKirby(const struct Sprite *s, int *slot)
 {
     uintptr_t d = (uintptr_t)s - (uintptr_t)gKirbys;
@@ -792,143 +992,6 @@ static bool32 OfKirby(const struct Sprite *s, int *slot)
         return FALSE;
     *slot = d / sizeof(struct Kirby);
     return TRUE;
-}
-
-// ---- Behind the walls -------------------------------------------------------------------------
-
-// Around a small room stands solid ground. An object that leaves the room goes behind it, as it goes behind the edge
-// of the screen in the original: it gets tiles of its own, without the pixels where the ground has some.
-#ifdef PPU_WIDE_TEST
-extern int gWideTestWalls; // 0: nothing is cut, 1: as it should be, 2: what would be cut is left out
-#endif
-static struct {
-    bool8 there;        // there can be such ground in this picture
-    bool8 cut;          // the sprite that is being added goes behind it
-    int x, y;           // the room's tile in the picture's first cell
-    int x0, y0, x1;     // nothing of it lies between these, in pixels of the picture
-} sWalls;
-
-static u32 FlipNibbles(u32 w)
-{
-    w = __builtin_bswap32(w);
-    return (w >> 4 & 0x0F0F0F0F) | (w & 0x0F0F0F0F) << 4;
-}
-
-static bool32 WallCell(int col, int row)
-{
-    return col >= 0 && row >= 0 && col < PPU_WIDE_COLS && row < PPU_WIDE_ROWS && PpuWideAroundSolid(sWalls.x + col, sWalls.y + row);
-}
-
-// Which pixels of a cell's line have a colour: 15 for each that has, the left one in the lowest bits.
-static u32 WallLine(int col, int row, int line)
-{
-    u32 e = sScene.room.cell[row][col], cnt = sScene.io[7], w;
-    const u8 *chars = sScene.vram + (cnt >> 2 & 3) * 0x4000;
-
-    if (e & 0x800)
-        line = 7 - line;
-    if (cnt & 0x80) {
-        const u8 *p = chars + (e & 0x3FF) * 64 + line * 8;
-        int i;
-
-        if (p + 8 > sScene.vram + 0x18000)
-            return 0;
-        for (w = 0, i = 0; i < 8; i++)
-            w |= (u32)(p[i] != 0) << i * 4;
-    } else {
-        w = *(const u32 *)(const void *)(chars + (e & 0x3FF) * 32 + line * 4);
-        w = (w | w >> 1 | w >> 2 | w >> 3) & 0x11111111;
-    }
-    w *= 15;
-    return e & 0x400 ? FlipNibbles(w) : w;
-}
-
-// One tile, whose left upper corner is at x, y in the picture. Returns whether something of it is left.
-static bool32 CutTile(u32 *tile, bool32 flip_x, bool32 flip_y, int x, int y)
-{
-    int col, row, fine, line, i;
-    bool32 wall[2][2], any = FALSE;
-    u32 left = 0;
-
-    x += sScene.room.fine_x;
-    y += sScene.room.fine_y;
-    col = x >> 3;
-    row = y >> 3;
-    fine = (x & 7) * 4;
-    for (i = 0; i < 4; i++)
-        any |= wall[i >> 1][i & 1] = (!(i & 1) || fine) && (!(i >> 1) || (y & 7)) && WallCell(col + (i & 1), row + (i >> 1));
-    for (line = 0; line < 8; line++) {
-        int at = (y & 7) + line, down = at >> 3;
-        u32 mask = 0;
-
-        if (any && wall[down][0])
-            mask = WallLine(col, row + down, at & 7) >> fine;
-        if (any && wall[down][1])
-            mask |= WallLine(col + 1, row + down, at & 7) << (32 - fine);
-        if (mask && flip_x)
-            mask = FlipNibbles(mask);
-        left |= tile[flip_y ? 7 - line : line] &= ~mask;
-    }
-    return left != 0;
-}
-
-// Takes from a sprite of the scene what is behind a wall. FALSE: nothing is left of it.
-static bool32 CutSprite(PpuWideSprite *o, int w, int h)
-{
-    int right = o->x + w, low = o->y + h, col, row, x, y;
-    u32 first = o->a2 & 0x3FF, count = w * h / 64, used = sScene.arena_used, *tiles;
-    bool32 any = FALSE, left = FALSE, flip_x = o->a1 >> 12 & 1, flip_y = o->a1 >> 13 & 1;
-
-#ifdef PPU_WIDE_TEST
-    if (gWideTestWalls != 1)
-        return gWideTestWalls == 0;
-#endif
-    if (o->x >= sWalls.x0 && right <= sWalls.x1 && o->y >= sWalls.y0)
-        return TRUE;
-    for (row = (o->y + sScene.room.fine_y) >> 3; row <= (low - 1 + sScene.room.fine_y) >> 3 && !any; row++)
-        for (col = (o->x + sScene.room.fine_x) >> 3; col <= (right - 1 + sScene.room.fine_x) >> 3 && !any; col++)
-            any = WallCell(col, row);
-    // In rooms no sprite is turned or has 256 colours.
-    if (!any || o->a0 & 0x2100 || first + count > o->tile_count)
-        return TRUE;
-    tiles = (u32 *)(void *)ArenaTake(count * 32);
-    if (!tiles)
-        return TRUE;
-    memcpy(tiles, o->tiles + first * 32, count * 32);
-    for (y = 0; y < h; y += 8)
-        for (x = 0; x < w; x += 8)
-            left |= CutTile(tiles + ((flip_y ? h - 8 - y : y) / 8 * (w / 8) + (flip_x ? w - 8 - x : x) / 8) * 8,
-                            flip_x, flip_y, o->x + x, o->y + y);
-    if (!left) {
-        sScene.arena_used = used;
-        return FALSE;
-    }
-    o->tiles = (const u8 *)tiles;
-    o->tile_count = count;
-    o->a2 &= ~0x3FF;
-    return TRUE;
-}
-
-// Kirbys never go behind a wall, nor does what belongs to their picture, nor the star that one rides.
-static bool32 StaysInFront(const struct Note *n)
-{
-    const struct EffectObject *e = (const void *)(uintptr_t)n->object;
-    const struct Object *o = (const void *)(uintptr_t)n->object;
-    int i, slot;
-
-    if (OfKirby(n->at, &slot))
-        return TRUE;
-    if (!GameMemory(n->object, sizeof *o))
-        return FALSE;
-    if (e->header.kind == 3) {
-        i = Owner(n);
-        return i >= 0 && abs(e->x - gKirbys[i].base.x) <= 0x800 && abs(e->y - gKirbys[i].base.y) <= 0x800;
-    }
-    if (o->base.header.kind == 1 && (o->type == 0x84 || o->type == 0x85))
-        for (i = 0; i < 4; i++)
-            if ((const void *)o->base.unk6C == &gKirbys[i] && Near(&o->base, &gKirbys[i].base))
-                return TRUE;
-    return FALSE;
 }
 
 // Adds the parts of a sprite, moved by dx and dy. tiles: NULL takes them from VRAM. check: may be
@@ -1010,8 +1073,6 @@ static int AddSprite(const struct Note *n, const struct Placed *p, int dx, int d
             out->tiles = sScene.vram + 0x10000;
             out->tile_count = 0x400;
         }
-        if (sWalls.cut && !CutSprite(out, kSize[shape][0], kSize[shape][1]))
-            sScene.sprites--;
     }
     return 0;
 }
@@ -1060,6 +1121,30 @@ static bool32 SameCells(const u16 *a, const u16 *b, int n)
     return TRUE;
 }
 
+// The goal game. While the Kirbys fly, the game shows the same LOOP tiles of the room again and again, and the map holds
+// just as much of them as the original view needs. Above them are the blocks of the finish, below them nothing. The wide
+// view reads what it shows of those rows from the part that comes again.
+#define GOAL_ROOM 980
+#define GOAL_ROOMS 3
+#define LOOP_TOP 40 // tiles
+#define LOOP 40
+#define LOOP_CAMERA 0x28000 // stays there while it goes round
+static int LoopRow(const struct LevelInfo *l, int y)
+{
+    if ((u32)(l->currentRoom - GOAL_ROOM) >= GOAL_ROOMS || l->unk1EC != 3 || l->viewportPosition.y > LOOP_CAMERA)
+        return y;
+    if (y >= LOOP_TOP + LOOP)
+        return y - LOOP;
+    // On the last round the camera itself moves, and the finish is really there.
+    return y < LOOP_TOP && l->viewportPosition.y == LOOP_CAMERA ? y + LOOP : y;
+}
+
+// The ground around a room is part of the room's layer: sprites are in front of it or behind it by their priority, as
+// they are over the room's own tiles. That includes what leaves the room.
+#ifdef PPU_WIDE_TEST
+bool gWideTestNoPieces; // as if the table did not know the room
+static struct { bool8 there; int x, y; } sAroundTest; // the room's tile in the picture's first cell
+#endif
 static int BuildRoom(const struct View *v)
 {
     const struct Background *bg = &v->level->unkC0[1];
@@ -1069,7 +1154,6 @@ static int BuildRoom(const struct View *v)
     bool32 around = FALSE, pieces = FALSE;
     const u16 *screen = (const u16 *)(v->c->vram + (cnt >> 8 & 31) * 0x800);
 
-    sWalls.there = FALSE;
     if (!w || !h || w > 1024 || h > 1024 || !InMemory(map, 2 * w * h) || cnt >> 14
      || (bg->scrollX & 7) != (sScene.io[14] & 0x1FF) || (bg->scrollY & 7) != (sScene.io[15] & 0x1FF))
         return TROUBLE_ROOM;
@@ -1090,20 +1174,21 @@ static int BuildRoom(const struct View *v)
     sy >>= 3;
     if (!v->sky && (sx < 0 || sy < 0 || sx + PPU_WIDE_COLS > w))
         pieces = PpuWideAround(v->level, map, w, h);
-    if (!pieces && (sx < 0 || sy < 0 || sx + PPU_WIDE_COLS > w) && w <= AROUND_W * 2 && h <= AROUND_H * 2 && w * h <= ROOM_BLOCKS * 4) {
-        around = TRUE;
-        if (sAround.map != map || sAround.room != v->level->currentRoom || sAround.w != w / 2 || sAround.h != h / 2)
-            BuildAround(v->level, map, w / 2, h / 2);
+#ifdef PPU_WIDE_TEST
+    pieces = pieces && !gWideTestNoPieces;
+#endif
+    if (!pieces && w <= AROUND_W * 2 && h <= AROUND_H * 2 && w * h <= ROOM_BLOCKS * 4) {
+        around = sx < 0 || sy < 0 || sx + PPU_WIDE_COLS > w;
+        if (around || (!v->sky && CameraLeaves(v)))
+            BuildAround(v->level, map, w / 2, h / 2, around);
     }
-    sWalls.there = pieces;
-    sWalls.x = sx;
-    sWalls.y = sy;
-    // The original never shows the room's outermost tile, where the ground can begin.
-    sWalls.x0 = (1 - sx) * 8 - sScene.room.fine_x;
-    sWalls.x1 = (w - 1 - sx) * 8 - sScene.room.fine_x;
-    sWalls.y0 = (1 - sy) * 8 - sScene.room.fine_y;
+#ifdef PPU_WIDE_TEST
+    sAroundTest.there = pieces;
+    sAroundTest.x = sx;
+    sAroundTest.y = sy;
+#endif
     for (row = 0; row < PPU_WIDE_ROWS; row++) {
-        int y = v->sky ? (sy + row + SKY_ROUND) % SKY_ROUND : sy + row, a = sx < 0 ? -sx : 0, b = w - sx < PPU_WIDE_COLS ? w - sx : PPU_WIDE_COLS;
+        int y = v->sky ? (sy + row + SKY_ROUND) % SKY_ROUND : LoopRow(v->level, sy + row), a = sx < 0 ? -sx : 0, b = w - sx < PPU_WIDE_COLS ? w - sx : PPU_WIDE_COLS;
 
         if (pieces && y >= -PPU_AROUND && y < h) {
             u16 *cell = sScene.room.cell[row];
@@ -1231,7 +1316,14 @@ static struct {
     u32 shape, look, bytes; // size of the map, how it is drawn, size of its tiles
     u32 banks;              // the palettes that the map uses, a bit each
     bool32 due;             // tiles[] is not up to date
+    bool32 counted;         // number[] is that of tiles[]
+    u32 number[FAR_TILES / 0x400 + 1];
 } sFarFrom;
+
+// From katam_lean.c, if the program has it: a number for each KB of video memory below FAR_COUNTED. As long as it is the same,
+// so is the memory.
+const u32 *KatamLeanVram(void) __attribute__((weak));
+#define FAR_COUNTED 0xB000
 
 // Both start at a word. bytes: a multiple of 16.
 static bool32 SameWords(const void *a, const void *b, u32 bytes)
@@ -1241,6 +1333,22 @@ static bool32 SameWords(const void *a, const void *b, u32 bytes)
     for (; p < end; p += 4, q += 4)
         if ((p[0] ^ q[0]) | (p[1] ^ q[1]) | (p[2] ^ q[2]) | (p[3] ^ q[3]))
             return FALSE;
+    return TRUE;
+}
+
+// Whether the tiles are those of tiles[]. known: they have just been copied.
+static bool32 SameTiles(const u8 *tiles, bool32 known)
+{
+    const u32 *now = KatamLeanVram && sScene.vram == (const u8 *)GBA_VRAM_BASE ? KatamLeanVram() : NULL;
+    u32 at = tiles - sScene.vram, from = at / 0x400, n = (at + sFarFrom.bytes + 0x3FF) / 0x400 - from;
+
+    if (at + sFarFrom.bytes > FAR_COUNTED)
+        now = NULL;
+    if (!known && !(now && sFarFrom.counted && !memcmp(sFarFrom.number, now + from, n * 4)) && !SameWords(tiles, sFarFrom.tiles, sFarFrom.bytes))
+        return FALSE;
+    sFarFrom.counted = now != NULL;
+    if (now)
+        memcpy(sFarFrom.number, now + from, n * 4);
     return TRUE;
 }
 
@@ -1292,9 +1400,10 @@ static void KeepFar(int out, int in)
     // The tiles are compared or copied, never both in one frame.
     if (same && sFarFrom.due) {
         memcpy(sFarFrom.tiles, tiles, sFarFrom.bytes);
+        SameTiles(tiles, TRUE);
         sFarFrom.due = FALSE;
         sFarCache.turn = 0;
-    } else if (same && SameWords(tiles, sFarFrom.tiles, sFarFrom.bytes)) {
+    } else if (same && SameTiles(tiles, FALSE)) {
         sFarCache.turn = (sFarCache.turn + 1) % PPU_WIDE_CACHE_TURNS;
     } else {
         sFarFrom.look = look;
@@ -1382,14 +1491,17 @@ static int BuildFar(const struct View *v)
 }
 
 // The display: one group in each corner, and messages stay in the middle. The top left group is
-// already away from the left side.
+// already away from the left side. The choices of "Borrow?" reach into the rows of the lower group; their tiles are
+// used for nothing else there. The original has that message two tiles left of the middle.
+#define CHOICES 0x1E3
+#define CHOICES_AT (10 * ROW_CELLS + 10) // the first one: YES
 static void BuildFront(const struct View *v)
 {
     u16 cnt = sScene.io[5];
     const u16 *screen = (const u16 *)(v->c->vram + (cnt >> 8 & 31) * 0x800);
     const u32 *blank = (const u32 *)(v->c->vram + (cnt >> 2 & 3) * 0x4000 + 0x184 * 32);
     PpuWideTiles *t = &sScene.front;
-    int row, col, i;
+    int row, col, i, right = (v->w - SCREEN_W + 8) / 16 + ((screen[CHOICES_AT] & 0x3FF) >= CHOICES ? 2 : 0);
     bool32 skip = TRUE;
 
     for (i = 0; i < 8; i++)
@@ -1399,24 +1511,23 @@ static void BuildFront(const struct View *v)
     memset(t->end, 0, sizeof t->end);
     t->fine_x = t->fine_y = 0;
     for (row = 0; row < SCREEN_H / 8; row++) {
-        int down = row < 2 ? 1 : (v->h - SCREEN_H) / (row < 14 ? 16 : 8);
-        int right = row < 2 ? 0 : (v->w - SCREEN_W + 8) / 16;
-
         for (col = 0; col < SCREEN_W / 8; col++) {
             u16 e = screen[row * ROW_CELLS + col];
-            int to = row < 14 ? col + right : col < 19 ? col + 1 : col + (v->w - SCREEN_W) / 8 - 1;
+            bool32 middle = row < 14 || (e & 0x3FF) >= CHOICES;
+            int to = !middle ? col < 19 ? col + 1 : col + (v->w - SCREEN_W) / 8 - 1 : row < 2 ? col : col + right;
+            int at = row + (row < 2 ? 1 : (v->h - SCREEN_H) / (middle ? 16 : 8));
 
             if (skip && (e & 0x3FF) == 0x184)
                 continue;
             // Cells between two used ones must be blank. Two rows can meet in one.
-            if (t->end[row + down] == 0)
+            if (t->end[at] == 0)
                 for (i = 0; i < PPU_WIDE_COLS; i++)
-                    t->cell[row + down][i] = 0x184;
-            t->cell[row + down][to] = e;
-            if (to < t->first[row + down])
-                t->first[row + down] = to;
-            if (to >= t->end[row + down])
-                t->end[row + down] = to + 1;
+                    t->cell[at][i] = 0x184;
+            t->cell[at][to] = e;
+            if (to < t->first[at])
+                t->first[at] = to;
+            if (to >= t->end[at])
+                t->end[at] = to + 1;
         }
     }
     for (row = 0; row < PPU_WIDE_ROWS; row++)
@@ -1478,29 +1589,118 @@ static bool32 WithinHud(const struct View *v, const struct Sprite *s, int *kind,
     return TRUE;
 }
 
-// A Kirby outside the original view. The game does not display it, but keeps it up to date.
-static void NoteHiddenKirby(const struct Kirby *k)
+// One of the sprites on a Kirby's body.
+static void NoteHiddenPart(const struct Kirby *k, const struct Sprite *s, bool8 late)
+{
+    static struct Note n;
+
+    if (s->unk4 == ~0u || sNotes.count >= NOTES)
+        return;
+    n.at = s;
+    n.sprite = *s;
+    n.sprite.unk8 |= late ? 0x80000 : 0;
+    if (s != &k->sprites[0]) { // the eyes have a place of their own
+        n.sprite.x = k->base.sprite.x;
+        n.sprite.y = k->base.sprite.y;
+    }
+    sNotes.note[sNotes.count++] = n;
+}
+
+// A Kirby outside the original view. The game does not display it, but keeps it up to date. When he comes into that view
+// it needs one more frame to display him, with the mark (0x80000) already gone.
+#define LATE 32 // pixels: he and the camera in one frame, and the offsets of his picture
+static void NoteHiddenKirby(const struct Kirby *k, int displayed)
 {
     static struct Note n;
     const struct Sprite *hat = &k->sprites[1];
+    int i, x = k->base.sprite.x, y = k->base.sprite.y;
+    bool8 marked = (k->base.sprite.unk8 & 0x80000) != 0, late = !marked && displayed > 0;
 
-    if ((k->base.flags & 0x400) || !(k->base.sprite.unk8 & 0x80000) || k->base.sprite.unk4 == ~0u || k->hp <= 0)
+    // The game takes the mark away after his turn to be drawn, so in that frame he is missing. Then he is just inside its
+    // limit for the mark (sub_0803D938). Only the state counts here: the same frame may be drawn again after a rollback.
+    if (late)
+        late = abs(x - 120) > 135 - LATE || abs(y - 80) > 95 - LATE; // the game's limit is 135 and 95
+    for (i = 0; i < displayed && late; i++)
+        late = sNotes.note[i].at != &k->base.sprite;
+    if ((k->base.flags & 0x400) || (!marked && !late) || k->base.sprite.unk4 == ~0u)
         return;
     n.off_x = n.off_y = 0;
     n.clipped = FALSE;
-    if ((k->ability != KIRBY_ABILITY_NORMAL || k->unkE0 || (k->base.unkC & 0x20000 && !(k->base.flags & 0x40)))
-     && hat->animId && k->animationIndex <= 0x7A && hat->unk4 != ~0u && sNotes.count < NOTES) {
-        n.at = hat;
-        n.sprite = *hat;
-        n.sprite.x = k->base.sprite.x;
-        n.sprite.y = k->base.sprite.y;
-        sNotes.note[sNotes.count++] = n;
-    }
+    // As sub_0803F46C displays him: hat or goggles, closed eyes, body. The game sets the hat's picture to 0 when there is none,
+    // but not while he is stopped (flag 8). That he is in water is in unk58, for the game's own mark is gone by now.
+    if (hat->animId && k->animationIndex <= 0x7A && (!(k->base.flags & 8) || k->ability != KIRBY_ABILITY_NORMAL || k->unkE0
+     || (k->base.unk58 & 2 && !(k->base.flags & 0x40))))
+        NoteHiddenPart(k, hat, late);
+    if (k->animationIndex < 10 && k->base.flags & 0x4000000)
+        NoteHiddenPart(k, &k->sprites[0], late);
     if (sNotes.count < NOTES) {
         n.at = &k->base.sprite;
         n.sprite = k->base.sprite;
+        n.sprite.unk8 |= 0x80000; // its tiles come from ROM
         sNotes.note[sNotes.count++] = n;
     }
+}
+
+// Before his fight Dark Meta Knight is seen on the ground, then on a ledge far above, then on the ground again. The game has
+// one knight for both and moves him while neither place is in the original view. The wide picture still shows the one or
+// already the other, so while the camera travels there is a second one where he was or will be.
+#define KNIGHT_ROOM 909
+#define KNIGHT 0x390 // and the other part of him, 0x391
+#define LEDGE_Y 0x49 // he is put 9 pixels higher and drops onto it
+static void NoteOtherKnight(const struct View *v, int displayed)
+{
+    static const struct { u8 variant, frame, cursor; } pose[3][2] = { // cursor: in the ROM's animation, behind that frame
+        { { 0, 0, 8 }, { 0, 0, 8 } },                          // on the ground
+        { { 0x37, 0x49, 8 }, { 0x30, 0x42, 8 } },              // on the ledge
+        { { 0x38, 0x4E, 0x21 }, { 0x31, 0x49, 0x26 } } };      // there, after he has struck
+    static struct Note n;
+    const struct Object *knight = NULL;
+    int i, x, y, on;
+
+    if (v->level->currentRoom != KNIGHT_ROOM || v->level->unk1EC != 3)
+        return;
+    for (i = 0; i < displayed && !knight; i++) {
+        const struct Object *o = (const void *)sNotes.note[i].object;
+
+        if (sNotes.note[i].sprite.animId == KNIGHT && o && o->base.header.kind == 1 && o->type == OBJ_DARK_META_KNIGHT)
+            knight = o;
+    }
+    if (!knight)
+        return;
+    if (knight->base.x == 0x6000 && knight->base.y >> 8 <= LEDGE_Y) {
+        on = 0; // the place he has come from, or the one he goes back to
+        x = knight->unk85 ? 0x19F : 0x1B3;
+        y = 0x119;
+    } else {
+        on = knight->unk85 ? 2 : 1;
+        x = 0x60;
+        y = LEDGE_Y;
+        if (y - v->y < 4)
+            return; // nothing of him but his feet would come and go in the corner
+    }
+    for (i = 0; i < displayed && sNotes.count < NOTES; i++) {
+        int part = sNotes.note[i].sprite.animId - KNIGHT;
+
+        if (part != 0 && part != 1)
+            continue;
+        n = sNotes.note[i];
+        n.sprite.x += x - (knight->base.x >> 8);
+        n.sprite.y += y - (knight->base.y >> 8);
+        n.sprite.variant = pose[on][part].variant;
+        n.sprite.animCursor = pose[on][part].cursor;
+        n.sprite.unk4 = pose[on][part].frame;
+        n.sprite.unk8 = (n.sprite.unk8 & ~0x400) | (on ? 0x400 : 0);
+        sNotes.note[sNotes.count++] = n;
+    }
+}
+
+// The original does not show how he drops, so he stands there from the start.
+static int OnLedge(const struct View *v, const struct Note *n)
+{
+    int y = n->sprite.y - n->off_y - gUnk_0203AD18[1] + (v->level->viewportPosition.y >> 8);
+
+    return v->level->currentRoom == KNIGHT_ROOM && v->level->unk1EC == 3 && (n->sprite.animId | 1) == (KNIGHT | 1)
+        && y >= LEDGE_Y - 9 && y < LEDGE_Y ? LEDGE_Y - y : 0;
 }
 
 #ifdef PPU_WIDE_TEST
@@ -1525,14 +1725,16 @@ static void CompareTiles(const struct Note *n, const struct Placed *p)
 }
 #endif
 
-// The order in which the game puts sprites into OAM: 32 lists for new ones, then 32 for kept ones.
+// The order in which the game puts sprites into OAM: 32 lists for new ones, then 32 for kept ones. The Kirbys that it does
+// not display come first in their list, as they do when it displays them: before what they ride on or carry.
 static void SortNotes(s16 *head, s16 *next, int displayed)
 {
     s16 tail[64];
-    int i, order;
+    int i, k, order, added = sNotes.count - displayed;
 
     memset(head, -1, 64 * sizeof *head);
-    for (i = 0; i < sNotes.count; i++) {
+    for (k = 0; k < sNotes.count; k++) {
+        i = k < added ? displayed + k : k - added;
         order = ((sNotes.note[i].sprite.unk14 & 0x7C0) >> 6) + (i < sNotes.kept || (sNotes.keeping && i >= displayed) ? 32 : 0);
         next[i] = -1;
         if (head[order] < 0)
@@ -1604,6 +1806,137 @@ static int Falling(const struct View *v, const struct Note *n, const struct Plac
     return (v->top - start) * far * far / (start * start);
 }
 
+// A Laser Ball flies at the player as soon as the original creates it, so the original has none that waits. The wide picture
+// shows one waiting (PortWaits), and it would hang there like a picture of itself. So it is drawn as it steers by its own rule,
+// as if the player went one step of 4 pixels up and down each time that it looks for him, every 32 frames: 51/256 of a pixel
+// faster in each frame, up to one pixel, and 56/256 slower at the end. Every console draws it alike, by the counter of the
+// game. In the original view, and after its first 16 pixels, it is where it belongs.
+#define HOVER_FADE 16
+static int Hovering(const struct View *v, const struct Note *n)
+{
+    static const s16 kStep[] = { 561, 459, 306, 102, -153, -352, -495, -582, -613 }; // 256ths of a pixel
+    const struct Object *o = (const void *)n->object;
+    int x, y, out, most, i;
+
+    if (!GameMemory(n->object, sizeof *o) || n->at != &o->base.sprite || o->base.header.kind != 1 || o->type != OBJ_LASER_BALL
+        || !InRom(o->objTemplate, sizeof *o->objTemplate) || o->objTemplate->subtype1 != 0) // the others stand in the original too
+        return 0;
+    if (o->unk80 <= 0 || o->base.flags & 0x1000000 || o->base.unkC & 0x400) // hit or caught
+        return 0;
+    x = o->base.x >> 8;
+    y = o->base.y >> 8;
+    most = HOVER_FADE - max(abs(x - o->objTemplate->x), abs(y - o->objTemplate->y));
+    x -= v->cam_x;
+    y -= v->cam_y;
+    out = max(max(-x, x - SCREEN_W), max(-y, y - SCREEN_H));
+    most = min(most, out);
+    if (most <= 0)
+        return 0;
+    i = min(gUnk_0203AD40 & 31, (u32)(sizeof kStep / sizeof *kStep - 1));
+    i = gUnk_0203AD40 & 32 ? -kStep[i] : kStep[i];
+    return (i * most / HOVER_FADE + 128) >> 8;
+}
+
+// In some scenes something waits, stops or changes just outside the original view. Near its edge it is moved away from
+// the middle, more and more, so that it is outside the wide picture there. In the original view it is where it belongs.
+#define STAR 0x2DE // of a Kirby; both are at the same place and so are moved alike
+#define MIRROR 0x399 // of Dark Mind
+static const struct Outside {
+    u16 room, anim;
+    s8 out;    // pixels outside the original view, where it stops
+    s8 size;   // half of its size, roughly
+    s8 in;     // pixels inside, where it begins to be moved
+    u8 when;   // 0: always, 1: while the player's Kirby is part of a scene, 2: while it flies in on its star
+} kOutside[] = {
+    { 738, 0x33D, 22, 22, 8, 0 },  // the head of Mega Titan, before it fights alone
+    { 918, 0x29C, 32, 12, 16, 1 }, // the star after the second form of Dark Mind, far away
+    { 918, STAR, 32, 20, 16, 1 },  // and near
+    { 918, MIRROR, 12, 30, -4, 0 },
+    { 919, STAR, 40, 20, 8, 2 },   // the flight to his last form
+    { 919, 0x39C, 28, 26, 20, 2 },
+};
+
+// A Kirby or what he has in his hands.
+static bool32 WithKirby(const struct Sprite *at)
+{
+    const struct ObjectBase *o = (const void *)((uintptr_t)at - offsetof(struct ObjectBase, sprite));
+    int slot;
+
+    if (OfKirby(at, &slot))
+        return TRUE;
+    // Only the game's objects, not the notes of this file.
+    if ((uintptr_t)at < 0x02000100 || (uintptr_t)at >= 0x03008000 || o->header.kind != 2)
+        return FALSE;
+    return OfKirby(o->parent, &slot) && o->parent == &gKirbys[slot] && o->x == gKirbys[slot].base.x && o->y == gKirbys[slot].base.y;
+}
+
+static int Outwards(const struct Outside *o, int out, int margin)
+{
+    int range = o->out + o->in, more = margin + o->size - o->out;
+
+    out += o->in;
+    if (out <= 0 || more <= 0)
+        return 0;
+    if (out > range)
+        out = range;
+    return more * out * out / (range * range);
+}
+
+// The mirrors of Dark Mind's second form rush through the original view again and again, and change their height as soon as
+// they are 12 pixels outside of it. How far they are on their way out of the picture for that, in 256ths.
+#define MIRROR_REST 28 // frames after going round in circles
+static int MirrorOutside(const struct Sprite *at)
+{
+    const struct DarkMindMirror *m = (const void *)((uintptr_t)at - offsetof(struct DarkMindMirror, unk0.base.sprite));
+    const struct DarkMindForm2 *mind;
+    int i;
+
+    for (i = 0; i < 2; i++, m = (const void *)((uintptr_t)at - offsetof(struct DarkMindMirror, unkB4))) {
+        if (m->unk0.type != OBJ_DARK_MIND_MIRROR)
+            continue;
+        mind = m->unk0.base.parent;
+        if ((uintptr_t)mind < 0x02000000 || (uintptr_t)mind >= 0x02040000 || (mind->unkFC != m && mind->unk100 != m))
+            continue;
+        if (mind->unk126 < 3 || mind->unk126 > 5)
+            return 0; // no such attack
+        if (m->unk0.unk91 == -3) // from side to side, and up at the end
+            return m->unk0.unk83 == 0 || m->unk0.unk83 == 2 ? 256 : 0;
+        if (m->unk0.unk83 || m->unk0.base.counter > MIRROR_REST)
+            return 0;
+        i = MIRROR_REST - m->unk0.base.counter;
+        return 256 * i * i / (MIRROR_REST * MIRROR_REST);
+    }
+    return 0;
+}
+
+// x, y: in the original view. left, top: of that view in the picture. at: where the game has the sprite.
+static void MoveOutside(int anim, const struct Sprite *at, int x, int y, int left, int top, int *dx, int *dy)
+{
+    const struct ObjectBase *k = &gKirbys[gLocalPlayerId].base;
+    int i;
+
+    x -= gUnk_0203AD18[0];
+    y -= gUnk_0203AD18[1];
+
+    for (i = 0; i < (int)(sizeof kOutside / sizeof *kOutside); i++) {
+        const struct Outside *o = &kOutside[i];
+
+        if (o->room != gCurLevelInfo[gLocalPlayerId].currentRoom || (anim != o->anim && (o->anim != STAR || !WithKirby(at))))
+            continue;
+        if ((o->when == 1 && !(k->flags & 0x1000000)) || (o->when == 2 && !(k->unkC & 0x2000)))
+            continue;
+        if (o->anim == MIRROR) {
+            int part = MirrorOutside(at);
+
+            *dx += (Outwards(o, x - SCREEN_W, PPU_WIDE_W - SCREEN_W - left) - Outwards(o, -x, left)) * part / 256;
+            return;
+        }
+        *dx += Outwards(o, x - SCREEN_W, PPU_WIDE_W - SCREEN_W - left) - Outwards(o, -x, left);
+        *dy += Outwards(o, y - SCREEN_H, PPU_WIDE_H - SCREEN_H - top) - Outwards(o, -y, top);
+        return;
+    }
+}
+
 static int BuildSprites(const struct View *v)
 {
     static s16 next[NOTES];
@@ -1615,7 +1948,8 @@ static int BuildSprites(const struct View *v)
         return TROUBLE_NOTES;
     for (i = 0; i < gNumKirbys && i < 4; i++)
         if (i != gLocalPlayerId && gKirbys[i].base.roomId == v->level->currentRoom)
-            NoteHiddenKirby(&gKirbys[i]);
+            NoteHiddenKirby(&gKirbys[i], displayed);
+    NoteOtherKnight(v, displayed);
 
     SortNotes(head, next, displayed);
     sScene.sprites = 0;
@@ -1683,7 +2017,7 @@ static int BuildSprites(const struct View *v)
                 bool32 listed = n->sprite.unk4 >> 28 == 1;
 
                 sWide.stats.culled++;
-                if (OfKirby(n->at, &slot) && (n->sprite.unk8 & 0x80000))
+                if (OfKirby(n->at, &slot) ? (n->sprite.unk8 & 0x80000) != 0 : i >= displayed)
                     tiles = listed ? ListedTiles(p.frame, &count)
                                    : LoadedTiles(n->sprite.animId, n->sprite.variant, n->sprite.animCursor, &count);
                 else if (listed && (n->sprite.unk8 & 0x4000000))
@@ -1694,10 +2028,10 @@ static int BuildSprites(const struct View *v)
                 Steady(v, &dx, &dy);
             if (!check.display)
                 GlideNote(n, &dx, &dy);
-            dy -= Waiting(v, n) + Falling(v, n, &p);
-            sWalls.cut = sWalls.there && !check.display && !StaysInFront(n);
+            dy += Hovering(v, n) - Waiting(v, n) - Falling(v, n, &p);
+            MoveOutside(n->sprite.animId, n->at, n->sprite.x - n->off_x, n->sprite.y - n->off_y, v->left, v->top, &dx, &dy);
+            dy += OnLedge(v, n);
             trouble = AddSprite(n, &p, dx, dy, tiles, count, i < displayed ? &check : NULL);
-            sWalls.cut = FALSE;
 #ifdef PPU_WIDE_TEST
             if (!check.display) {
                 sDrawn[sDrawnCount].at = n->at;
@@ -1859,11 +2193,12 @@ static WideReason Build(const PpuCapture *c)
     v.most_x = v.level->roomWidth - EDGE_RIGHT - v.w;
     v.least_y = EDGE_TOP;
     v.most_y = v.level->roomHeight - EDGE_BOTTOM - v.h;
-    // A smaller room is in the middle, or stands on the lower edge.
+    // A smaller room is in the middle, or stands on the lower edge. That is where the original's camera ends as well: right
+    // below lies what fell down a pit, and Kirby dies there.
     if (v.most_x < v.least_x)
         v.least_x = v.most_x = (v.level->roomWidth - v.w) / 2;
     if (v.most_y < v.least_y)
-        v.least_y = v.most_y = v.level->roomHeight - 32 - v.h;
+        v.least_y = v.most_y = v.level->roomHeight - EDGE_BOTTOM - v.h;
     if (v.sky)
         v.least_y = v.most_y = v.cam_y - (v.h - SCREEN_H) / 2;
     v.held_x = v.x == v.least_x || v.x == v.most_x;
@@ -1872,9 +2207,9 @@ static WideReason Build(const PpuCapture *c)
     v.top = v.cam_y - v.y;
 
     FillScene(c);
-    trouble = BuildRoom(&v);
-    if (!(sScene.io[0] & 0x800))
-        trouble = 0; // in a flash the room does not show, but objects stay behind its walls
+    trouble = 0;
+    if (sScene.io[0] & 0x800)
+        trouble = BuildRoom(&v);
     if (!trouble && sScene.io[0] & 0x100)
         trouble = v.sky ? BuildLetters(&v) : BuildFar(&v);
     if (!trouble)
@@ -1930,6 +2265,11 @@ int PpuWideDisplaySprite(const struct Sprite *s)
     return s->animId == 0x2DC ? 2 : 1;
 }
 
+void PpuWideMoveOutside(const struct Sprite *s, int *dx, int *dy)
+{
+    MoveOutside(s->animId, sPlacing, s->x, s->y, *dx, *dy, dx, dy);
+}
+
 bool PpuWideAddSprites(const PpuWideScreen *s, PpuWidePlace *place)
 {
     static s16 next[NOTES];
@@ -1943,6 +2283,12 @@ bool PpuWideAddSprites(const PpuWideScreen *s, PpuWidePlace *place)
 
         SortNotes(head, next, sNotes.count);
         sScene.sprites = 0;
+#ifdef PPU_WIDE_TEST
+        sDrawnCount = 0;
+        sDrawnView[0] = -s->left;
+        sDrawnView[1] = -s->top;
+        sDrawnView[2] = sDrawnView[3] = -1;
+#endif
         for (order = 0; order < orders && !trouble; order++) {
             if (order == 32 && sNotes.keeping)
                 CheckGap(&check, gUnk_03003A00);
@@ -1965,6 +2311,13 @@ bool PpuWideAddSprites(const PpuWideScreen *s, PpuWidePlace *place)
                     sScene.sprites = before;
                 } else {
                     trouble = AddSprite(n, &p, dx, dy, tiles, count, &check);
+#ifdef PPU_WIDE_TEST
+                    if (!PpuWideDisplaySprite(&n->sprite)) {
+                        sDrawn[sDrawnCount].at = n->at;
+                        sDrawn[sDrawnCount].x = n->sprite.x + dx;
+                        sDrawn[sDrawnCount++].y = n->sprite.y + dy;
+                    }
+#endif
                 }
             }
         }
@@ -2026,7 +2379,7 @@ void PpuWideAddOam(const PpuWideScreen *s)
 // Returns whether the scene still has to be drawn.
 static bool32 DrawScreen(const PpuCapture *c, bool32 in_room)
 {
-    PpuWideScreen s = { c, PortFrameNumber(), !sWide.now || sWide.room, in_room, &sScene, sPixels,
+    PpuWideScreen s = { c, PortFrameNumber(), !sWide.now || sWide.room, in_room, &sScene, sOut, sStride,
                         (PPU_WIDE_W - SCREEN_W) / 2, (PPU_WIDE_H - SCREEN_H) / 2 };
     WidePicture *p = &sWide.picture;
     bool32 scene;
@@ -2072,7 +2425,7 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
     sWide.room = sWide.playing = why == WIDE_OK;
     sWide.stats.wide++;
     ppu_wide_begin(f, &sScene);
-    (sWide.draw ? sWide.draw : DrawHere)(f, sPixels, PPU_WIDE_W, PPU_WIDE_H);
+    (sWide.draw ? sWide.draw : DrawHere)(f, sOut, sStride, PPU_WIDE_H);
     return 1;
 }
 
@@ -2094,17 +2447,22 @@ void PpuWideInit(void)
 
 // sWide.now stays: until the next drawn frame the last one is still the picture, however it was drawn.
 void PpuWideSet(bool on) { sWide.on = on; }
+void PpuWideSetOutput(uint16_t *out, size_t stride)
+{
+    sOut = out ? out : sPixels;
+    sStride = out ? stride : PPU_WIDE_W;
+}
+
 void PpuWideSetDraw(PpuWideDraw *draw) { sWide.draw = draw; }
 #ifdef PPU_WIDE_TEST
 int PpuWideTestIsRoom(void) { return sWide.now && sWide.room; }
 int PpuWideTestNotes(void) { return sNotes.count; }
-int gWideTestWalls = 1;
-bool PpuWideTestWall(int x, int y)
+// Whether there is ground beyond the room's end, or in the outermost tile, in the picture at x, y.
+bool PpuWideTestGround(int x, int y)
 {
-    x += sScene.room.fine_x;
-    y += sScene.room.fine_y;
-    return sWalls.there && WallCell(x >> 3, y >> 3) && (WallLine(x >> 3, y >> 3, y & 7) >> (x & 7) * 4 & 1);
+    return sAroundTest.there && PpuWideAroundSolid(sAroundTest.x + ((x + sScene.room.fine_x) >> 3), sAroundTest.y + ((y + sScene.room.fine_y) >> 3));
 }
+void PpuWideTestNotesBegin(void) { NotesBegin(); }
 // As if a restored state had come without its kept sprites.
 void PpuWideTestForget(void) { sNotes.keeping = FALSE; sNotes.kept = 0; }
 const void *PpuWideTestNoteList(int *size, int *count, int *kept, u32 *frame)
@@ -2137,8 +2495,8 @@ void PpuWidePicture(WidePicture *out)
 
     *out = sWide.picture;
     if (sWide.now) {
-        out->pixels = sPixels;
-        out->stride = PPU_WIDE_W;
+        out->pixels = sOut;
+        out->stride = (int)sStride;
         return;
     }
     if (out->reason == WIDE_OK)

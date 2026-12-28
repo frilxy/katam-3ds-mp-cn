@@ -1,5 +1,6 @@
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
@@ -11,5 +12,6 @@
 730 A
 740 wait online
 760 B
+767 B
 770 wait main
 780 START

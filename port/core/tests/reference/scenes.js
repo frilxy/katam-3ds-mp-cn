@@ -54,7 +54,10 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
     const PLAYERS = +process.env.PLAYERS || 1, MODE = +process.env.MODE || 2, START = 200, single = offline(seed), many = players(seed);
     const SLOT = +process.env.SLOT || 0, VIEWS = PLAYERS > 1 && MODE === 2 ? Math.min(PLAYERS, +(process.env.VIEWS || 4)) : 0, views = [];
     while (views.length < VIEWS) views.push(await Core.open(old, null, scan ? scan.options() : undefined));
-    const machines = [r, c, ...views], wrong = players(seed + 1000), next = (f) => PLAYERS > 1 && f > START + 60 ? many() : single();
+    // In a session everything lives by the wide picture (../../wide_rule.h), in the original by its own. So the session is compared
+    // with one more machine, wide, which plays the original way like c, but by the wide rule. Then nothing has to be left out.
+    const wide = VIEWS ? await Core.open(old, null, scan ? scan.options() : undefined) : null, ways = wide ? [c, wide] : [c];
+    const machines = [r, ...ways, ...views], wrong = players(seed + 1000), next = (f) => PLAYERS > 1 && f > START + 60 ? many() : single();
     const entry = new Map(list.map((d) => [d[0], d]));
     const tape = process.env.RECORD && VIEWS ? new Recorder(views[0]) : null;
     const poke = (x, a, v, bytes) => { const o = x === r ? r.offset(a) : a; for (let i = 0; i < bytes; i++) x.m.HEAPU8[o + i] = v >> 8 * i; if (tape && x === views[0]) tape.wrote(a, bytes); };
@@ -63,8 +66,8 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
     const name = (x, main) => x === r ? codeAt.get(main - 1) : fn(main);
     const objects = (x) => tasks(x).filter((t) => ['ObjectMain', 'sub_0810B1F4'].includes(name(x, t.main))).map((t) => ({ p: t.p, type: x.u8(t.p + TYPE), room: x.u16(t.p + ROOM) }));
     const onto = (type, i = 0) => { for (const x of machines) { const o = objects(x).find((e) => e.type === type); if (o) for (const a of [X, Y]) poke(x, K + i * 0x1A8 + a, x.u32(o.p + a), 4); } };
-    const warpOther = (i, d) => { r.call('sub_080551FC', K + i * 0x1A8, ...d); c.m._NodeWarp(i, ...d); };
-    const warp = (d) => { const a = r.call('sub_080551FC', K, ...d) & 1, b = c.m._NodeWarp(0, ...d) & 1; for (let i = 0; i < PLAYERS; i++) { if (i) warpOther(i, d); for (const v of views) v.m._NodeWarp(i, ...d); } if (a !== b) console.log('warp accepted by one only', d.join()); return a; };
+    const warpOther = (i, d) => { r.call('sub_080551FC', K + i * 0x1A8, ...d); for (const x of ways) x.m._NodeWarp(i, ...d); };
+    const warp = (d) => { const a = r.call('sub_080551FC', K, ...d) & 1, b = c.m._NodeWarp(0, ...d) & 1; if (wide) wide.m._NodeWarp(0, ...d); for (let i = 0; i < PLAYERS; i++) { if (i) warpOther(i, d); for (const v of views) v.m._NodeWarp(i, ...d); } if (a !== b) console.log('warp accepted by one only', d.join()); return a; };
     const room = () => r.u16(K + ROOM), playing = () => r.u32(at('gGameplayHudTask'));
     // Rooms with a kind of object, from the lists in the ROM: [room, x, y] in tiles, at a door if there is one.
     const survey = (types, exact) => {
@@ -87,9 +90,10 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
     let ourGain = 1;
     while (ourGain < 4000 && fn(ourGain) !== 'sub_0805C618') ourGain++;
     const gain = (a) => {
-        if (r.u16(K + POSE) !== 0 || r.u32(K + 8) & 0x3800B80 || (r.u8(K + HP) << 24 >> 24) <= 0) return false;
-        both(TRANSITIONING, a, 1); both(POSE + 2, 0x16, 1); both(POSE + 3, 0, 1);
-        for (const x of machines) poke(x, K + STATE, x === r ? GAIN | 1 : ourGain, 4);
+        // Each machine by its own Kirby: where the wide rule holds he may be busy with something else, and this would break him.
+        const may = (x) => x.u16(K + POSE) === 0 && !(x.u32(K + 8) & 0x3800B80) && (x.u8(K + HP) << 24 >> 24) > 0;
+        if (!may(r)) return false;
+        for (const x of machines) if (may(x)) for (const [o, v, n] of [[TRANSITIONING, a, 1], [POSE + 2, 0x16, 1], [POSE + 3, 0, 1], [STATE, x === r ? GAIN | 1 : ourGain, 4]]) poke(x, K + o, v, n);
         return true;
     };
     // [type, subtype, room, x, y] of every kind with each of its subtypes.
@@ -352,7 +356,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
                 if (t % 400 === 280) k[0] = 8;
                 for (let i = 1; i < 4; i++) {
                     const at_ = K + i * SIZE;
-                    if (r.u16(at_ + ROOM) !== room() && t % 300 === 210 + i) { views.forEach((v) => v.m._NodeWarp(i, ...d)); if ((r.call('sub_080551FC', at_, ...d) & 1) !== (c.m._NodeWarp(i, ...d) & 1)) console.log('warp of a partner accepted by one only'); }
+                    if (r.u16(at_ + ROOM) !== room() && t % 300 === 210 + i) { for (const v of wide ? [wide, ...views] : views) v.m._NodeWarp(i, ...d); if ((r.call('sub_080551FC', at_, ...d) & 1) !== (c.m._NodeWarp(i, ...d) & 1)) console.log('warp of a partner accepted by one only'); }
                     if ((r.u8(at_ + HP) << 24 >> 24) > 0 && t % 100 === 0) field(i, HP, 6, 1);
                     const want = (n * 3 + i + Math.floor(t / 600)) % 27;
                     if (t % 20 === i && want && r.u8(at_ + ABILITY) !== want && r.u16(at_ + ROOM) === room() && r.u16(at_ + POSE) === 0 && !(r.u32(at_ + 8) & 0x3800B80) && (r.u8(at_ + HP) << 24 >> 24) > 0) {
@@ -775,12 +779,13 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         r.call('sub_080332BC', PLAYERS, 0, T, T + 0x20, T + 0x10);
         poke(r, 0x04000128, 0, 2);
         r.m.HEAPU8.fill(0, r.offset(T), r.offset(T) + 0x40);
-        c.m._NodeLink(PLAYERS, SLOT, seed, MODE);
+        if (wide) wide.m.HEAPU8[wide.m._gPortWideView] = 1;
+        for (const x of ways) x.m._NodeLink(PLAYERS, SLOT, seed, MODE);
         views.forEach((v, i) => { v.start((1 << PLAYERS) - 1, (SLOT + i) % PLAYERS, seed); v.at = v.save(); });
     };
     const buttons = (k) => { // held and just pressed
         const a = at('gUnk_020382D0') + 8;
-        for (const x of [r, c]) for (let i = 0; i < PLAYERS; i++) { const was = x.u16(a + i * 2); poke(x, a + i * 2, k[i], 2); poke(x, a + 8 + i * 2, k[i] & ~was, 2); poke(x, a + 16 + i * 2, was & ~k[i], 2); }
+        for (const x of [r, ...ways]) for (let i = 0; i < PLAYERS; i++) { const was = x.u16(a + i * 2); poke(x, a + i * 2, k[i], 2); poke(x, a + 8 + i * 2, k[i] & ~was, 2); poke(x, a + 16 + i * 2, was & ~k[i], 2); }
     };
     // What the session has to have in common with the original way: heap addresses differ, some tasks live elsewhere.
     const heap = (v) => v >>> 24 === 2 || v >>> 24 === 3;
@@ -791,12 +796,12 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         const s = views[0], h = views.map((v) => v.hash()), l = views.map(shared), out = [];
         h.forEach((e, i) => { if (e.total !== h[0].total) out.push('hash of view ' + i + ': ' + h[0].regions.map((v, j) => v !== e.regions[j] ? s.m.UTF8ToString(s.m._NodeHashRegionName(j)) : '').filter(Boolean).join()); if (l[i] !== l[0]) out.push('tasks of view ' + i); });
         if (out.length || alone) return out;
-        const num = (n) => { if (c.u32(at(n)) !== s.u32(at(n))) out.push(n + ' ' + hex(c.u32(at(n))) + '/' + hex(s.u32(at(n)))); };
+        const num = (n) => { if (wide.u32(at(n)) !== s.u32(at(n))) out.push(n + ' ' + hex(wide.u32(at(n))) + '/' + hex(s.u32(at(n)))); };
         num('gRngVal'); num('gUnk_0203AD20');
-        for (let o = 0; o < 4 * 0x1A8; o += 4) { const a = c.u32(K + o), b = s.u32(K + o); if (a !== b && !(heap(a) && heap(b)) && !sprite(o % 0x1A8)) out.push('Kirby ' + Math.floor(o / 0x1A8) + ' +' + hex(o % 0x1A8) + ' ' + hex(a) + '/' + hex(b)); }
-        const a = objects(c), b = objects(s);
+        for (let o = 0; o < 4 * 0x1A8; o += 4) { const a = wide.u32(K + o), b = s.u32(K + o); if (a !== b && !(heap(a) && heap(b)) && !sprite(o % 0x1A8)) out.push('Kirby ' + Math.floor(o / 0x1A8) + ' +' + hex(o % 0x1A8) + ' ' + hex(a) + '/' + hex(b)); }
+        const a = objects(wide), b = objects(s);
         if (a.length !== b.length) out.push('objects ' + a.length + '/' + b.length);
-        else a.forEach((e, i) => { for (const o of [X, Y, SPEED, TYPE & ~3, OBJ_HP, STATE, ROOM]) if (c.u32(e.p + o) !== s.u32(b[i].p + o)) out.push('object ' + hex(e.type) + ' +' + hex(o) + ' ' + hex(c.u32(e.p + o)) + '/' + hex(s.u32(b[i].p + o))); });
+        else a.forEach((e, i) => { for (const o of [X, Y, SPEED, TYPE & ~3, OBJ_HP, STATE, ROOM]) if (wide.u32(e.p + o) !== s.u32(b[i].p + o)) out.push('object ' + hex(e.type) + ' +' + hex(o) + ' ' + hex(wide.u32(e.p + o)) + '/' + hex(s.u32(b[i].p + o))); });
         return out;
     };
     plans.files = plans.menus;
@@ -811,15 +816,15 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         if (PLAYERS > 1 && f >= START) buttons(k);
         try { r.frame(k); } catch (e) { console.log(String(e), 'at frame', f, 'room', room()); bad++; break; }
         if (scan) { scan.watch(true); scan.frame = f; }
-        ourFrame(c, k);
+        for (const x of ways) ourFrame(x, k);
         const no = f % 8 || f <= START ? [] : Array.from({ length: 1 + (f >> 3) * 7 % 12 }, () => wrong());
         if (tape) tape.before();
         views.forEach((v, i) => { if (i && no.length) { quiet(() => v.save(v.at)); for (const w of no) v.frame(w, 0, 3); quiet(() => v.load(v.at)); } v.frame(k, 0, 1); });
         if (tape && f >= START) tape.frame(k);
-        if (VIEWS && f > START && !lost) { const d = apart(f), odd = d.length && objects(c).some((e) => { const q = c.u32(e.p + 0x6C); return (e.type === 7 || e.type === 0x0E) && q > 0x02000000 && c.u8(q) > 1; });
+        if (VIEWS && f > START && !lost) { const d = apart(f), odd = d.length && objects(wide).some((e) => { const q = wide.u32(e.p + 0x6C); return (e.type === 7 || e.type === 0x0E) && q > 0x02000000 && wide.u8(q) > 1; });
             // A Snooter that touches a hitbox takes a byte behind it for a type; a session has another heap there and leaves it alone. From here on only the views are compared.
             // In a session anyone skips the credits, and they are the same for all. The original leaves that to each console.
-            if (!alone && tasks(c).some((e) => fn(e.main) === 'sub_0802BA6C')) { alone = true; note('credits: only the views compared'); }
+            if (!alone && tasks(wide).some((e) => fn(e.main) === 'sub_0802BA6C')) { alone = true; note('credits: only the views compared'); }
             else if (odd && !alone && !/^(hash|tasks)/.test(d[0])) { alone = true; note('Snooter and a hitbox: only the views compared from frame ' + f); } else if (d.length) { lost = f; console.log('the session parts at frame', f, 'room', room(), d.slice(0, 8).join('; ')); } }
         rooms.add(room());
         const p = cmp.picture();

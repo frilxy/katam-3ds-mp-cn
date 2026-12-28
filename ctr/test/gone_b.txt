@@ -1,6 +1,7 @@
 0 clean
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
@@ -11,14 +12,19 @@
 1125 shot message server_gone
 1140 A
 1200 B
+1207 B
 1220 wait main
 1250 UP
 1260 A
-1270 wait game
-1700 shot game single_afterwards
-1710 hold ZL+ZR+START+SELECT
-1714 hold -
-1725 touch 175 225
-1755 touch 82 210
-1765 wait main
-1785 START
+1261 wait saves
+1269 A
+1279 wait game
+1709 shot game single_afterwards
+1719 hold ZL+ZR+START+SELECT
+1723 hold -
+1734 touch 175 225
+1764 touch 95 145
+1774 wait saves
+1784 B
+1785 wait main
+1805 START

@@ -182,14 +182,14 @@ class TwoHomes(unittest.TestCase):
         host, join = self.pair()
         host.link.set_peer("nonsense")
         host.link.set_peer(host.code())
-        self.assertIn("not a complete code", host.said[-2])
+        self.assertIn("isn't complete", host.said[-2])
         self.assertIn("your own code", host.said[-1])
         self.assertIsNone(host.link.peer)
 
     def test_new_ports_on_both_sides_is_noticed(self):
         host, join, ok = self.connect(True, True)
         self.assertFalse(ok)
-        self.assertTrue(any("new port for every destination" in s for s in host.said))
+        self.assertTrue(any("may not allow this" in s for s in host.said))
 
 
 if __name__ == "__main__":

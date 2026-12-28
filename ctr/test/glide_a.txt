@@ -1,18 +1,24 @@
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
 50 route online_a.txt
-70 START
-80 wait game
-400 glide 10
-1500 glide 10
-2600 hold ZL+ZR+START+SELECT
-2604 hold -
-2630 touch 175 225
-2670 touch 82 210
-2680 wait online
-2760 B
-2770 wait main
-2780 START
+70 A
+71 wait saves
+79 A
+80 wait lobby
+95 START
+105 wait game
+425 glide 10
+1525 glide 10
+2625 hold ZL+ZR+START+SELECT
+2629 hold -
+2655 touch 175 225
+2695 touch 95 145
+2705 wait online
+2785 B
+2792 B
+2795 wait main
+2805 START

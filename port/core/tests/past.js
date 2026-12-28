@@ -4,7 +4,7 @@
 //   node past.js <file.bin>
 'use strict';
 const fs = require('fs'), path = require('path');
-const { Core, players, offline, tourist, doors, cpuPlan, tasks, fn, OUT } = require('./core.js');
+const { Core, players, offline, tourist, doors, cpuPlan, tasks, fn, scanFile } = require('./core.js');
 const file = /\.bin$/.test(process.argv[2] || '') && fs.readFileSync(process.argv[2]);
 const [seed = 1, frames = 5000, mask = 15] = file ? [8, 4, 12].map((o) => file.readUInt32LE(o)) : process.argv.slice(2).map(Number);
 const at = (a) => (a >= 0x02000000 && a < 0x02020080 ? a - 0x02000000 : a >= 0x03000000 && a < 0x03008000 ? a - 0x02FC0000 : -1);
@@ -22,7 +22,7 @@ const hooks = {
     store_ptr: (id, bytes, offset, ptr) => { seen(ptr, offset, bytes, 'writes'); return ptr; },
 };
 (async () => {
-    const wasm = await WebAssembly.compile(fs.readFileSync(path.join(OUT, 'katam-scan.wasm')));
+    const wasm = await WebAssembly.compile(scanFile());
     c = await Core.open(null, null, { instantiateWasm: (imports, done) => {
         for (const { module, name } of WebAssembly.Module.imports(wasm)) {
             if (hooks[name]) imports[module][name] = hooks[name];

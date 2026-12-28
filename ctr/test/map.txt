@@ -1,46 +1,50 @@
+0 title
 35 route route2.txt
 40 shot main menu
 50 A
-900 shot game opening
-1000 warp 101 3 7
-1200 shot game area1
-1210 mash A+RIGHT 1500
-1320 shot game area1_later
-1330 drag 200 60 5
-1352 shot game dragged
-1360 touch 160 110
-1370 shot game tapped
-1380 touch 300 230
-1420 shot game button_right
-1430 touch 20 230
-1470 shot game button_left
-1500 warp 144 4 4
-1510 mash A+RIGHT 1990
-1700 shot game area2
-1710 touch 100 230
-1760 shot game button_mid
-1800 hold ZL+ZR+START+SELECT
-1804 hold -
-1860 shot game log
-1870 hold ZL+ZR+START+SELECT
-1874 hold -
-1930 shot game map_again
-1940 touch 268 224
-2000 shot game small
-2010 touch 268 224
-2070 shot game large
-2080 touch 230 224
-2140 shot game world
-2150 touch 230 224
-2210 shot game area
-2220 drag 160 60 5
-2250 warp 101 3 7
-2345 shot game moved_soon
-2520 shot game moved_back
-2540 hold ZL+ZR+START+SELECT
-2544 hold -
-2550 touch 175 225
-2590 shot paused leave
-2600 touch 82 210
-2650 shot main menu2
-2660 START
+51 wait saves
+59 A
+909 shot game opening
+1009 warp 101 3 7
+1209 shot game area1
+1219 mash A+RIGHT 1500
+1329 shot game area1_later
+1339 drag 200 60 5
+1361 shot game dragged
+1369 touch 160 110
+1379 shot game tapped
+1389 touch 300 230
+1429 shot game button_right
+1439 touch 20 230
+1479 shot game button_left
+1509 warp 144 4 4
+1519 mash A+RIGHT 1990
+1709 shot game area2
+1719 touch 100 230
+1769 shot game button_mid
+1809 hold ZL+ZR+START+SELECT
+1813 hold -
+1869 shot game log
+1879 hold ZL+ZR+START+SELECT
+1883 hold -
+1939 shot game map_again
+1949 touch 268 224
+2009 shot game small
+2019 touch 268 224
+2079 shot game large
+2089 touch 230 224
+2149 shot game world
+2159 touch 230 224
+2219 shot game area
+2229 drag 160 60 5
+2259 warp 101 3 7
+2354 shot game moved_soon
+2529 shot game moved_back
+2549 hold ZL+ZR+START+SELECT
+2553 hold -
+2559 touch 175 225
+2599 shot paused leave
+2609 touch 95 145
+2659 B
+2689 shot main menu2
+2699 START

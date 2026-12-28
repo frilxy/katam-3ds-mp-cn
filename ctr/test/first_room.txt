@@ -1,3 +1,4 @@
+0 title
 35 route route2.txt
 40 DOWN
 46 DOWN
@@ -9,18 +10,22 @@
 76 UP
 84 UP
 92 A
-81 wait game
-1100 X
-1115 X
-1130 X
-1145 shot game r_wide
-1170 X
-1185 shot game r_big
-1210 X
-1225 shot game r_small
-1300 hold ZL+ZR+START+SELECT
-1304 hold -
-1320 touch 175 225
-1360 touch 82 210
-1370 wait main
-1380 START
+93 wait saves
+101 A
+90 wait game
+1109 picture classic_1.5x
+1124 picture classic_1x
+1139 picture wide
+1154 shot game r_wide
+1179 picture classic_1.5x
+1194 shot game r_big
+1219 picture classic_1x
+1234 shot game r_small
+1309 hold ZL+ZR+START+SELECT
+1313 hold -
+1329 touch 175 225
+1369 touch 95 145
+1379 wait saves
+1389 B
+1390 wait main
+1400 START

@@ -25,7 +25,6 @@ class Watch {
     constructor(c) {
         this.c = c;
         this.info = c.m._malloc(32);
-        c.m._WideTestWalls(0); // whole objects, also behind the ground around a room: see wide_behind.js
         this.at = c.m._WideTestSceneSize() - 0x6000 - 4 - 256 * 16; // scene.sprite
         this.ref = new Map(); this.runs = []; this.steps = []; this.ends = []; this.lists = []; this.hides = new Map(); this.hid = []; // hides: the longest of each kind inside
         this.pairs = new Set(); this.frames = 0; this.seen = [0, 0, 0]; // sprites: inside, outside by the game, outside by the wide view

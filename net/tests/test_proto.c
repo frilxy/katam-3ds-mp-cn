@@ -28,6 +28,7 @@ static kn_msg random_msg(int type, uint8_t *data)
         for (int i = 0; i < 20; i++) m.u.hello.rom_sha1[i] = (uint8_t)rnd(&R);
         for (int i = 0; i < 16; i++) m.u.hello.build_hash[i] = (uint8_t)rnd(&R);
         random_tag(&m.u.hello.tag);
+        m.u.hello.max_rollback = (uint8_t)(1 + rnd_below(&R, KN_MAX_ROLLBACK));
         break;
     case KN_WELCOME:
         m.u.welcome.nonce = (uint32_t)rnd(&R);
@@ -49,6 +50,8 @@ static kn_msg random_msg(int type, uint8_t *data)
         m.u.lobby.loaded_mask = (uint8_t)rnd_below(&R, 16);
         for (int i = 0; i < 4; i++)
             if (m.u.lobby.present_mask >> i & 1) random_tag(&m.u.lobby.tags[i]);
+        for (int i = 0; i < 4; i++) m.u.lobby.ping_ms[i] = (uint16_t)rnd(&R);
+        m.u.lobby.desync_frame = (uint32_t)rnd(&R);
         break;
     case KN_PING: case KN_PONG:
         m.u.ping.stamp = (uint32_t)rnd(&R);
@@ -76,6 +79,8 @@ static kn_msg random_msg(int type, uint8_t *data)
         m.u.start.seed = (uint32_t)rnd(&R);
         m.u.start.player_mask = (uint8_t)(1 + rnd_below(&R, 15));
         m.u.start.save_crc32 = (uint32_t)rnd(&R);
+        for (int i = 0; i < KN_SLOTS; i++)
+            if (m.u.start.player_mask >> i & 1) m.u.start.max_rollback[i] = (uint8_t)(1 + rnd_below(&R, KN_MAX_ROLLBACK));
         break;
     case KN_START_ACK:
         m.slot = 1;
@@ -90,9 +95,23 @@ static kn_msg random_msg(int type, uint8_t *data)
         m.u.input.count = (uint8_t)(1 + rnd_below(&R, 64));
         for (int i = 0; i < m.u.input.count; i++) m.u.input.keys[i] = (uint16_t)rnd_below(&R, 1024);
         break;
+    case KN_INPUTS:
+        m.u.inputs.count = (uint8_t)(1 + rnd_below(&R, 3));
+        for (int k = 0, slot = (int)rnd_below(&R, 4); k < m.u.inputs.count; k++) {
+            kn_input_msg *in = &m.u.inputs.msg[k];
+            m.u.inputs.slot[k] = (uint8_t)((slot + k) % 4);
+            in->game_id = k ? m.u.inputs.msg[0].game_id : (uint32_t)rnd(&R);
+            in->first_frame = (uint32_t)rnd(&R) >> 1;
+            for (int i = 0; i < 4; i++) in->ack[i] = (uint32_t)rnd(&R);
+            in->advantage = (int8_t)((int)rnd_below(&R, 256) - 128);
+            in->count = (uint8_t)(1 + rnd_below(&R, 64));
+            for (int i = 0; i < in->count; i++) in->keys[i] = (uint16_t)rnd_below(&R, 1024);
+        }
+        break;
     case KN_DROP:
         m.u.drop.game_id = (uint32_t)rnd(&R);
         m.u.drop.slot = (uint8_t)rnd_below(&R, 4);
+        m.u.drop.reason = (uint8_t)rnd(&R);
         m.u.drop.count = (uint8_t)rnd_below(&R, 65);
         m.u.drop.first_frame = (uint32_t)rnd(&R) >> 1;
         m.u.drop.cpu_frame = m.u.drop.first_frame + m.u.drop.count;
@@ -138,33 +157,46 @@ static void same(const kn_msg *a, const kn_msg *b)
 static void golden(void)
 {
     static const uint8_t input[] = {
-        'K','A','M','P', 1, 12, 2, 0, 0x88,0x77,0x66,0x55,0x44,0x33,0x22,0x11,
+        'K','A','M','P', 2, 12, 2, 0, 0x88,0x77,0x66,0x55,0x44,0x33,0x22,0x11,
         0x04,0x03,0x02,0x01, 0x10,0,0,0, 1,0,0,0, 2,0,0,0, 3,0,0,0, 4,1,0,0,
         0xFE, 2, 0xFF,0x03, 0x01,0x02 };
     static const uint8_t drop[] = {
-        'K','A','M','P', 1, 13, 0xFF, 0, 1,0,0,0,0,0,0,0,
-        9,0,0,0, 0x02,0x01,0,0, 0x01,0x01,0,0, 3, 1, 0x05,0x00 };
+        'K','A','M','P', 2, 13, 0xFF, 0, 1,0,0,0,0,0,0,0,
+        9,0,0,0, 0x02,0x01,0,0, 0x01,0x01,0,0, 3, 4, 1, 0x05,0x00 };
     static const uint8_t start[] = {
-        'K','A','M','P', 1, 10, 0xFF, 0, 1,0,0,0,0,0,0,0,
-        1,0,0,0, 2,0,0,0, 0x0B, 0,0,0, 0xEF,0xBE,0xAD,0xDE };
+        'K','A','M','P', 2, 10, 0xFF, 0, 1,0,0,0,0,0,0,0,
+        1,0,0,0, 2,0,0,0, 0x0B, 0,0,0, 0xEF,0xBE,0xAD,0xDE, 12, 4, 0, 1 };
+    static const uint8_t inputs[] = {
+        'K','A','M','P', 2, 18, 0xFF, 0, 1,0,0,0,0,0,0,0,
+        0x04,0x03,0x02,0x01, 2,
+        3, 0x10,0,0,0, 1,0,0,0, 2,0,0,0, 3,0,0,0, 4,1,0,0, 0xFE, 2, 0xFF,0x03, 0x01,0x02,
+        0, 0x11,0,0,0, 5,0,0,0, 6,0,0,0, 7,0,0,0, 8,0,0,0, 1, 1, 0x08,0x00 };
     kn_msg m;
     uint8_t buf[KN_MAX_DATAGRAM];
+    CHECK(kn_decode(&m, inputs, sizeof inputs) == KN_OK);
+    CHECK(m.u.inputs.count == 2 && m.u.inputs.slot[0] == 3 && m.u.inputs.slot[1] == 0);
+    CHECK(m.u.inputs.msg[0].game_id == 0x01020304 && m.u.inputs.msg[1].game_id == 0x01020304);
+    CHECK(m.u.inputs.msg[0].first_frame == 16 && m.u.inputs.msg[0].ack[3] == 260 && m.u.inputs.msg[0].advantage == -2);
+    CHECK(m.u.inputs.msg[0].count == 2 && m.u.inputs.msg[0].keys[1] == 0x201);
+    CHECK(m.u.inputs.msg[1].first_frame == 17 && m.u.inputs.msg[1].ack[0] == 5 && m.u.inputs.msg[1].keys[0] == 8);
+    CHECK(kn_encode(&m, buf, sizeof buf) == sizeof inputs && !memcmp(buf, inputs, sizeof inputs));
     CHECK(kn_decode(&m, input, sizeof input) == KN_OK);
     CHECK(m.token == 0x1122334455667788u && m.slot == 2 && m.u.input.game_id == 0x01020304);
     CHECK(m.u.input.first_frame == 16 && m.u.input.ack[3] == 260 && m.u.input.advantage == -2);
     CHECK(m.u.input.count == 2 && m.u.input.keys[0] == 0x3FF && m.u.input.keys[1] == 0x201);
     CHECK(kn_encode(&m, buf, sizeof buf) == sizeof input && !memcmp(buf, input, sizeof input));
     CHECK(kn_decode(&m, drop, sizeof drop) == KN_OK);
-    CHECK(m.u.drop.cpu_frame == 258 && m.u.drop.first_frame == 257 && m.u.drop.slot == 3);
+    CHECK(m.u.drop.cpu_frame == 258 && m.u.drop.first_frame == 257 && m.u.drop.slot == 3 && m.u.drop.reason == KN_GONE_BEHIND);
     CHECK(kn_encode(&m, buf, sizeof buf) == sizeof drop && !memcmp(buf, drop, sizeof drop));
     CHECK(kn_decode(&m, start, sizeof start) == KN_OK);
     CHECK(m.u.start.player_mask == 11 && m.u.start.save_crc32 == 0xDEADBEEF);
+    CHECK(m.u.start.max_rollback[0] == 12 && m.u.start.max_rollback[1] == 4 && m.u.start.max_rollback[3] == 1);
     CHECK(kn_encode(&m, buf, sizeof buf) == sizeof start && !memcmp(buf, start, sizeof start));
     CHECK(kn_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926u);
 
-    static const size_t total[18] = { 0, 128, 22, 86, 76, 20, 20, 24, 0, 36, 32, 20, 0, 0, 21, 32, 60, 17 };
+    static const size_t total[KN_INPUTS + 1] = { 0, 128, 22, 86, 88, 20, 20, 24, 0, 36, 36, 20, 0, 0, 21, 32, 60, 17, 0 };
     uint8_t data[KN_CHUNK_SIZE];
-    for (int t = 1; t <= 17; t++) {
+    for (int t = 1; t <= KN_INPUTS; t++) {
         m = random_msg(t, data);
         size_t n = kn_encode(&m, buf, sizeof buf);
         CHECK(n && (!total[t] || n == total[t]), "type %d length %zu", t, n);
@@ -185,7 +217,7 @@ static void rejects(void)
 {
     uint8_t data[KN_CHUNK_SIZE], buf[KN_MAX_DATAGRAM + 8];
     kn_msg m, out;
-    for (int t = 1; t <= 17; t++) {
+    for (int t = 1; t <= KN_INPUTS; t++) {
         for (int k = 0; k < 50; k++) {
             m = random_msg(t, data);
             memset(buf, 0, sizeof buf);
@@ -199,9 +231,9 @@ static void rejects(void)
         }
         m = random_msg(t, data);
         CHECK(patched(&m, 0, 'X') == KN_ERR_MAGIC);
-        CHECK(patched(&m, 4, 2) == KN_ERR_VERSION);
+        CHECK(patched(&m, 4, 1) == KN_ERR_VERSION);
         CHECK(patched(&m, 5, 0) == KN_ERR_TYPE);
-        CHECK(patched(&m, 5, 18) == KN_ERR_TYPE);
+        CHECK(patched(&m, 5, 19) == KN_ERR_TYPE);
         CHECK(patched(&m, 6, 4) == KN_ERR_FIELD);
         CHECK(patched(&m, 7, 1) == KN_OK);      /* receivers ignore flags */
         uint64_t tok = m.token;
@@ -240,7 +272,17 @@ static void rejects(void)
     m = random_msg(KN_SAVE_CHUNK, data);
     m.u.chunk.data_len--;
     CHECK(kn_encode(&m, buf, sizeof buf) == 0);
+    m = random_msg(KN_HELLO, data);
+    CHECK(patched(&m, 69, 0) == KN_ERR_FIELD && patched(&m, 69, KN_MAX_ROLLBACK + 1) == KN_ERR_FIELD);
+    n = kn_encode(&m, buf, sizeof buf);
+    buf[4] = 1;                                 /* version 1 had zeros here, and must get its refusal */
+    buf[69] = 0;
+    CHECK(kn_decode(&out, buf, n) == KN_ERR_VERSION && out.u.hello.nonce == m.u.hello.nonce);
     m = random_msg(KN_START, data);
+    m.u.start.player_mask = 5;
+    memcpy(m.u.start.max_rollback, "\1\0\30\0", KN_SLOTS);
+    CHECK(kn_encode(&m, buf, sizeof buf) && patched(&m, 32, 0) == KN_ERR_FIELD);
+    CHECK(patched(&m, 33, 1) == KN_ERR_FIELD && patched(&m, 34, KN_MAX_ROLLBACK + 1) == KN_ERR_FIELD);
     CHECK(patched(&m, 24, 0) == KN_ERR_FIELD && patched(&m, 24, 16) == KN_ERR_FIELD);
     m = random_msg(KN_INPUT, data);
     m.u.input.count = 0;
@@ -252,6 +294,21 @@ static void rejects(void)
     CHECK(kn_encode(&m, buf, sizeof buf) == 0);
     m.u.input.keys[0] = 0;
     m.u.input.first_frame = UINT32_MAX;
+    CHECK(kn_encode(&m, buf, sizeof buf) == 0);
+    m = random_msg(KN_INPUTS, data);
+    m.u.inputs.count = 3;
+    for (int i = 0; i < 3; i++) { m.u.inputs.slot[i] = (uint8_t)i; m.u.inputs.msg[i] = m.u.inputs.msg[0]; m.u.inputs.msg[i].count = 1; }
+    n = kn_encode(&m, buf, sizeof buf);
+    CHECK(n == 16 + 5 + 3 * 25);
+    CHECK(patched(&m, 20, 0) == KN_ERR_FIELD && patched(&m, 20, 4) == KN_ERR_FIELD);
+    CHECK(patched(&m, 20, 1) == KN_ERR_LENGTH && patched(&m, 20, 2) == KN_ERR_LENGTH);
+    CHECK(patched(&m, 46, 4) == KN_ERR_FIELD && patched(&m, 46, 0) == KN_ERR_FIELD);    /* no such slot, slot 0 twice */
+    CHECK(patched(&m, 43, 0) == KN_ERR_FIELD && patched(&m, 43, 65) == KN_ERR_LENGTH && patched(&m, 45, 4) == KN_ERR_FIELD);
+    m.u.inputs.msg[2].game_id++;
+    CHECK(kn_encode(&m, buf, sizeof buf) == 0);
+    m.u.inputs.count = 0;
+    CHECK(kn_encode(&m, buf, sizeof buf) == 0);
+    m.u.inputs.count = 4;
     CHECK(kn_encode(&m, buf, sizeof buf) == 0);
     m = random_msg(KN_DROP, data);
     m.u.drop.cpu_frame++;
@@ -277,7 +334,7 @@ static void fuzz(void)
             for (size_t i = 0; i < n; i++) a[i] = (uint8_t)rnd(&R);
             if (n >= 16 && k % 8) { memcpy(a, "KAMP\1", 5); a[5] %= 20; a[7] = 0; }
         } else {                /* a valid message with a few bytes changed */
-            kn_msg m = random_msg(1 + (int)rnd_below(&R, 17), data);
+            kn_msg m = random_msg(1 + (int)rnd_below(&R, KN_INPUTS), data);
             n = kn_encode(&m, a, sizeof a);
             CHECK(n);
             for (uint32_t i = rnd_below(&R, 4); i; i--)
@@ -304,7 +361,7 @@ int main(void)
 {
     uint8_t data[KN_CHUNK_SIZE], buf[KN_MAX_DATAGRAM];
     golden();
-    for (int t = 1; t <= 17; t++) {
+    for (int t = 1; t <= KN_INPUTS; t++) {
         for (int k = 0; k < 2000; k++) {
             kn_msg m = random_msg(t, data), out;
             size_t n = kn_encode(&m, buf, sizeof buf);

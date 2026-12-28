@@ -35,6 +35,8 @@ typedef struct {
     uint8_t player_mask; // bit s = slot s is a person
     uint8_t local_slot;  // whose view to draw
     bool online;
+    bool one_file; // offline: sram holds one game, in its first file. Begins behind the page with the files, and is over
+                   // (app_session_over) when the game would go back there or to the title screen
 } AppInit;
 
 typedef struct {
@@ -56,9 +58,21 @@ void app_exit(void);
 void app_run_frame(const uint16_t keys[APP_PLAYERS], uint8_t cpu_mask, uint32_t flags);
 
 // Outputs of the last app_run_frame().
-const uint16_t *app_framebuffer(void); // 240x160 BGR555 (GBA order, red low), 4-byte aligned, no padding
+const uint16_t *app_framebuffer(void); // 240x160, 4-byte aligned, no padding. Its colours: app_picture()
 size_t app_audio(const int16_t **stereo); // count of L/R pairs; 0 after APP_NO_AUDIO
 bool app_player_pos(int slot, AppPlayerPos *out);
+
+// Online: a pause screen that somebody else has opened is in the last drawn frame. Read from the state of that frame,
+// so it is the same on every console and right again after a rollback. Weak: NULL in older game libraries.
+typedef enum { APP_PAUSE_AREA, APP_PAUSE_WORLD, APP_PAUSE_HELP } AppPausePage;
+typedef struct AppPause {
+    uint8_t who;        // slot that pressed START
+    uint8_t page;       // AppPausePage. Not an enum here: see AppPicture
+    uint8_t colour;     // of that Kirby, as the game counts them
+    uint8_t white;      // 0..31: how far the page has faded to white
+    uint16_t ink, edge; // of its letters, in the GBA's order, as they are in this frame
+} AppPause;
+bool app_pause(AppPause *out) __attribute__((weak)); // false: nothing to say
 
 uint32_t app_audio_rate(void); // Hz in GBA time, constant while running
 

@@ -9,7 +9,7 @@
 // alignment the compiler relies on; two halfwords that it joined into a word need only that of one.
 'use strict';
 const fs = require('fs'), path = require('path');
-const { Core, players, tourist, doors, offline, cpuPlan, OUT } = require('./core.js');
+const { Core, players, tourist, doors, offline, cpuPlan, scanFile } = require('./core.js');
 const file = /\.bin$/.test(process.argv[2] || '') && fs.readFileSync(process.argv[2]);
 const script = /\.txt$/.test(process.argv[2] || '') && fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map((l) => l.trim().split(/\s+/)).map(([f, k]) => [Number(f), parseInt(k, 16)]);
 const [seed = 1, frames = 5000, mask = 15] = file ? [file.readUInt32LE(8), file.readUInt32LE(4), file.readUInt32LE(12)] : script ? [0, Number(process.argv[3] || 6000), 0] : process.argv.slice(2).map(Number);
@@ -49,7 +49,7 @@ const hooks = {
 
 (async () => {
     Error.stackTraceLimit = 20;
-    const wasm = await WebAssembly.compile(fs.readFileSync(path.join(OUT, 'katam-scan.wasm')));
+    const wasm = await WebAssembly.compile(scanFile());
     c = await Core.open(script && process.argv[4] ? fs.readFileSync(process.argv[4]) : null, null, { instantiateWasm: (imports, done) => {
         for (const { module, name } of WebAssembly.Module.imports(wasm)) {
             if (hooks[name]) imports[module][name] = hooks[name];

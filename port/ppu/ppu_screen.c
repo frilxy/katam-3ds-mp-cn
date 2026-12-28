@@ -143,8 +143,17 @@ INLINE void cells_bg(int kind, int is256, const PpuFrame *f, uint32_t cnt, const
             return;
         }
     }
+    uint32_t blank = PPU_SCREEN_NO_TILE; // the last entry with nothing on this line: often many next to each other
     for (; e < stop; e++, x += 8) {
-        if (*e == PPU_SCREEN_NO_TILE) continue;
+        if (*e == blank || *e == PPU_SCREEN_NO_TILE) continue;
+        if (!is256) {
+            uint32_t off = (*e & 0x3FF) * 32 + t.row;
+            if (*e & 0x800) off ^= 7 * 4;
+            if (!*(const Word *)(const void *)(t.chars + off)) {
+                blank = *e;
+                continue;
+            }
+        }
         uint64_t mask = ~0ull;
         if (UNLIKELY(cut)) {
             if (x < x0) mask <<= (uint32_t)(x0 - x) * bits;
@@ -408,7 +417,19 @@ static void cut(const PpuScreenWindow *in, int on, int y, int x0, int x1, int *a
     *b = in->right < *a ? *a : in->right > x1 ? x1 : in->right;
 }
 
-static void line(PpuWork *w, Plan *plan, int y, uint16_t *out, int last) {
+// What may be drawn on the whole line if no window ends within it. -1: one does.
+static int whole_line(const Plan *plan, int windows, int y) {
+    const uint16_t *io = plan->lp.l->io;
+    for (int i = 0; i < 2; i++) {
+        int a, b;
+        cut(&plan->s->window[i], windows >> i & 1, y, 0, PPU_W, &a, &b);
+        if (a == 0 && b == PPU_W) return io[R_WININ] >> i * 8 & 63;
+        if (a < b) return -1;
+    }
+    return io[R_WINOUT] & 63;
+}
+
+static void line(PpuWork *w, Plan *plan, int y, uint16_t *out, int free) {
     LinePlan *lp = &plan->lp;
     const uint16_t *io = lp->l->io;
     uint32_t dispcnt = io[R_DISPCNT];
@@ -423,17 +444,18 @@ static void line(PpuWork *w, Plan *plan, int y, uint16_t *out, int last) {
         obj_scan(lp->f, y, 0, &lp->o);
         if (lp->o.blocks[0] | lp->o.blocks[1] | lp->o.blocks[2] | lp->o.blocks[3]) lp->layers |= 16;
     }
-    int windows = dispcnt >> 13 & 3;
+    int windows = dispcnt >> 13 & 3, control = 63;
+    if (windows && (control = whole_line(plan, windows, y)) >= 0) windows = 0;
     lp->direct = !lp->o.clash && !windows;
     // Straight into the picture where the lines before and after hide what hangs over the ends.
-    int straight = y > 0 && !last && !windows && PPU_FORMAT != PPU_FMT_RGBA5551;
+    int straight = free && !windows && PPU_FORMAT != PPU_FMT_RGBA5551;
     Word *q = (Word *)(void *)out;
     uint32_t before[4];
     if (straight) for (int i = 0; i < 4; i++) before[i] = q[i - 4];
     lp->line = straight ? out : w->line[0] + 8;
     lp->kind = PLAIN;
     if (!windows) {
-        part(w, plan, 63, 0, PPU_W);
+        part(w, plan, (uint32_t)control, 0, PPU_W);
     } else {
         int a, b, spans[2][2];
         cut(&plan->s->window[0], windows & 1, y, 0, PPU_W, &a, &b);
@@ -458,7 +480,7 @@ static void line(PpuWork *w, Plan *plan, int y, uint16_t *out, int last) {
     }
     const Word *s = (const Word *)(const void *)lp->line;
     if (straight) for (int i = 0; i < 4; i++) q[i - 4] = before[i];
-    if (lp->kind == MIX || PPU_FORMAT == PPU_FMT_RGBA5551) { // marker bits
+    if ((lp->kind == MIX && (!MARKS_STAY || plan->s->compared)) || PPU_FORMAT == PPU_FMT_RGBA5551) { // marker bits
         for (int i = 0; i < PPU_W / 2; i += 4) {
             uint32_t a = s[i], b = s[i + 1], c = s[i + 2], d = s[i + 3];
             q[i] = FINAL(a), q[i + 1] = FINAL(b), q[i + 2] = FINAL(c), q[i + 3] = FINAL(d);
@@ -510,5 +532,5 @@ void ppu_screen_draw(const PpuWideScene *in, const PpuScreen *s, uint16_t *out, 
     sPairSets = sPairTables = 0;
     for (int bg = 2; bg < 4; bg++)
         if (s->layers & s->turned & 1u << bg && !(io[R_BGCNT + bg] & 0x2000)) look_at_turned(&sTurned[bg - 2], f, io[R_BGCNT + bg], &s->turn[bg - 2]);
-    for (int y = 0; y < PPU_H; y++) line(&sWork, &plan, y, out + (size_t)y * stride, y == PPU_H - 1 || stride != PPU_W);
+    for (int y = 0; y < PPU_H; y++) line(&sWork, &plan, y, out + (size_t)y * stride, STRAIGHT(y, 0, PPU_H, stride));
 }

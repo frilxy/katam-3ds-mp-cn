@@ -1,4 +1,5 @@
 #include "ui_int.h"
+#include "../nametag.h" // player_colour
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -44,6 +45,8 @@ static uint32_t frame;
 static int star_step; // which of the STAR_STEPS frames of its round the cursor is in
 static int held; // what the finger is on
 static bool was_down;
+static int drag_from = -1, dragged; // where the finger was when the list last moved, -1: it does not hold the list
+static bool dragging;
 static uint16_t dirty_from[UI_TEX_COUNT], dirty_to[UI_TEX_COUNT];
 
 static struct {
@@ -130,12 +133,16 @@ static void must_fit(bool fits, const char *text) {
 
 static int middle_of(int h, Font f) { return (h + 1 - font_ink(f)) / 2; } // where letters begin in something h high
 
-static void foot(const char *s) {
-    if (!*s) return;
-    const int w = font_width(FONT_FOOT, s);
+static void foot(const char *s) { // on every page, so that nothing jumps between them: a row of stars where there is nothing to say
+    static const uint8_t star[9] = {0x10, 0x10, 0x38, 0xFE, 0x7C, 0x38, 0x7C, 0x6C, 0x44};
+    enum { APART = 48, STAR_W = 7, STAR_H = 9 };
+    const int w = font_width(FONT_FOOT, s), h = H - FOOT_Y;
     must_fit(w <= TOP_W - 2 * SPACE && font_has(FONT_FOOT, s), s);
-    fill(TOP, (Box){0, FOOT_Y, TOP_W, H - FOOT_Y}, art.head_pal[1]);
-    font_draw(TOP, FONT_FOOT, (TOP_W - w) / 2, FOOT_Y + middle_of(H - FOOT_Y, FONT_FOOT), s, WHITE_, -1);
+    fill(TOP, (Box){0, FOOT_Y, TOP_W, h}, art.head_pal[1]);
+    font_draw(TOP, FONT_FOOT, (TOP_W - w) / 2, FOOT_Y + middle_of(h, FONT_FOOT), s, WHITE_, -1);
+    for (int x = (TOP_W - STAR_W) / 2 % APART; !*s && x < TOP_W; x += APART)
+        for (int i = 0; i < STAR_H * 8; i++)
+            if (star[i / 8] >> (7 - i % 8) & 1) put(TOP, x + i % 8, FOOT_Y + (h - STAR_H) / 2 + i / 8, RGB5(6, 20, 31));
 }
 
 static void head(UiIcon icon, const char *s) {
@@ -194,6 +201,10 @@ static Setting set_text(const char *s, int w, int pad, int most) {
     return (Setting){lines, (lines - 1) * LINE + INK + 2 * pad};
 }
 
+bool ui_fits(const char *s) {
+    return font_width(FONT_TEXT, s) <= BLOCK_W - 2 * PAD;
+}
+
 // A window as high as its text, in the middle of `in`.
 static void text_box(int t, Box in, const char *s, int most, uint16_t field) {
     uint16_t pal[16];
@@ -205,6 +216,26 @@ static void text_box(int t, Box in, const char *s, int most, uint16_t field) {
     font_wrap(t, FONT_TEXT, b.x + PAD, b.y + PAD, b.w - 2 * PAD, LINE, set.lines, true, s, WHITE_);
 }
 
+// Up to four lines in up to three parts, with half a line between two parts, in a window that always has this height.
+enum { PARTS_H = 3 * LINE + INK + 2 * (LINE / 2) + 2 * PAD };
+static void parts_box(Box b, const char *s) {
+    char part[sizeof now.text];
+    for (int draw = 0, y = 0; draw < 2; draw++) {
+        int all = 0;
+        for (const char *p = s; p; p = strchr(p, '\f') ? strchr(p, '\f') + 1 : NULL) {
+            snprintf(part, sizeof part, "%.*s", (int)strcspn(p, "\f"), p);
+            int h = set_text(part, b.w, PAD, 2).lines * LINE;
+            if (draw) font_wrap(TOP, FONT_TEXT, b.x + PAD, y + all, b.w - 2 * PAD, LINE, 2, true, part, WHITE_);
+            all += h + LINE / 2;
+        }
+        all -= LINE / 2 + LINE - INK;
+        if (draw) break;
+        must_fit(all <= b.h - 2 * PAD, s);
+        stretch_box(TOP, &art.box, 10, 14, 6, b, art.box_pal);
+        y = b.y + (b.h - all) / 2;
+    }
+}
+
 static void window(int t, Box b) {
     static uint16_t pal[16];
     memcpy(pal, art.bar_pal[1], sizeof pal);
@@ -213,13 +244,15 @@ static void window(int t, Box b) {
     stretch_box(t, &art.frame, 12, 30, 33, b, pal);
 }
 
-static void disc(int t, int x, int y, char key, bool dim) {
-    static const uint8_t in[15] = {5, 3, 2, 1, 1, 0, 0, 0, 0, 0, 1, 1, 2, 3, 5};
+enum { DISC = 15, BADGE = 13, START_W = 42 };
+
+static void disc(int t, int x, int y, int h, char key, bool dim) { // h: DISC on a button, BADGE in a field
+    static const uint8_t in[2][15] = {{5, 3, 2, 1, 1, 0, 0, 0, 0, 0, 1, 1, 2, 3, 5}, {4, 2, 1, 1, 0, 0, 0, 0, 0, 1, 1, 2, 4}};
     uint16_t gold = dim ? RGB5(20, 20, 20) : art.box_pal[2], ink = art.box_pal[6];
-    int w = key == 'S' ? 42 : 15;
-    for (int j = 0; j < 15; j++) fill(t, (Box){x + in[j], y + j, w - 2 * in[j], 1}, gold);
+    int w = key == 'S' ? START_W : DISC;
+    for (int j = 0; j < h; j++) fill(t, (Box){x + in[h == BADGE][j], y + j, w - 2 * in[h == BADGE][j], 1}, gold);
     const char s[2] = {key, 0};
-    if (key == 'S') font_draw(t, FONT_SMALL, x + (43 - font_width(FONT_SMALL, "START")) / 2, y + 4, "START", ink, -1);
+    if (key == 'S') font_draw(t, FONT_SMALL, x + (43 - font_width(FONT_SMALL, "START")) / 2, y + (h - 7) / 2, "START", ink, -1);
     else font_draw(t, FONT_TEXT, x + (16 - font_width(FONT_TEXT, s)) / 2, y + 2, s, ink, -1);
 }
 
@@ -230,7 +263,7 @@ static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
         uint16_t own[16];
         memcpy(own, pal, sizeof own);
         if (!p->present) own[1] = bar_ink(false), own[7] = PALE;
-        blit(t, &art.number[i], (Box){0, 0, 33, 13}, x + 22, y + 5, own);
+        blit(t, &art.number[i], (Box){0, 0, art.number[i].w, art.number[i].h}, x + 22, y + 5, own);
     } else {
         char s[3] = {'P', (char)('1' + i), 0};
         font_draw(t, FONT_ENTRY, x + 34, y + middle_of(BAR_H, FONT_ENTRY), s, bar_ink(p->present), p->present ? pal[7] : PALE);
@@ -239,16 +272,19 @@ static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
     char s[24];
     inset(t, name, pal);
     inset(t, ping, pal);
-    const char *shown = p->present ? p->tag : p->cpu ? "CPU" : "waiting...";
+    const char *shown = p->present || p->tag[0] ? p->tag : p->cpu ? "CPU" : "Waiting...";
     value_text(t, name, shown, !p->present ? PALE : p->local ? SUN : WHITE_, false);
-    int right = name.x + name.w - 4;
-    if (p->present && p->starts) disc(t, right -= 42, y + 5, 'S', false), right -= 5;
+    int right = name.x + name.w - 5; // as far from the edge as all values
+    if (p->present && p->starts) disc(t, right -= START_W, y + 5, BADGE, 'S', false), right -= 5;
     // Your own name is yellow; the word is there too if the name leaves room for it.
-    if (p->present && p->local && name.x + 5 + font_width(FONT_TEXT, shown) + 8 + font_width(FONT_TEXT, "you") <= right)
-        font_draw(t, FONT_TEXT, right - font_width(FONT_TEXT, "you"), name.y + 2, "you", SUN, -1);
-    if (!p->present) return;
-    if (p->cpu) snprintf(s, sizeof s, "CPU");
-    else if (p->ping_ms >= 0) snprintf(s, sizeof s, "%d ms", p->ping_ms > 9999 ? 9999 : p->ping_ms);
+    if (p->present && p->local && name.x + 5 + font_width(FONT_TEXT, shown) + 8 + font_width(FONT_TEXT, "You") <= right)
+        font_draw(t, FONT_TEXT, right - font_width(FONT_TEXT, "You"), name.y + 2, "You", SUN, -1);
+    if (!p->present) { // dropped out: the name stays, in grey, and the CPU plays
+        if (p->cpu && p->tag[0]) value_text(t, ping, "CPU", PALE, true);
+        return;
+    }
+    if (p->ping_ms >= 1000) snprintf(s, sizeof s, "%d.%d s", p->ping_ms / 1000, p->ping_ms % 1000 / 100); // the field holds no fourth digit
+    else if (p->ping_ms >= 0) snprintf(s, sizeof s, "%d ms", p->ping_ms);
     else snprintf(s, sizeof s, "-");
     value_text(t, ping, s, WHITE_, true);
 }
@@ -266,21 +302,20 @@ static Box button_box(int i) {
     return (Box){only ? (LOW_W - BUTTON_W) / 2 : SPACE + i * (BUTTON_W + GAP), BUTTON_Y, BUTTON_W, BUTTON_H};
 }
 
-static void button(int i) {
-    const UiButton *b = &now.button[i];
-    Box at = button_box(i);
+static void button_at(const UiButton *b, int i, Box at) {
     if (!b->label[0]) return;
     int key = b->key == 'S' ? 50 : b->key ? 23 : 0, w = key + font_width(FONT_BUTTON, b->label);
-    must_fit(w <= BUTTON_W - 2 * PAD && font_has(FONT_BUTTON, b->label), b->label);
+    must_fit(w <= at.w - 2 * PAD && font_has(FONT_BUTTON, b->label), b->label);
     uint16_t pal[16];
     memcpy(pal, art.box_pal, sizeof pal);
     if (b->dim) pal[1] = RGB5(11, 11, 12), pal[2] = RGB5(20, 20, 20);
     if (held == UI_BUTTON + i && !b->dim) pal[1] = RGB5(31, 22, 0), pal[2] = WHITE_;
     stretch_box(LOW, &art.box, 10, 14, 6, at, pal);
     int x = at.x + (at.w - w) / 2;
-    if (key) disc(LOW, x, at.y + 7, b->key, b->dim);
+    if (key) disc(LOW, x, at.y + 7, DISC, b->key, b->dim);
     font_draw(LOW, FONT_BUTTON, x + key, at.y + 7 + middle_of(15, FONT_BUTTON), b->label, b->dim ? RGB5(22, 22, 22) : WHITE_, -1);
 }
+static void button(int i) { button_at(&now.button[i], i, button_box(i)); }
 
 // --- Whole screens ---------------------------------------------------------------------
 
@@ -331,6 +366,8 @@ static void draw_screen(void) {
     foot(now.help);
     if (now.kind == UI_TITLE) {
         art_logo(80, 12);
+        must_fit(font_has(FONT_TEXT, now.title), now.title);
+        font_draw(TOP, FONT_TEXT, TOP_W - SPACE - font_width(FONT_TEXT, now.title), SPACE, now.title, WHITE_, art.box_pal[6]);
         return;
     }
     head(now.icon, now.title);
@@ -359,6 +396,12 @@ static void draw_screen(void) {
         font_wrap(TOP, FONT_TEXT, stage.x + FRAME_PAD, stage.y + FRAME_PAD, BLOCK_W - 2 * FRAME_PAD, LINE, t.lines, true, now.text, WHITE_);
         return;
     }
+    if (strchr(now.text, '\f')) {
+        int y = stage.y + (stage.h - PARTS_H - SPACE - BAR_H) / 2;
+        parts_box((Box){stage.x, y, BLOCK_W, PARTS_H}, now.text);
+        if (now.progress >= 0) progress_bar(y + PARTS_H + SPACE, now.progress);
+        return;
+    }
     int bar = now.progress >= 0 ? SPACE + BAR_H : 0, h = now.text[0] ? set_text(now.text, BLOCK_W, PAD, 7).h : 0, y = stage.y + (stage.h - h - bar) / 2;
     if (h) text_box(TOP, (Box){stage.x, y, BLOCK_W, h}, now.text, 7, art.box_pal[1]);
     if (bar) progress_bar(y + h + SPACE, now.progress);
@@ -367,16 +410,26 @@ static void draw_screen(void) {
 static void draw_row(int i) {
     const char *label = now.row[i].label, *value = now.row[i].value;
     int x = SPACE + STAR_IN, y = row_y(i), w = BLOCK_W - STAR_IN;
-    bool gold = held >= UI_ROW && held < UI_BUTTON ? held == i : i == now.cursor;
-    const uint16_t *pal = art.bar_pal[gold];
+    const bool dim = now.row[i].dim, gold = !dim && (held >= UI_ROW && held < UI_BUTTON ? held == i : i == now.cursor);
+    const uint16_t *pal = art.bar_pal[gold], grey = RGB5(20, 20, 21);
     const int field = field_width();
-    must_fit(font_width(FONT_ENTRY, label) <= w - LABEL_X - VALUE_END - (*value ? VALUE_GAP + field : 0) && font_has(FONT_ENTRY, label), label);
     stretch_bar(LOW, &art.bar, BAR_CAP, BAR_END, x, y, w, pal);
-    font_draw(LOW, FONT_ENTRY, x + LABEL_X, y + middle_of(BAR_H, FONT_ENTRY), label, bar_ink(gold), gold ? pal[7] : PALE);
-    if (!*value) return;
     Box b = {x + w - VALUE_END - field, y + 3, field, 18};
+    if (now.row[i].name) {
+        const Box name = {x + LABEL_X, b.y, b.x - GAP - x - LABEL_X, b.h};
+        inset(LOW, name, pal);
+        char cut[sizeof now.row[i].label + 3];
+        size_t n = strlen(label);
+        snprintf(cut, sizeof cut, "%.*s", (int)sizeof now.row[i].label - 1, label);
+        while (n && font_width(FONT_TEXT, cut) > name.w - 8) strcpy(cut + --n, "...");
+        value_text(LOW, name, cut, dim ? grey : gold ? WHITE_ : PALE, false);
+    } else {
+        must_fit(font_width(FONT_ENTRY, label) <= w - LABEL_X - VALUE_END - (*value ? VALUE_GAP + field : 0) && font_has(FONT_ENTRY, label), label);
+        font_draw(LOW, FONT_ENTRY, x + LABEL_X, y + middle_of(BAR_H, FONT_ENTRY), label, dim ? grey : bar_ink(gold), gold ? pal[7] : PALE);
+    }
+    if (!*value) return;
     inset(LOW, b, pal);
-    value_text(LOW, b, value, gold ? WHITE_ : PALE, true);
+    value_text(LOW, b, value, dim ? grey : gold ? WHITE_ : PALE, true);
 }
 
 static Box play_box(int i) { return (Box){SPACE, SPACE + i * PITCH, BLOCK_W, BAR_H}; }
@@ -398,6 +451,79 @@ static void draw_middle(void) {
     if (*s) text_box(LOW, middle(), s, anyone(&now) ? 2 : 3, now.alert[0] ? ALARM : art.box_pal[1]);
 }
 
+// --- A question over everything, a notice over the map ----------------------------------------
+// For UI_OVER the texture holds the question at the top and the notice further down, see-through around them, and
+// ui_list() puts them in place. In the menus the question is part of the page.
+
+enum {
+    ASK_BUTTON_W = 100, ASK_H = FRAME_PAD + INK + GAP + INK + SPACE + BUTTON_H + FRAME_PAD, ASK_Y = (H - ASK_H) / 2,
+    NOTICE_AT = 136, WHO_H = 18, WHO_W = 24, NOTICE_PAD = 8, // WHO: the line of a player, and the small Kirby in it
+};
+enum { MAP_TOP = 24, MAP_END = 200 }; // the map between its bars
+static bool over_new[2]; // the question, the notice: the texture does not have it yet
+
+static Box ask_button(int i, int y) { return (Box){LOW_W / 2 + (i ? STAR_IN : -STAR_IN - ASK_BUTTON_W), y + ASK_H - FRAME_PAD - BUTTON_H, ASK_BUTTON_W, BUTTON_H}; }
+
+static void draw_question(int y) {
+    const UiQuestion *q = &now.question;
+    window(LOW, (Box){SPACE, y, BLOCK_W, ASK_H});
+    must_fit(font_width(FONT_TEXT, q->text) <= BLOCK_W - 2 * FRAME_PAD && font_has(FONT_TEXT, q->text), q->text);
+    must_fit(font_width(FONT_TEXT, q->line) <= BLOCK_W - 2 * FRAME_PAD && font_has(FONT_TEXT, q->line), q->line);
+    font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, q->text)) / 2, y + FRAME_PAD, q->text, WHITE_, -1);
+    font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, q->line)) / 2, y + FRAME_PAD + INK + GAP, q->line, SUN, -1);
+    for (int i = 0; i < UI_BUTTONS; i++) button_at(&q->answer[i], i, ask_button(i, y));
+}
+
+static void shade(int t) { // half as bright, so that the question stands out
+    for (uint16_t *p = tex[t]; p < tex[t] + 512 * H; p++) *p = (uint16_t)((*p >> 1 & 0x7BDE) | 1);
+}
+
+static int with_news(const UiView *v) {
+    int n = 0;
+    for (int i = 0; i < MAP_PLAYERS; i++) n += v->news[i][0] != 0;
+    return n;
+}
+
+static Box notice_box(void) { // in the texture; h = 0: none
+    const char *s = now.alert[0] ? now.alert : now.below;
+    int who = now.alert[0] ? 0 : with_news(&now), h = 0;
+    if (who) h = NOTICE_PAD + who * WHO_H + (now.below[0] ? 2 + INK : 0) + NOTICE_PAD;
+    else if (*s) h = set_text(s, BLOCK_W, PAD, 3).h;
+    return (Box){SPACE, NOTICE_AT, BLOCK_W, h};
+}
+
+static int who_gap(void) { return now.before[0] ? 1 : 5; } // between the name and the news
+static int before_w(void) { return now.before[0] ? font_width(FONT_TEXT, now.before) + 5 : 0; }
+static int who_x(int i) { return (LOW_W - WHO_W - before_w() - font_width(FONT_TEXT, now.player[i].tag) - who_gap() - font_width(FONT_TEXT, now.news[i])) / 2; }
+
+static void draw_notice(void) {
+    const Box b = notice_box();
+    if (now.alert[0] || !with_news(&now)) {
+        if (b.h) text_box(LOW, b, now.alert[0] ? now.alert : now.below, 3, now.alert[0] ? ALARM : art.box_pal[1]);
+        return;
+    }
+    stretch_box(LOW, &art.box, 10, 14, 6, b, art.box_pal);
+    int y = b.y + NOTICE_PAD;
+    for (int i = 0; i < MAP_PLAYERS; i++) {
+        if (!now.news[i][0]) continue;
+        const uint8_t *c = player_colour[i];
+        const int x = who_x(i) + WHO_W + before_w(), w = font_width(FONT_TEXT, now.player[i].tag);
+        if (now.before[0]) font_draw(LOW, FONT_TEXT, who_x(i) + WHO_W, y + 2, now.before, WHITE_, -1);
+        must_fit(who_x(i) >= b.x + PAD && font_has(FONT_TEXT, now.player[i].tag), now.player[i].tag);
+        font_draw(LOW, FONT_TEXT, x, y + 2, now.player[i].tag, RGB5(c[0] >> 3, c[1] >> 3, c[2] >> 3), 0);
+        font_draw(LOW, FONT_TEXT, x + w + who_gap(), y + 2, now.news[i], WHITE_, -1);
+        y += WHO_H;
+    }
+    font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, now.below)) / 2, y + 1, now.below, WHITE_, -1);
+}
+
+static void scroll_mark(void) { // which part of a long list is to be seen
+    enum { MARK_X = LOW_W - SPACE + 4, MARK_W = 4 };
+    const int y = row_y(0), h = row_y(now.rows - 1) + BAR_H - y, part = h * now.rows / now.total, mark = part < 16 ? 16 : part;
+    fill(LOW, (Box){MARK_X, y, MARK_W, h}, art.box_pal[1]);
+    fill(LOW, (Box){MARK_X, y + (h - mark) * now.first / (now.total - now.rows), MARK_W, mark}, SUN);
+}
+
 static void draw_low(void) {
     if (now.kind == UI_BLACK) {
         fill(LOW, (Box){0, 0, LOW_W, H}, 0);
@@ -406,11 +532,13 @@ static void draw_low(void) {
     }
     restore(LOW);
     for (int i = 0; i < now.rows; i++) draw_row(i);
+    if (now.total > now.rows) scroll_mark();
     for (int i = 0; i < UI_BUTTONS; i++) button(i);
     if (now.below[0]) {
         int h = set_text(now.below, BLOCK_W, PAD, 9).h;
         text_box(LOW, (Box){SPACE, now.rows ? row_y(now.rows - 1) + BAR_H + SPACE : (BUTTON_Y - h) / 2, BLOCK_W, h}, now.below, 9, art.box_pal[1]);
     }
+    if (now.ask) shade(LOW), draw_question(ASK_Y);
 }
 
 // --- Small changes, so that a new ping or a press costs little while the game runs -------
@@ -428,7 +556,12 @@ static void clean(Box b) {
 }
 
 static void redraw(int choice) {
-    if (choice == UI_NOTHING) return;
+    if (choice == UI_NOTHING || choice == UI_BESIDE) return;
+    if (now.ask) {
+        button_at(&now.question.answer[choice - UI_BUTTON], choice - UI_BUTTON, ask_button(choice - UI_BUTTON, ASK_Y));
+        dirty_from[LOW] = 0, dirty_to[LOW] = H;
+        return;
+    }
     if (choice >= UI_BUTTON) {
         clean(button_box(choice - UI_BUTTON));
         button(choice - UI_BUTTON);
@@ -446,7 +579,21 @@ static void mark(Box b) {
 }
 
 static void mark_choice(int choice) {
-    if (choice >= UI_BUTTON) mark(button_box(choice - UI_BUTTON));
+    if (choice >= UI_BUTTON && choice < UI_BUTTON + UI_BUTTONS) mark(now.kind == UI_OVER ? ask_button(choice - UI_BUTTON, 0) : button_box(choice - UI_BUTTON));
+}
+
+static void change_over(const UiView *v, bool all) {
+    const UiView old = now;
+    now = *v;
+    if (all || strcmp(v->question.text, old.question.text) || strcmp(v->question.line, old.question.line) || memcmp(v->question.answer, old.question.answer, sizeof old.question.answer)) {
+        over_new[0] = true;
+        mark((Box){SPACE, 0, BLOCK_W, ASK_H});
+    }
+    if (all || strcmp(v->alert, old.alert) || strcmp(v->below, old.below) || memcmp(v->news, old.news, sizeof old.news) || strcmp(v->before, old.before)) {
+        over_new[1] = true;
+        mark((Box){SPACE, NOTICE_AT, BLOCK_W, H - NOTICE_AT});
+    }
+    if (v->ask && !old.ask) held = UI_NOTHING, was_down = true; // this touch was for the map
 }
 
 // From one UI_PLAY to the next: only what differs.
@@ -472,13 +619,19 @@ static size_t cell_texel(int c) { return (size_t)(c / CELLS_X * 512 * CELL_Y + c
 enum { CELL_BYTES = 2 * CELL_X * CELL_Y }; // in one piece, as tiles are 8 rows high
 
 static void draw_cell(int c) {
-    memcpy(tex[TOP] + cell_texel(c), spare + 512 * 256 + cell_texel(c), CELL_BYTES);
+    if (now.kind == UI_OVER) memset(tex[TOP] + cell_texel(c), 0, CELL_BYTES);
+    else memcpy(tex[TOP] + cell_texel(c), spare + 512 * 256 + cell_texel(c), CELL_BYTES);
     draw_only(LOW, tex[TOP], (Box){c % CELLS_X * CELL_X, c / CELLS_X * CELL_Y, CELL_X, CELL_Y});
-    for (int i = 0; i < MAP_PLAYERS && anyone(&now); i++)
-        if (draw_cut(play_box(i)).w) draw_player(i);
-    if (draw_cut(middle()).w) draw_middle();
-    for (int i = 0; i < UI_BUTTONS; i++)
-        if (draw_cut(button_box(i)).w) button(i);
+    if (now.kind == UI_OVER) {
+        if (now.question.text[0] && c / CELLS_X * CELL_Y < NOTICE_AT) draw_question(0);
+        else if (c / CELLS_X * CELL_Y >= NOTICE_AT && notice_box().h) draw_notice();
+    } else {
+        for (int i = 0; i < MAP_PLAYERS && anyone(&now); i++)
+            if (draw_cut(play_box(i)).w) draw_player(i);
+        if (draw_cut(middle()).w) draw_middle();
+        for (int i = 0; i < UI_BUTTONS; i++)
+            if (draw_cut(button_box(i)).w) button(i);
+    }
     draw_only(LOW, tex[LOW], (Box){0, 0, 512, 256});
 }
 
@@ -495,7 +648,7 @@ bool ui_page_step(void) {
     if (dirty_from[LOW] == dirty_to[LOW]) dirty_from[LOW] = (uint16_t)from, dirty_to[LOW] = (uint16_t)to;
     if (from < dirty_from[LOW]) dirty_from[LOW] = (uint16_t)from;
     if (to > dirty_to[LOW]) dirty_to[LOW] = (uint16_t)to;
-    changed = 0, fresh = false;
+    changed = 0, fresh = over_new[0] = over_new[1] = false;
     return false;
 }
 
@@ -543,6 +696,12 @@ static bool in_box(Box b, const MapInput *t) { return t->x >= b.x && t->x < b.x 
 
 static int under(const MapInput *t) {
     if (now.kind == UI_BLACK) return UI_NOTHING;
+    if (now.kind == UI_OVER && (!now.ask || over_new[0])) return UI_NOTHING;
+    if (now.ask) {
+        for (int i = 0; i < UI_BUTTONS; i++)
+            if (now.question.answer[i].label[0] && in_box(ask_button(i, ASK_Y), t)) return UI_BUTTON + i;
+        return in_box((Box){SPACE, ASK_Y, BLOCK_W, ASK_H}, t) ? UI_NOTHING : UI_BESIDE;
+    }
     for (int i = 0; i < now.rows; i++)
         if (in_box(row_box(i), t)) return UI_ROW + i;
     for (int i = 0; i < UI_BUTTONS; i++)
@@ -564,12 +723,32 @@ static void walk(void) {
 // As in the original's own menu: a round takes its 12 frames and one more to begin again, and a cursor that
 // moves is a frame ahead.
 static void turn_star(const UiView *v) {
-    if (!drawn || v->kind != now.kind || !now.rows) {
+    if (!drawn || v->kind != now.kind || (!now.rows && !now.ask)) {
         star_step = 0;
         return;
     }
     star_step = star_step < STAR_STEPS - 1 ? star_step + 1 : 0;
     if (v->cursor != now.cursor && star_step < STAR_STEPS - 1) star_step++;
+}
+
+// A finger that goes up or down over the rows of a long list takes them along, and then means none of them.
+static void drag(const MapInput *t) {
+    if (now.kind != UI_ROWS || now.total <= now.rows || now.ask || !t->down) {
+        drag_from = -1, dragging = false;
+        return;
+    }
+    if (!was_down) drag_from = t->y < BUTTON_Y ? t->y : -1;
+    if (drag_from < 0) return;
+    const int by = t->y - drag_from;
+    dragging |= by > PITCH / 3 || by < -PITCH / 3;
+    if (dragging) held = UI_NOTHING;
+    if (by >= PITCH || by <= -PITCH) dragged -= by / PITCH, drag_from += by / PITCH * PITCH;
+}
+
+int ui_dragged(void) {
+    const int n = dragged;
+    dragged = 0;
+    return n;
 }
 
 int ui_update(const UiView *v, const MapInput *touch) {
@@ -580,6 +759,11 @@ int ui_update(const UiView *v, const MapInput *touch) {
     if (!drawn || memcmp(v, &now, sizeof now) != 0) {
         if (drawn && !redo && v->kind == UI_PLAY && now.kind == UI_PLAY) {
             change_play(v);
+        } else if (v->kind == UI_OVER) {
+            const bool all = !drawn || redo || now.kind != UI_OVER;
+            if (all) undrawn = changed = 0;
+            change_over(v, all);
+            redo = false, drawn = true;
         } else {
             // A finger that is still down was not meant for the new screen.
             if (!drawn || v->kind != now.kind || v->rows != now.rows || memcmp(v->button, now.button, sizeof now.button)) held = UI_NOTHING, was_down = true;
@@ -587,7 +771,10 @@ int ui_update(const UiView *v, const MapInput *touch) {
             redo = true;
         }
     }
-    if (now.kind == UI_PLAY) {
+    if (now.kind == UI_OVER) {
+        if (was != held) mark_choice(was);
+        was = held;
+    } else if (now.kind == UI_PLAY) {
         if (redo) fresh = true;
         if (redo) redo = false, drawn = true, mark((Box){0, 0, LOW_W, H});
         if (fresh) held = UI_NOTHING, was_down = true;
@@ -596,9 +783,10 @@ int ui_update(const UiView *v, const MapInput *touch) {
     }
     if (touch->down && !was_down) held = under(touch);
     else if (touch->down && held != UI_NOTHING && under(touch) != held) held = UI_NOTHING;
+    drag(touch);
     if (!touch->down && held != UI_NOTHING) tapped = held, held = UI_NOTHING;
     was_down = touch->down;
-    if (now.kind == UI_PLAY) {
+    if (now.kind == UI_PLAY || now.kind == UI_OVER) {
         if (held != was) mark_choice(was), mark_choice(held);
         if (!changed && !redo) fresh = false;
     } else if (redo) {
@@ -616,16 +804,46 @@ static void add(UiList *l, int t, Box b, int x, int y, bool flip) {
                                        .v = (uint16_t)b.y, .tex = (uint8_t)t, .flip = flip ? MAP_FLIP_X : 0};
 }
 
-static bool star_shown(void) { return now.rows && now.cursor >= 0 && now.cursor < now.rows && held == UI_NOTHING; }
+static int star_shot(void) {
+    static const uint8_t shown[STAR_STEPS] = {0, 0, 1, 2, 2, 1, 3, 3, 1, 4, 4, 1, 1}; // the game's own timing
+    return shown[star_step];
+}
+static bool star_shown(void) { return !now.ask && now.rows && now.cursor >= 0 && now.cursor < now.rows && held == UI_NOTHING; }
+
+static void list_star(UiList *l) { // at an answer
+    if (now.question.cursor < 0 || held != UI_NOTHING) return;
+    const Box b = ask_button(now.question.cursor, ASK_Y);
+    add(l, SPR, cell(SHOT_STAR + star_shot()), b.x - STAR_IN, b.y - STAR_UP, false);
+}
+
+static void list_over(UiList *l) {
+    const Box n = notice_box();
+    const bool ask = now.ask && !over_new[0];
+    const int room = H - GAP - (ask ? ASK_Y + ASK_H + GAP : MAP_TOP); // under the question, else at the foot of the map
+    if (ask) add(l, LOW, (Box){SPACE, 0, BLOCK_W, ASK_H}, SPACE, ASK_Y, false), list_star(l);
+    if (!n.h || over_new[1] || n.h > room) return;
+    int y = (ask ? H - GAP : MAP_END - GAP) - n.h;
+    add(l, LOW, n, n.x, y, false);
+    y += NOTICE_PAD - 10; // each in the middle of its line
+    for (int i = 0; i < MAP_PLAYERS && !now.alert[0]; i++) {
+        if (!now.news[i][0]) continue;
+        if (rom_art) add(l, SPR, cell(SHOT_STAND + i), who_x(i) - 8, y, false);
+        y += WHO_H;
+    }
+}
 
 UiList ui_list(bool bottom) {
     UiList l = {.count = 0};
-    if (!drawn || (now.kind == UI_PLAY && !bottom)) return l; // the game is there
+    if (!drawn || ((now.kind == UI_PLAY || now.kind == UI_OVER) && !bottom)) return l; // the game is there
+    if (now.kind == UI_OVER) {
+        list_over(&l);
+        return l;
+    }
     add(&l, bottom ? LOW : TOP, (Box){0, 0, bottom ? LOW_W : TOP_W, H}, 0, 0, false);
     if (now.kind == UI_BLACK) return l;
     if (bottom) {
-        static const uint8_t shown[STAR_STEPS] = {0, 0, 1, 2, 2, 1, 3, 3, 1, 4, 4, 1, 1}; // the game's own timing
-        if (star_shown()) add(&l, SPR, cell(SHOT_STAR + shown[star_step]), SPACE, row_y(now.cursor) - STAR_UP, false);
+        if (now.ask) list_star(&l);
+        if (star_shown()) add(&l, SPR, cell(SHOT_STAR + star_shot()), SPACE, row_y(now.cursor) - STAR_UP, false);
         return l;
     }
     if (!rom_art || (now.alert[0] && now.kind != UI_LOBBY)) return l;

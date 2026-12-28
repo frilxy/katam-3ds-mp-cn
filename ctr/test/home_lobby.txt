@@ -1,5 +1,6 @@
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 60 event home
@@ -13,5 +14,6 @@
 410 B
 420 wait online
 430 B
+437 B
 440 wait main
 450 START

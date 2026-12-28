@@ -1,11 +1,15 @@
+0 title
 40 shot main after_hang
 50 A
-190 hold ZL+ZR+START+SELECT
-194 hold -
-200 touch 60 225
-210 shot game report1
-300 shot game report2
-310 touch 175 225
-360 touch 82 210
-420 shot main menu2
-430 START
+51 wait saves
+59 A
+199 hold ZL+ZR+START+SELECT
+203 hold -
+209 touch 60 225
+219 shot game report1
+309 shot game report2
+319 touch 175 225
+369 touch 95 145
+429 B
+459 shot main menu2
+469 START

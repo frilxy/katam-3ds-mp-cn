@@ -42,6 +42,7 @@ typedef struct {
     uint32_t copy_frame, saved_frame, retry_at, version;
     bool pending, look; // look: compare even if the version is the same
     bool lost;          // the card does not hold `saved`
+    bool stopped;       // savetrack_stop() was called
     bool online;        // savetrack_online() was called: only what `past` knows to be confirmed counts
     SavePast past;
 } SaveTrack;
@@ -61,6 +62,8 @@ void savetrack_written(SaveTrack *t);
 // After a rollback to this frame: a copy made later may show something that never happened.
 void savetrack_rolled_back(SaveTrack *t, uint32_t frame);
 void savetrack_failed(SaveTrack *t, uint32_t frame); // that write came to nothing: offer the save again later
+// From now on nothing is offered any more, also not when leaving: what is on the card stays as it is.
+void savetrack_stop(SaveTrack *t);
 // When leaving: the newest contents that are confirmed and not on the card, without the wait. True: write t->copy,
 // which is from t->copy_frame.
 bool savetrack_finish(SaveTrack *t, uint32_t frame, uint32_t confirmed, const uint8_t *current);

@@ -87,7 +87,7 @@ bool savetrack_poll(SaveTrack *t, uint32_t frame, uint32_t confirmed, uint32_t v
     if (t->look || version != t->version) compare(t, frame, confirmed, current);
     t->look = false;
     t->version = version;
-    return (int32_t)(frame - t->retry_at) >= 0 && settled(t, frame) && confirmed_copy(t, confirmed);
+    return !t->stopped && (int32_t)(frame - t->retry_at) >= 0 && settled(t, frame) && confirmed_copy(t, confirmed);
 }
 
 void savetrack_written(SaveTrack *t) {
@@ -107,7 +107,10 @@ void savetrack_failed(SaveTrack *t, uint32_t frame) {
     t->retry_at = frame + SAVETRACK_RETRY;
 }
 
+void savetrack_stop(SaveTrack *t) { t->stopped = true; }
+
 bool savetrack_finish(SaveTrack *t, uint32_t frame, uint32_t confirmed, const uint8_t *current) {
+    if (t->stopped) return false;
     if (t->online) frame = confirmed = t->past.confirmed, current = t->past.was[0].mem;
     if (confirmed == frame) compare(t, frame, confirmed, current);
     // The copy may hold a prediction that was corrected since. Then it differs from now.

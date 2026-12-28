@@ -352,7 +352,7 @@ class CClient(unittest.TestCase):
         self.assertEqual(len(games), 3)
 
     def test_restarted_server(self):
-        """In every phase: everyone notices within about 5 s and can join again."""
+        """In every phase: everyone is told at once and can join again."""
         for phase in ("joining", "lobby", "save", "game"):
             with self.subTest(phase):
                 w, a, b = self.world("A", "B")
@@ -365,8 +365,8 @@ class CClient(unittest.TestCase):
                     w.run(0.5 if phase == "save" else 6)
                     self.assertEqual(a.state == PLAYING, phase == "game")
                 w.restart_server()
-                w.run(6)
-                self.assertEqual([a.state, b.state], [TIMED_OUT] * 2)
+                w.run(1.5)
+                self.assertEqual([a.state, b.state], [SERVER_ENDED] * 2)
                 self.assertNotIn(late.state, STARTING)
                 for x in (a, b):
                     x.join()
@@ -424,7 +424,7 @@ class CClient(unittest.TestCase):
         players[3].leave()
         w.run(3)
         players[2].on = False           # pulled the plug
-        w.run(8)
+        w.run(15)
         self.assert_same_game(players[:2])
         self.assertGreater(len(leads), 10000)
         self.assertGreater(max(leads), 6)
@@ -469,7 +469,7 @@ class CClient(unittest.TestCase):
         for c in w.consoles:
             for link in (c.up, c.down):
                 link.jitter = link.loss = link.duplicate = 0
-        w.run(9)
+        w.run(16)
         before = [(c.state, c.frames) for c in w.consoles]
         w.run(2)
         games = {}

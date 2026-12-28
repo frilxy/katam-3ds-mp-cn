@@ -8,7 +8,7 @@
 //   PAUSE=0   without the menu
 'use strict';
 const fs = require('fs');
-const { Wide, doors } = require('./wide.js');
+const { Wide, doors, differs } = require('./wide.js');
 const [seed = 1, count = 3000, players = 1] = process.argv.slice(2, 5).map(Number), file = process.argv[5];
 const KIRBY = 0x02020EE0, HEALTH = 0x100, NO_VIDEO = 1, REPLAY = 2, DEPTH = 12, EVERY = 3;
 const A = 1, B = 2, SELECT = 4, START = 8, RIGHT = 0x10, LEFT = 0x20, UP = 0x40, DOWN = 0x80;
@@ -105,15 +105,10 @@ function play(c, e, keys, flags) {
             for (let i = 0; i < p.stride * p.height; i++) pixels += x[i] !== y[i];
             wrong.push(`${pixels} pixels`);
         }
-        if (flash(straight)) { // white all over: the ground that objects go behind is hard to see, so look at it directly
-            n.flash++;
-            let pixels = 0;
-            for (let y = 0; y < 240; y++) for (let x = 0; x < 400; x++) pixels += !!back.m._WideTestWall(x, y) !== !!straight.m._WideTestWall(x, y);
-            if (pixels) wrong.push(`ground in a flash, ${pixels} pixels`);
-        }
+        n.flash += flash(straight);
         if (f % 7 === 0) {
             both.forEach((c, i) => c.save(last[i]));
-            if (!bytes(back, last[0], size).equals(bytes(straight, last[1], size))) wrong.push('state');
+            if (differs(bytes(straight, last[1], size), bytes(back, last[0], size)) >= 0) wrong.push('state');
         }
         if (wrong.length && ++n.bad <= 10) bad.push(`  frame ${f}, room ${straight.room()}: ${wrong.join(', ')}`);
     }

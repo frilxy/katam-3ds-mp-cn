@@ -19,6 +19,7 @@ PROGRAM = ROOT / "build" / "diag" / "test_diag"
 TOY = ROOT / "port" / "diag" / "test" / "toy.js"
 os.environ["TMPDIR"] = str(ROOT / "tmp" / "diag")
 _count = itertools.count()
+shutil.rmtree(TMP, ignore_errors=True)  # left by a killed run whose process number was the same
 atexit.register(lambda: shutil.rmtree(TMP, ignore_errors=True))
 
 
@@ -88,6 +89,11 @@ def input_records(inputs, first=0):
         b += bytes([diag.R_INPUT]) + zigzag(first + i - 1 if i == 0 else 0) + b"\x1f"
         b += b"".join(varint(k) for k in keys) + bytes([cpu])
     return bytes(b)
+
+
+def note_record(a, b, text):
+    return (varint(0) + bytes([diag.R_EVENT]) + zigzag(0) + bytes([diag.EVENTS.index("NOTE")]) + zigzag(a) + zigzag(b) + varint(1)
+            + varint(len(text)) + text.encode())
 
 
 def hash_record(frame, total, regions):

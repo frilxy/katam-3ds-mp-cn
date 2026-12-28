@@ -3,8 +3,7 @@
 // Next to it the same with the file in place 1, where the game reads it as well. Needs "make -C port/core save".
 //   node save_copy.js [frames of play]
 'use strict';
-const fs = require('fs'), path = require('path');
-const { Core, offline, tourist, doors, OUT } = require('./core.js');
+const { Core, offline, tourist, doors, scanFile } = require('./core.js');
 const S = require('./save_format.js');
 const frames = Number(process.argv[2] || 4000), READY = 1500, NAMES = ['1', '2', '3'];
 let bad = 0, checks = 0;
@@ -29,7 +28,7 @@ async function play(im, n, seed, seen) {
 // beam of the screen and for a button, so both are moved here with each look at them (katam-scan.wasm).
 let scan;
 async function boot(im) {
-    scan = scan || new WebAssembly.Module(fs.readFileSync(path.join(OUT, 'katam-scan.wasm')));
+    scan = scan || new WebAssembly.Module(scanFile());
     let line = 0, mem;
     const load = (id, bytes, offset, ptr) => {
         const a = (ptr >>> 0) + offset, m = mem;

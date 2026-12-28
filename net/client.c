@@ -6,7 +6,11 @@ enum {
     HELLO_MS = 250,
     REQUEST_MS = 250,
     PING_MS = 1000,
-    TIMEOUT_MS = 5000,
+    QUIET_MS = 1000,            /* nothing heard for so long before the game, or no answer: ask... */
+    PING_QUIET_MS = 250,        /* ...so often, so that the server learns a new address soon */
+    TIMEOUT_MS = 12000,         /* a console can be without Wi-Fi for several seconds */
+    LOBBY_TIMEOUT_MS = 5000,    /* while joining and in the lobby, where nothing is lost */
+    LATE_MS = 60000,        /* an older PONG says nothing */
     CHUNK_EVERY_MS = 8,         /* about 1 Mbit/s while uploading */
     CHUNK_BURST = 4,
     CHUNK_RESEND_MIN_MS = 300,
@@ -53,7 +57,8 @@ int kn_client_init(kn_client *c, const kn_client_config *cfg)
     c->cfg.tag[KN_TAG_MAX] = 0;
     c->state = KN_IDLE;
     c->slot = KN_SLOT_NONE;
-    if (!cfg->save_buf || !cfg->send || !cfg->event || !kn_tag_valid(c->cfg.tag, strlen(c->cfg.tag)))
+    if (!cfg->save_buf || !cfg->send || !cfg->event || !kn_tag_valid(c->cfg.tag, strlen(c->cfg.tag)) ||
+        cfg->max_rollback < 1 || cfg->max_rollback > KN_MAX_ROLLBACK)
         return -1;
     return 0;
 }
@@ -206,12 +211,33 @@ static void send_bye(kn_client *c, uint32_t now)
 
 /* ---- incoming ---- */
 
+static void on_desync(kn_client *c, const kn_desync_msg *d)
+{
+    if (c->state != KN_PLAYING || d->game_id != c->game_id || c->desync)
+        return;
+    c->desync = 1;
+    c->desync_info = *d;
+    kn_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = KN_EV_DESYNC;
+    ev.u.desync = d;
+    c->cfg.event(c->cfg.event_user, &ev);
+}
+
 static void on_lobby(kn_client *c, const kn_lobby_msg *l)
 {
     if (c->have_lobby && (int32_t)(l->seq - c->lobby.seq) <= 0)
         return;
     c->lobby = *l;
     c->have_lobby = 1;
+    if (l->desync_frame && l->state == KN_LOBBY_IN_GAME) {      /* we missed every DESYNC */
+        kn_desync_msg d;
+        memset(&d, 0, sizeof d);
+        d.game_id = c->game_id;
+        d.frame = l->desync_frame;
+        d.present_mask = l->present_mask;
+        on_desync(c, &d);
+    }
     int leading = l->leader_slot == c->slot;
     if (c->state == KN_REQUESTING && !leading) {
         /* Someone joined a lower slot first: the server ignores our request. */
@@ -255,7 +281,7 @@ static void on_start(kn_client *c, const kn_msg *m, uint32_t now)
     } else {
         int waiting = c->state == KN_REQUESTING || c->state == KN_UPLOADING || c->state == KN_DOWNLOADING;
         if (!waiting || !c->save_ready || m->u.start.save_crc32 != c->save_crc ||
-            !(m->u.start.player_mask >> c->slot & 1))
+            !(m->u.start.player_mask >> c->slot & 1) || m->u.start.max_rollback[c->slot] != c->cfg.max_rollback)
             return;
         c->game_id = m->u.start.game_id;
         c->player_mask = m->u.start.player_mask;
@@ -265,6 +291,7 @@ static void on_start(kn_client *c, const kn_msg *m, uint32_t now)
         ev.u.start.seed = m->u.start.seed;
         ev.u.start.my_slot = c->slot;
         ev.u.start.player_mask = c->player_mask;
+        ev.u.start.max_rollback = m->u.start.max_rollback;
         ev.u.start.save = c->cfg.save_buf;
         ev.u.start.save_len = c->save_len;
         c->state = KN_PLAYING;
@@ -290,6 +317,19 @@ static void count_input(kn_client *c, int slot, uint32_t end)
     c->stats.input_lost = c->input_skipped > c->stats.input_late ? c->input_skipped - c->stats.input_late : 0;
 }
 
+static void on_input(kn_client *c, uint8_t slot, const kn_input_msg *in)
+{
+    if (c->state != KN_PLAYING || in->game_id != c->game_id || slot == c->slot || !(c->player_mask >> slot & 1))
+        return;
+    count_input(c, slot, in->first_frame + in->count);
+    kn_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = KN_EV_INPUT;
+    ev.u.input.slot = slot;
+    ev.u.input.msg = in;
+    c->cfg.event(c->cfg.event_user, &ev);
+}
+
 static void on_drop(kn_client *c, const kn_drop_msg *d, uint32_t now)
 {
     if (c->state != KN_PLAYING || d->game_id != c->game_id || d->slot == c->slot ||
@@ -304,6 +344,7 @@ static void on_drop(kn_client *c, const kn_drop_msg *d, uint32_t now)
         return;
     }
     c->dropped_mask |= (uint8_t)(1u << d->slot);
+    c->gone_reason[d->slot] = d->reason;
     kn_msg a = new_msg(KN_DROP_ACK);
     a.u.drop_ack.game_id = d->game_id;
     a.u.drop_ack.slot = d->slot;
@@ -325,6 +366,7 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
             c->token = m.token;
             c->slot = m.u.welcome.slot;
             c->last_rx = now;
+            c->unanswered = 0;
             c->state = KN_LOBBY_JOINED;
         } else if ((err == KN_OK || err == KN_ERR_VERSION) && m.type == KN_REFUSE &&
                    m.u.refuse.nonce == c->nonce) {
@@ -368,6 +410,9 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
     }
     case KN_PONG: {
         uint32_t rtt = now - m.u.ping.stamp;
+        if (rtt <= LATE_MS)
+            c->last_rtt = rtt;
+        c->unanswered = 0;      /* also a late one: something came through both ways */
         if (rtt > TIMEOUT_MS)
             break;
         c->rtt_ms = c->have_rtt ? (c->rtt_ms * 3 + rtt + 2) / 4 : rtt;
@@ -384,30 +429,17 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
         on_start(c, &m, now);
         break;
     case KN_INPUT:
-        if (c->state == KN_PLAYING && m.u.input.game_id == c->game_id && m.slot != c->slot &&
-            (c->player_mask >> m.slot & 1)) {
-            count_input(c, m.slot, m.u.input.first_frame + m.u.input.count);
-            kn_event ev;
-            memset(&ev, 0, sizeof ev);
-            ev.type = KN_EV_INPUT;
-            ev.u.input.slot = m.slot;
-            ev.u.input.msg = &m.u.input;
-            c->cfg.event(c->cfg.event_user, &ev);
-        }
+        on_input(c, m.slot, &m.u.input);
+        break;
+    case KN_INPUTS:
+        for (int i = 0; i < m.u.inputs.count; i++)
+            on_input(c, m.u.inputs.slot[i], &m.u.inputs.msg[i]);
         break;
     case KN_DROP:
         on_drop(c, &m.u.drop, now);
         break;
     case KN_DESYNC:
-        if (c->state == KN_PLAYING && m.u.desync.game_id == c->game_id && !c->desync) {
-            c->desync = 1;
-            c->desync_info = m.u.desync;
-            kn_event ev;
-            memset(&ev, 0, sizeof ev);
-            ev.type = KN_EV_DESYNC;
-            ev.u.desync = &m.u.desync;
-            c->cfg.event(c->cfg.event_user, &ev);
-        }
+        on_desync(c, &m.u.desync);
         break;
     case KN_BYE:
         c->server_bye_reason = m.u.bye.reason;
@@ -444,7 +476,7 @@ void kn_client_update(kn_client *c, uint32_t now)
         c->cancelling = 0;
     if (c->state != KN_JOINING && !is_connected(c))
         return;
-    if (now - c->last_rx >= TIMEOUT_MS) {
+    if (now - c->last_rx >= (c->state == KN_JOINING || c->state == KN_LOBBY_JOINED ? LOBBY_TIMEOUT_MS : TIMEOUT_MS)) {
         /* We may only have stopped hearing the server. If it still hears us, this
          * spares the others its own timeout. */
         if (is_connected(c)) {
@@ -461,6 +493,7 @@ void kn_client_update(kn_client *c, uint32_t now)
             m.u.hello.nonce = c->nonce;
             memcpy(m.u.hello.rom_sha1, c->cfg.rom_sha1, 20);
             memcpy(m.u.hello.build_hash, c->cfg.build_hash, 16);
+            m.u.hello.max_rollback = c->cfg.max_rollback;
             m.u.hello.tag.len = (uint8_t)strlen(c->cfg.tag);
             memcpy(m.u.hello.tag.text, c->cfg.tag, m.u.hello.tag.len);
             send_msg(c, &m);
@@ -469,12 +502,20 @@ void kn_client_update(kn_client *c, uint32_t now)
         }
         return;
     }
-    if (!c->ping_sent || now - c->last_ping >= PING_MS) {
+    /* Nothing arrives, or no answer does: a single lost PING must not look like a dead way. In
+     * the game every INPUT shows the server where we are, so silence alone is no reason there. */
+    int quiet = (c->state != KN_PLAYING && now - c->last_rx >= QUIET_MS) ||
+                (c->unanswered && now - c->asked_at >= QUIET_MS);
+    if (!c->ping_sent || now - c->last_ping >= (quiet ? PING_QUIET_MS : PING_MS)) {
         kn_msg m = new_msg(KN_PING);
         m.u.ping.stamp = now;
         send_msg(c, &m);
         c->ping_sent = 1;
         c->last_ping = now;
+        if (!c->unanswered) {
+            c->unanswered = 1;
+            c->asked_at = now;
+        }
     }
     if (c->state == KN_REQUESTING && (!c->request_sent || now - c->last_request >= REQUEST_MS)) {
         kn_msg m = new_msg(KN_START_REQ);
@@ -526,11 +567,38 @@ uint8_t kn_client_present(const kn_client *c) { return c->lobby.present_mask; }
 const kn_client_stats *kn_client_get_stats(const kn_client *c) { return &c->stats; }
 int kn_client_rtt_ms(const kn_client *c) { return c->have_rtt ? (int)c->rtt_ms : -1; }
 
+void kn_client_ping_soon(kn_client *c) { c->ping_sent = 0; }
+
+uint32_t kn_client_silent_ms(const kn_client *c, uint32_t now)
+{
+    if (!is_connected(c))
+        return 0;
+    uint32_t heard = now - c->last_rx, waits = c->unanswered ? now - c->asked_at : 0;
+    return heard > waits ? heard : waits;
+}
+
+int kn_client_delay_ms(const kn_client *c) { return c->have_rtt ? (int)c->last_rtt : -1; }
+
+int kn_client_ping_ms(const kn_client *c, int slot)
+{
+    if (slot == kn_client_slot(c))
+        return kn_client_rtt_ms(c);
+    if (slot < 0 || slot >= KN_SLOTS || !(kn_client_present(c) >> slot & 1) ||
+        c->lobby.ping_ms[slot] == KN_PING_UNKNOWN)
+        return -1;
+    return c->lobby.ping_ms[slot];
+}
+
 const char *kn_client_tag(const kn_client *c, int slot)
 {
     if (slot < 0 || slot >= KN_SLOTS)
         return "";
     return c->lobby.tags[slot].text;
+}
+
+int kn_client_gone(const kn_client *c, int slot)
+{
+    return slot >= 0 && slot < KN_SLOTS && c->dropped_mask >> slot & 1 ? c->gone_reason[slot] : -1;
 }
 
 void kn_client_save_progress(const kn_client *c, unsigned *done, unsigned *total)
@@ -545,8 +613,14 @@ const char *kn_client_error_text(const kn_client *c)
     case KN_TIMED_OUT:
         return c->slot == KN_SLOT_NONE ? "No answer from the server" : "Connection to the server lost";
     case KN_SERVER_ENDED:
-        return c->server_bye_reason == KN_BYE_TIMED_OUT ? "The server dropped the connection"
-                                                       : "The server was closed";
+        switch (c->server_bye_reason) {
+        case KN_BYE_SERVER_CLOSED: return "The server was closed";
+        case KN_BYE_TIMED_OUT:     return "The server heard nothing from this client";
+        case KN_BYE_BEHIND:        return "This client fell too far behind the others";
+        case KN_BYE_SAVE_STALLED:  return "The save transfer took too long";
+        case KN_BYE_UNKNOWN:       return "The server was restarted";
+        default:                   return "The server dropped the connection";
+        }
     case KN_LEFT:
         return "You left the session";
     case KN_FAILED:

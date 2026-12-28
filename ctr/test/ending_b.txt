@@ -1,6 +1,7 @@
 0 ending 919 6 3
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
@@ -16,5 +17,6 @@
 12840 wait online
 12850 shot online b46_menu
 12860 B
+12867 B
 12870 wait main
 12880 START

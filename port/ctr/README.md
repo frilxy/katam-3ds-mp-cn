@@ -105,5 +105,6 @@ Sound is tested on the computer that builds, without an emulator:
 | `node port/ctr/test/songs_calls.js` | which sounds the game starts with the original game |
 | `node port/ctr/test/menu_sound.js [screen]` | the menu's sounds with the original's mixer, and the music with the original on its own menu |
 | `node port/ctr/test/songs_rollback.js` | the samples with and without rollback |
+| `make -C port/ctr/test/stress` | what the heaviest moments cost on both consoles against their budget, full pools, late buttons (its own README.md) |
 
 The original runs on the reference machine in `port/core/tests/reference`.

@@ -612,6 +612,17 @@ class WithProgram(unittest.TestCase):
         self.assertEqual([p.read_text() for p in self.link.logs.glob("console-*/speedtest-*.txt")], ["8 frames fit\n"])
         self.assertEqual(len(self.link.files), 1)
 
+    def test_every_speed_test_result(self):
+        names = {"speedtest.txt": "New\n", "speedtest-old.txt": "as an Old one\n", "speedtest-old3ds.txt": "on an Old one\n", "speedtest-x.txt": "none\n"}
+        for name, text in names.items():
+            (self.dir.parent / name).write_text(text)
+        kept = lambda: sorted(p.read_text() for p in self.link.logs.glob("console-*/speedtest-*.txt"))
+        self.pair()
+        self.assertEqual(kept(), ["New\n", "as an Old one\n", "on an Old one\n"])
+        (self.dir.parent / "speedtest-old.txt").write_text("as an Old one, again\n") # one new, the others the same
+        self.console(3, answer="silent")
+        self.assertEqual(kept(), ["New\n", "as an Old one\n", "as an Old one, again\n", "on an Old one\n"])
+
     def test_not_the_same_number(self):
         self.link.pairing = devlink.Pairing()
         out = self.console(4, answer="no")
@@ -628,7 +639,7 @@ class WithProgram(unittest.TestCase):
             out = self.console(4, answer="silent")
         finally:
             devlink.NUMBER_SECONDS = old
-        self.assertIn("Pairing did not work", out)
+        self.assertIn("Pairing failed", out)
         self.assertEqual(self.link.keys.keys, {})
         self.assertFalse((self.dir / "link.key").exists())
 
@@ -675,7 +686,7 @@ class WithProgram(unittest.TestCase):
             self.link.keys.keys = new
             self.link.keys.save()
             out = self.console(2)
-            self.assertIn("link 5 The computer does not know this console. Forget it here and pair again.", out)
+            self.assertIn("link 5 The computer doesn't know this console. Forget it here and pair again.", out)
             self.assertNotIn("link 4", out)
         self.assertTrue((self.dir / "link.key").exists())       # a stranger's answer deletes nothing
         self.link.pairing = devlink.Pairing()
@@ -846,6 +857,17 @@ class WithProgram(unittest.TestCase):
         self.assertIn("link 4", out)
         self.assertTrue(any("live check" in s for s in self.link.said))
         self.assertEqual(diag.load(self.link.files[-1]).end["reason"], "done")
+
+    def test_online_game_without_a_report(self):
+        """Every online game is sent as a whole, a game of one player only with a report."""
+        self.pair()
+        self.assertEqual(self.link.files, [])
+        self.console(3, mode="online-quiet")
+        self.assertEqual(len(self.link.files), 1)
+        path = self.link.files[0]
+        self.assertEqual({s.free_kb for s in diag.load(path).sys}, {12345})     # as the app said it
+        self.assertEqual((diag.load(path).reports, diag.load(path).end["reason"]), ([], "done"))
+        self.assertEqual(path.read_bytes(), (self.dir / path.name).read_bytes())
 
     def test_hostile_computer(self):
         """One that knows the key but sends nonsense must not disturb the console program (ASan)."""

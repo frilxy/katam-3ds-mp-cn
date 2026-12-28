@@ -95,7 +95,7 @@ Box cell_exit(int dir, bool fresh); // dir: 0 up, then clockwise in steps of 45 
 Box cell_head(int slot);
 Box cell_tag(int slot);
 Box cell_note(int line);
-enum { BTN_WORLD, BTN_AREA, BTN_ZOOM, BTN_FIND, BTN_COUNT };
+enum { BTN_WORLD, BTN_AREA, BTN_ZOOM, BTN_FIND, BTN_LEAVE, BTN_COUNT };
 Box cell_button(int b);
 Box cell_title(bool world);
 Box cell_side(bool right); // the L and R signs

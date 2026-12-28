@@ -6,7 +6,7 @@
 //   node freed.js <file.bin>      a session recorded by port/ctr/test/tour.js
 'use strict';
 const fs = require('fs'), path = require('path');
-const { Core, players, offline, tourist, doors, cpuPlan, tasks, fn, OUT } = require('./core.js');
+const { Core, players, offline, tourist, doors, cpuPlan, tasks, fn, scanFile } = require('./core.js');
 const file = /\.bin$/.test(process.argv[2] || '') && fs.readFileSync(process.argv[2]);
 const [seed = 1, frames = 5000, mask = 15] = file ? [8, 4, 12].map((o) => file.readUInt32LE(o)) : process.argv.slice(2).map(Number);
 const IWRAM_HEAP = 0x03003a20, EWRAM_HEAP = 0x02000000; // gIwramHeap, gEwramHeap
@@ -92,7 +92,7 @@ const hooks = {
 
 (async () => {
     Error.stackTraceLimit = 12;
-    const wasm = await WebAssembly.compile(fs.readFileSync(path.join(OUT, 'katam-scan.wasm')));
+    const wasm = await WebAssembly.compile(scanFile());
     c = await Core.open(null, null, { instantiateWasm: (imports, done) => {
         for (const { module, name } of WebAssembly.Module.imports(wasm)) {
             if (hooks[name]) imports[module][name] = hooks[name];

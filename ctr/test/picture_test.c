@@ -57,13 +57,33 @@ static void test_tiles(void) {
                 int c = src[y * stride + x];
                 CHECK(dst[at] == ((c & 31) << 11 | (c >> 5 & 31) << 6 | (c >> 10 & 31) << 1 | 1));
             }
+        // The same picture in the texture's own colours has to give the same texture, whatever the spare bit is.
+        if (stride % 2 == 0) {
+            uint16_t *ready = malloc(n * 2), *other = malloc(TEXELS * 2);
+            AppPicture p = {.colours = APP_RGBX5551};
+            for (size_t i = 0; i < n; i++) {
+                ready[i] = (uint16_t)((src[i] & 31) << 11 | (src[i] >> 5 & 31) << 6 | (src[i] >> 10 & 31) << 1 | rnd(2));
+                CHECK(app_bgr555(&p, ready[i]) == (src[i] & 0x7FFF));
+            }
+            memset(other, 0xAA, TEXELS * 2);
+            video_order_wide(ready, stride, other);
+            CHECK(!memcmp(dst, other, TEXELS * 2));
+            memset(dst, 0xAA, 65536 * 2);
+            memset(other, 0xAA, 65536 * 2);
+            uint16_t small[240 * 160];
+            for (int y = 0; y < 160; y++) memcpy(small + y * 240, src + y * stride, 480);
+            video_tile(small, dst);
+            video_order(ready, stride, other);
+            CHECK(!memcmp(dst, other, 65536 * 2));
+            free(ready), free(other);
+        }
         free(src);
     }
     free(dst);
 }
 
 static AppPicture made(bool wide, AppWideReason why) {
-    return wide ? (AppPicture){NULL, 400, 240, 400, 80, 40, why} : (AppPicture){NULL, 240, 160, 240, 0, 0, why};
+    return wide ? (AppPicture){NULL, 400, 240, 400, 80, 40, why, APP_BGR555, false} : (AppPicture){NULL, 240, 160, 240, 0, 0, why, APP_BGR555, false};
 }
 
 static void test_place(void) {

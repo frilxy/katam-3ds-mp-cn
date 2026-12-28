@@ -1,5 +1,6 @@
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
@@ -18,4 +19,5 @@
 3760 touch 82 210
 3830 shot online b_left
 3840 B
+3847 B
 3860 START

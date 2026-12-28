@@ -39,10 +39,11 @@ struct PortView { int x, y, w, h; };
 #define PORT_TOP(level) (PORT_WIDE(level) ? PORT_VIEW_OF(level).y * 0x100 : (level)->viewportPosition.y)
 
 // What uses itself up waits with it until the original would have created it here, near the original view of any player,
-// and again after the original would have removed it. Kept in a bit of the object that the original does not use, so it
+// and again after the original would have removed it, unless it has begun or was hit. Kept in bits of the object that the original does not use, so it
 // is part of every snapshot. Always 1 by the original's rule.
 struct Object;
 int PortHere(struct Object *object);
+int PortBegin(struct Object *object); // the same at the start of something that then goes on to its end
 void PortMark(int player, int all);
 int PortWaits(struct Object *object);
 struct ObjectBase;

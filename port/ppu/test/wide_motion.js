@@ -5,13 +5,14 @@
 //   b  the background never moves against the view
 //   c  equal steps of the view: steps of the background that differ by 1 pixel at most
 //   d  the background never moves further than the view
-//   e  every object has the same place in the room as in the original
+//   e  every object has the same place in the room as in the original; a Laser Ball that waits outside of the original view
+//      hovers up to 2 pixels up and down, see wide_hover.js
 //   f  the player's Kirby: while he stands still and the view is at an end of the room, so does his picture,
 //      apart from where the game makes him hover or tremble
 // and over the whole way the speed of the background is the original's.
 'use strict';
 const { Wide, doors } = require('./wide.js');
-const KIRBY = 0x02020EE0, LEVEL = 0x02023530, PROPS = 0x089331AC, RIGHT = 0x10, LEFT = 0x20, A = 1, DOWN = 0x80;
+const KIRBY = 0x02020EE0, LEVEL = 0x02023530, PROPS = 0x089331AC, RIGHT = 0x10, LEFT = 0x20, A = 1, DOWN = 0x80, LASER_BALL = 0x15;
 
 (async () => {
     const c = await Wide.open(1), info = c.m._malloc(32), wanted = Number(process.argv[2]) || 40, first = Number(process.argv[3]) || 0;
@@ -25,7 +26,7 @@ const KIRBY = 0x02020EE0, LEVEL = 0x02023530, PROPS = 0x089331AC, RIGHT = 0x10, 
         for (let i = 0; i < n; i++) {
             const s = w[at + i * 3] >>> 0, own = s >= KIRBY && s < KIRBY + 0x1A8, drawn = [w[at + i * 3 + 1] + view[0], w[at + i * 3 + 2] + view[1]];
             const game = [s16(s + 0x10) + cam[0], s16(s + 0x12) + cam[1]], real = [w[KIRBY + 0x40 >> 2], w[KIRBY + 0x44 >> 2]];
-            things.set(s, own ? { kirby: true, drawn, real, hover: [0, 1].map((k) => s16(s + 0x10 + k * 2) - (real[k] - w[(LEVEL + 12 >> 2) + k] >> 8)) } : { drawn, game });
+            things.set(s, own ? { kirby: true, drawn, real, hover: [0, 1].map((k) => s16(s + 0x10 + k * 2) - (real[k] - w[(LEVEL + 12 >> 2) + k] >> 8)) } : { drawn, game, ball: c.u8(s - 0x10) === 1 && c.u8(s + 0x72) === LASER_BALL && (game[0] < cam[0] || game[0] > cam[0] + 240 || game[1] < cam[1] || game[1] > cam[1] + 160) });
         }
         return { room: c.room(), view, far, things };
     };
@@ -73,7 +74,7 @@ const KIRBY = 0x02020EE0, LEVEL = 0x02023530, PROPS = 0x089331AC, RIGHT = 0x10, 
                     step[k] = v; pace[k] = b;
                     for (const [s, t] of now.things) {
                         const u = old.things.get(s);
-                        if (!t.kirby) note('e', t.drawn[k] !== t.game[k], `${text}, object ${s.toString(16)} at ${t.drawn[k]}, not ${t.game[k]}`);
+                        if (!t.kirby) note('e', Math.abs(t.drawn[k] - t.game[k]) > (k && t.ball ? 2 : 0), `${text}, object ${s.toString(16)} at ${t.drawn[k]}, not ${t.game[k]}`);
                         else if (u && !v && now.view[k] === ends[k][now.view[k] > 8 ? 1 : 0] && t.real[k] === u.real[k] && t.hover[k] === u.hover[k]) note('f', t.drawn[k] !== u.drawn[k], `${text}, Kirby ${t.drawn[k] - u.drawn[k]}`);
                     }
                 }

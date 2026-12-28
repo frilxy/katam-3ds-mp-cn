@@ -17,6 +17,9 @@ class Proxy(threading.Thread):
         self.loss, self.stop, self.rnd = loss / 2, False, random.Random(1)
         self.front = udp(port)
         self.port = self.front.getsockname()[1]
+        self.players = []       # their addresses in the order they came
+        self.lose = None        # lose(address, packet, up): this one does not arrive
+        self.late, self.line = None, []     # late(address): what goes there waits in the line
 
     def run(self):
         up, down, queue, n = {}, {}, [], 0
@@ -25,7 +28,10 @@ class Proxy(threading.Thread):
             for s in select.select([self.front, *down], [], [], wait)[0]:
                 data, addr = s.recvfrom(2048)
                 if s is self.front:
+                    if self.lose and self.lose(addr, data, True):
+                        continue
                     if addr not in up:
+                        self.players.append(addr)
                         up[addr] = udp()
                         down[up[addr]] = addr
                     route = (up[addr], self.server)
@@ -37,6 +43,20 @@ class Proxy(threading.Thread):
                     heapq.heappush(queue, (at, n, route, data))
             while queue and queue[0][0] <= time.monotonic():
                 _, _, (s, to), data = heapq.heappop(queue)
+                if s is self.front and self.lose and self.lose(to, data, False):
+                    continue
+                if s is self.front and self.late and self.late(to):
+                    self.line.append((data, to))
+                    continue
                 s.sendto(data, to)
         for s in [self.front, *down]:
             s.close()
+
+    def go_on(self, rate):
+        """What waited arrives, so many packets a second, and what comes meanwhile stands behind it."""
+        at = time.monotonic()
+        while self.line:
+            self.front.sendto(*self.line.pop(0))
+            at += 1 / rate
+            time.sleep(max(0, at - time.monotonic()))
+        self.late = None

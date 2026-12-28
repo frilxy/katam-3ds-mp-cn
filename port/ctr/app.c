@@ -16,6 +16,7 @@
 #include "app.h"
 #include "diag/diag.h"
 #include "app_wide.h"
+#include "../ppu/ppu_fast.h"
 #include "../ppu/ppu_port.h"
 #include "../ppu/ppu_wide_game.h"
 #include "../core/katam_core.h"
@@ -100,6 +101,8 @@ static void Boot(void)
     KatamBoot(sInit.sram, CTR_SRAM_SIZE);
     if (sInit.online)
         KatamStartSession(sInit.player_mask, sInit.local_slot, sInit.seed);
+    else if (sInit.one_file)
+        KatamStartMenu();
 }
 
 bool CtrRunning(void) { return sRunning; }
@@ -212,10 +215,13 @@ static void Report(void)
 
 // KatamFrame() calls this for PortRenderFrame(), see the Makefile. Line effects run in every frame;
 // only a drawn one counts as drawing time.
+static void (*sBeforeDrawing)(void);
 void CtrRenderFrame(void)
 {
     bool draw = !(sFlags & APP_NO_VIDEO);
 
+    if (draw && sBeforeDrawing)
+        sBeforeDrawing();
     if (draw)
         diag_timer_start(DIAG_T_DRAW);
     PortRenderFrame();
@@ -263,6 +269,15 @@ void app_picture(AppPicture *out)
     out->left = p.left;
     out->top = p.top;
     out->reason = (AppWideReason)p.reason;
+    out->colours = PPU_FORMAT == PPU_FMT_RGBX5551 ? APP_RGBX5551 : APP_BGR555;
+    out->for_chip = sBeforeDrawing != NULL;
+}
+
+void app_picture_memory(uint16_t *wide, uint16_t *classic, void (*before)(void))
+{
+    PpuWideSetOutput(wide, 512);
+    PpuPortSetOutput(classic, 256);
+    sBeforeDrawing = before;
 }
 
 size_t app_audio(const int16_t **stereo)
@@ -330,6 +345,9 @@ bool app_player_pos(int slot, AppPlayerPos *out)
     return true;
 }
 
+// Here and not in pause.c: the shell's reference is weak and does not make the linker take a file out of the library.
+bool app_pause(AppPause *out) { return sRunning && CtrPause(out); }
+
 size_t app_sram_size(void) { return CTR_SRAM_SIZE; }
 const uint8_t *app_sram(void) { return (const u8 *)GBA_SRAM_BASE; }
 uint32_t app_sram_version(void) { return sSramVersion; } // equal numbers mean equal save memory
@@ -338,7 +356,7 @@ uint32_t app_sram_version(void) { return sSramVersion; } // equal numbers mean e
 
 struct StateHead {
     u32 magic, sram_version, game, whole;
-    struct KatamLean lean; // which parts of EWRAM the image holds
+    struct KatamLean lean; // which parts of EWRAM and video memory the image holds
     u32 native[56]; // DMA channels, frame counter, affine counters
     u32 psg[4]; // gCtrPsgStart
 };
@@ -352,6 +370,7 @@ static const struct { u32 base, size; } kRegions[] = {
     { GBA_VRAM_BASE, GBA_VRAM_SIZE }, { GBA_OAM_BASE, GBA_OAM_SIZE },
 };
 #define NREGIONS (sizeof kRegions / sizeof kRegions[0])
+#define VRAM_AT (GBA_EWRAM_SIZE + GBA_IWRAM_SIZE + 0x400 + GBA_PLTT_SIZE) // from the first region
 
 size_t app_state_size(void)
 {
@@ -367,6 +386,7 @@ static void Save(void *dst, bool again)
 {
     struct StateHead *h = dst;
     u8 *p = (u8 *)dst + UP32(sizeof *h), *n = (u8 *)h->native;
+    static bool said;
     bool ours = again && h->magic == MAGIC && h->game == sGame, same_sram = ours && h->sram_version == sSramVersion;
     u32 i;
 
@@ -384,14 +404,17 @@ static void Save(void *dst, bool again)
     p += UP32(STATE_BYTES);
     h->whole = !again;
     if (again) {
-        KatamLeanSave(p, &h->lean, (KatamCopy *)ctr_copy32); // EWRAM, the first region
+        KatamLeanSave(p, p + VRAM_AT, &h->lean, (KatamCopy *)ctr_copy32); // EWRAM, the first region, and video memory
+        if (gKatamLeanMissed && !said)
+            diag_event(DIAG_E_NOTE, PortFrameNumber(), (int32_t)gKatamLeanMissed, "video memory changed unnoticed; from now on it is copied whole"), said = true;
     } else {
         ctr_copy32(p, (const void *)GBA_EWRAM_BASE, GBA_EWRAM_SIZE);
         h->lean = gKatamLean;
     }
     p += kRegions[0].size;
     for (i = 1; i < NREGIONS; i++) {
-        ctr_copy32(p, (const void *)kRegions[i].base, kRegions[i].size);
+        if (!again || kRegions[i].base != GBA_VRAM_BASE)
+            ctr_copy32(p, (const void *)kRegions[i].base, kRegions[i].size);
         p += kRegions[i].size;
     }
     if (!same_sram)
@@ -417,11 +440,12 @@ void app_state_load(const void *src)
         ctr_copy32((void *)GBA_EWRAM_BASE, p, GBA_EWRAM_SIZE);
         gKatamLean = h->lean;
     } else {
-        KatamLeanLoad(p, &h->lean, (KatamCopy *)ctr_copy32);
+        KatamLeanLoad(p, p + VRAM_AT, &h->lean, (KatamCopy *)ctr_copy32);
     }
     p += kRegions[0].size;
     for (i = 1; i < NREGIONS; i++) {
-        ctr_copy32((void *)kRegions[i].base, p, kRegions[i].size);
+        if (h->whole || kRegions[i].base != GBA_VRAM_BASE)
+            ctr_copy32((void *)kRegions[i].base, p, kRegions[i].size);
         p += kRegions[i].size;
     }
     if (h->sram_version != sSramVersion)

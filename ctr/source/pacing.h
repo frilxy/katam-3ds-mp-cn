@@ -48,3 +48,18 @@ typedef struct {
 void late_reset(LateStart *l);
 void late_record(LateStart *l, uint32_t work_us, bool missed);
 uint32_t late_delay_us(const LateStart *l); // 0 until the history is full
+
+// For a console that cannot draw in the same refresh as a rollback: the frame after it is simulated and heard as always,
+// but its picture is left out and the one before stays. The next refresh without a rollback draws again. What the player
+// pressed is then seen one refresh (16.7 ms) later for each picture left out in a row, so LEFT_OUT_MAX of them at most. The
+// one after those is drawn whatever it costs; it may miss its refresh.
+#define LEFT_OUT_MAX 2
+typedef struct {
+    int replays; // in this refresh, before the frame to be drawn
+    int in_row;  // pictures left out since the last one drawn
+    bool now;    // the picture of this refresh is left out
+    uint32_t all, most; // so far, for the log: how many, and how many in a row
+} LeftOut;
+
+void leave_out_begin(LeftOut *l); // for each refresh that runs frames
+bool leave_out(LeftOut *l);       // for the frame to be drawn, right before it: true = without its picture

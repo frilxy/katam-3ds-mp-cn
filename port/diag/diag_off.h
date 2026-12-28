@@ -20,6 +20,7 @@ DIAG_OFF_ void diag_session_end(const char *r) { (void)r; }
 DIAG_OFF_ void diag_shutdown(void) {}
 DIAG_OFF_ void diag_pause(int on) { (void)on; }
 DIAG_OFF_ void diag_thread_done(void) {}
+DIAG_OFF_ void diag_free_memory(uint32_t kb) { (void)kb; }
 static inline void diag_second_stack(const void *b, uint32_t n) { (void)b; (void)n; }
 DIAG_OFF_ void diag_step(enum diag_step k, uint32_t l, uint32_t f, int32_t v)
 { (void)k; (void)l; (void)f; (void)v; }

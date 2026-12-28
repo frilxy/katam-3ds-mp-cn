@@ -1,0 +1,43 @@
+0 clean
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+50 route online_b.txt
+60 wait game
+760 shot game hosts_1_guest
+770 hold ZL+ZR+START+SELECT
+774 hold -
+785 touch 175 225
+815 touch 95 145
+825 wait online
+1050 A
+1051 wait lobby
+1052 wait players 2
+1060 route online_a.txt
+1070 A
+1071 wait saves
+1095 shot saves hosts_2_list
+1100 A
+1101 wait lobby
+1116 START
+1126 wait game
+1826 shot game hosts_2_plays
+1828 wait left 1
+1831 hold ZL+ZR+START+SELECT
+1835 hold -
+1846 touch 175 225
+1876 touch 95 145
+1886 wait online
+1946 B
+1953 B
+1956 wait main
+1966 UP
+1967 A
+1968 wait saves
+1996 shot saves hosts_4_list
+2006 B
+2007 wait main
+2016 START

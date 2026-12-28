@@ -13,8 +13,8 @@ bool link_stop_within(uint32_t ms) {
 }
 LinkState link_state(void) { return state; }
 const char *link_status_text(void) {
-    return state == LINK_OFF ? "Off. Logs stay on the SD card." : state == LINK_CONNECTED ? "Connected to the computer."
-                                                                : "Looking for a computer. Start the pairing there.";
+    return state == LINK_OFF ? "Off" : state == LINK_CONNECTED ? "Connected to your computer."
+                                                                : "Looking for a computer...";
 }
 int link_number(void) {
     if (state == LINK_UNPAIRED && ++asked > 60) state = LINK_CONFIRM;

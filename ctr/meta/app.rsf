@@ -117,6 +117,7 @@ AccessControlInfo:
     WaitSynchronization1: 36
     WaitSynchronizationN: 37
 
+  # nwm::UDS is the local wireless between consoles.
   # ptm:sysm is only for asking for the New 3DS clock, as the .3dsx must.
   ServiceAccessControl:
     - APT:U
@@ -128,6 +129,7 @@ AccessControlInfo:
     - hid:USER
     - ir:rst
     - ndm:u
+    - nwm::UDS
     - ps:ps
     - ptm:sysm
     - ptm:u

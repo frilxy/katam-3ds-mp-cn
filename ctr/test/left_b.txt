@@ -1,0 +1,18 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+50 route online_b.txt
+60 wait game
+1250 shot game 46_before
+1260 hold ZL+ZR+START+SELECT
+1264 hold -
+1290 touch 175 225
+1330 touch 95 145
+1340 wait online
+1420 B
+1427 B
+1430 wait main
+1440 START

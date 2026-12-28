@@ -454,7 +454,7 @@ static unsigned show(void) { // returns what was tapped, MK_*
 
 static void test_view(const char *text, const char *a, const char *b) {
     ui_page(&view, as_old && !real_old ? "Speed test as an Old 3DS" : "Speed test", text, a, b);
-    if (!as_old) snprintf(view.help, sizeof view.help, "Hold L when choosing it: as an Old 3DS");
+    if (!as_old) snprintf(view.help, sizeof view.help, "Hold L to test as an Old 3DS");
 }
 
 static void results(const char *why) {
@@ -480,7 +480,7 @@ enum { CHIP_NOT = -1000, CHIP_WAIT = -90 };
 static void chip_page(void) {
     results(NULL);
     view.button[0].label[0] = 0;
-    snprintf(view.help, sizeof view.help, "%s", "10 seconds more, with a dark screen");
+    snprintf(view.help, sizeof view.help, "%s", "10 more seconds, the screen goes dark");
 }
 
 static bool chip_step(int step) {
@@ -524,8 +524,8 @@ void speedtest_page(const SpeedGame *game) {
             if (not_slow && speedtest_running()) why = not_slow, speedtest_cancel();
             if (!speedtest_running()) {
                 if (stopped || why) full_speed(); // by a button or by an error
-                else if (platform_ms() - begun < 108000) chip = CHIP_WAIT;
-                else speedtest_say(false, "Picture by the chip: not tested, the two minutes were over"), full_speed();
+                else if (platform_ms() - begun < (as_old ? 130000 : 108000)) chip = CHIP_WAIT;
+                else speedtest_say(false, "Picture by the chip: not tested, the time was over"), full_speed();
             }
             test_view(speedtest_stage(), NULL, "Cancel");
             view.progress = (int)(speedtest_progress() * 100);

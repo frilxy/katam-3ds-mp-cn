@@ -7,7 +7,7 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../../.." && pwd)
 . "$root/port/env.sh"
-unset R T B WIDE_BUILD ORIGINAL FORGET SCAN
+unset R T B WIDE_BUILD ORIGINAL FORGET SCAN SPOIL MORE LATE
 JOBS=${JOBS:-3} out=$root/tmp/ppu/gate full=1 locked=$root/port/locked.sh
 [ "${1:-}" = quick ] && full=
 mkdir -p "$out"
@@ -29,22 +29,42 @@ run() { # everything added so far
     list=()
 }
 "$locked" make -s -C "$here/.." wide-node ${full:+wide-scan} || exit 1
+"$locked" make -s -C "$here/.." -f test/screens.mk || exit 1
 walls=$(node -p "Object.keys(require('./around_walls.js').walls).join()")
 recordings="random abilities doors stars"
-for p in $recordings; do [ -f "$out/$p.bin" ] || add "record_$p" "node '$root/port/ctr/test/tour.js' '$out/$p.bin' 20000 2 $p"; done
+for p in $recordings bosses last; do [ -f "$out/$p.bin" ] || add "record_$p" "node '$root/port/ctr/test/tour.js' '$out/$p.bin' 20000 2 $p"; done
 [ ${#list[@]} = 0 ] || run
 
 for s in "1 3000 1" "2 3000 4" "3 6000 1"; do add "back_${s%% *}" "node wide_back.js $s"; done
 add back_abilities "node wide_back.js 0 9000 0 '$out/abilities.bin'"
 add must_forget "FORGET=1 node wide_back.js 1 3000 1"
-for m in state rollback latency jump still bottom empty switch; do add "$m" "node wide_state.js $m"; done
-add behind "node wide_behind.js"
-add behind_walls "node wide_behind.js $walls"
+add must_back "SPOIL=0x030035C0 node wide_back.js 1 100 1"
+for m in state list rollback latency jump still bottom empty switch; do add "$m" "node wide_state.js $m"; done
+add below "node wide_below.js"
+add front "node wide_front.js rooms"
+add front_walls "node wide_front.js rooms $walls"
+for i in 0 1 2; do add "abilities_$i" "node wide_front.js abilities $i 3"; done
+for p in bosses last stars doors; do add "front_$p" "node wide_front.js tour '$out/$p.bin'"; done
 for i in 0 1 2; do add "rooms_$i" "node wide_rooms.js '' $i 3"; done
 add wind "node wide_wind.js"
 add must_wind "ORIGINAL=1 node wide_wind.js"
 add motion "node wide_motion.js 60"
 add glide "node wide_glide.js"
+add hover "node wide_hover.js"
+# What the game does outside the original view, also on the screens without a room.
+rules=$root/port/core/tests screens="WIDE_BUILD=build/ppu/screens node"
+# What a frame without a picture leaves out: nobody reads it, and nothing else differs.
+add unread "node -r ./wide_unread.js wide_state.js state 2 2500"
+add unread_goal "$screens -r ./wide_unread.js '$rules/wide_goal.js' 2"
+add unread_late "LATE=1 $screens -r ./wide_unread.js '$rules/wide_follow.js' defeat 300 918"
+add must_unread "MORE=0x02020F06 node -r ./wide_unread.js wide_state.js state 1 100"
+add must_state "SPOIL=0x030031BF node wide_state.js state 1 100"
+add held "node '$rules/wide_held.js'"
+for t in scenes edges goal lives; do add "$t" "$screens '$rules/wide_$t.js'"; done
+add follow_quiet "$screens '$rules/wide_follow.js' quiet"
+add follow_defeat "$screens '$rules/wide_follow.js' defeat"
+add follow_cannon "$screens '$rules/wide_follow.js' use 8a 900"
+for p in $recordings bosses last; do add "follow_$p" "$screens '$rules/wide_follow.js' '$out/$p.bin'"; done
 run
 if [ -n "$full" ]; then
     add fuzz "cd ..; sh test/wide_fuzz.sh"

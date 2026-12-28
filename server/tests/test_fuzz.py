@@ -33,12 +33,12 @@ class Fuzz(unittest.TestCase):
             addr = ("10.0.%d.%d" % (r.randrange(3), r.randrange(4)), r.randrange(1, 65536))
             return hello(r.randrange(6), rom=ROM if r.random() < 0.97 else bytes(20),
                          tag=r.choice([b"Kirby", b"A b", b" x", b"abcdefghijkl"]),
-                         version=1 if r.random() < 0.97 else 2,
+                         version=2 if r.random() < 0.97 else 1,
                          size=r.choice([128, 128, 128, 127, 200])), addr
         p = r.choice(list(self.players.values()))
         game, c = relay.game_id, relay.slots[p.slot]
         kind = r.choice([PING, PONG, START_REQ, SAVE_CHUNK, SAVE_CHUNK, SAVE_ACK, SAVE_ACK,
-                         START_ACK, INPUT, INPUT, INPUT, INPUT, INPUT, DROP_ACK, CHECKSUM])
+                         START_ACK, INPUT, INPUT, INPUT, INPUT, INPUT, INPUTS, DROP_ACK, CHECKSUM])
         if r.random() < 0.0015:
             kind = BYE
         save = b"fuzz" * 600
@@ -57,6 +57,8 @@ class Fuzz(unittest.TestCase):
             first = max(0, next_frame - r.randrange(10) + r.randrange(2))
             count = r.randrange(1, 65) if r.random() < 0.2 else r.randrange(1, 12)
             body = input_body(game, first, [(f * 7) & 0x3FF for f in range(first, first + count)])
+        elif kind == INPUTS:                # only the server sends these
+            body = struct.pack("<IB", game, 1) + bytes((p.slot,)) + input_body(game, 0, [1])[4:]
         elif kind == DROP_ACK:
             body = struct.pack("<IB", game, r.randrange(4))
         elif kind == CHECKSUM:
@@ -122,7 +124,7 @@ class Fuzz(unittest.TestCase):
             if roll < 0.15:
                 data = bytes(r.getrandbits(8) for _ in range(r.randrange(0, 60)))
                 if r.random() < 0.7:
-                    data = b"KAMP\1" + data
+                    data = b"KAMP\2" + data
                 addr = ("192.0.2.%d" % r.randrange(256), r.randrange(65536))
             else:
                 data, addr = self.valid_packet()
@@ -138,7 +140,7 @@ class Fuzz(unittest.TestCase):
             if r.random() < 0.2:
                 relay.tick(self.b.now)
             if r.random() < 0.00005:
-                self.b.now += 6         # everyone times out
+                self.b.now += 13        # everyone times out
                 relay.tick(self.b.now)
             self.states[relay.state] += 1
             self.check()

@@ -44,7 +44,9 @@ and extra bits (`hi`) in its high half. `Δt` is the difference to the last time
 | 9 system | s Δt, s Wi-Fi 0-3, s battery 0-5, u free KB; −1 unknown |
 
 Remote and step records are in the order in which they happened. The names of timers, counters and events
-are the enums of `diag.h`, in that order; new ones are added at the end only.
+are the enums of `diag.h`, in that order; new ones are added at the end only. Version 0.12.0 of the app added the
+counters waits_for, unconfirmed, delay_ms, send_every, left_out and net_errors; a reader skips counters that it
+does not know, by the mask.
 
 A hash with frame F is the state before frame F runs.
 

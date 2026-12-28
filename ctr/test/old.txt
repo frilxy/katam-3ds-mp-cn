@@ -1,28 +1,40 @@
-20 shot message old_first
-30 A
-100 shot message old_loading
-500 shot message old_speed_running
-519 wait tested
-530 shot message old_speed_result
-540 A
-600 shot message old_back
-610 route route2.txt
-612 DOWN
-622 A
-632 wait game
-1500 shot game old_game
-1600 warp 103 2 39
-1800 shot game old_103
-1900 hold L+R+START+SELECT
-1904 hold -
-1930 touch 175 225
-1960 shot paused old_leave
-1970 touch 82 210
-1980 wait main
-2000 shot main old_menu
-2010 DOWN
-2020 A
-2060 shot message old_no_online
-2070 A
-2080 wait main
-2100 START
+0 title
+20 shot main old_main
+30 DOWN
+40 A
+50 A
+70 shot online old_online
+80 B
+88 B
+118 DOWN
+128 A
+148 shot settings old_settings
+158 UP
+168 UP
+178 A
+518 shot settings old_speed_running
+537 wait tested
+548 shot settings old_speed_result
+558 A
+618 shot settings old_back
+628 B
+638 UP
+648 UP
+658 route route2.txt
+668 A
+669 wait saves
+677 A
+687 wait game
+1527 shot game old_game
+1627 warp 103 2 39
+1827 shot game old_103
+1927 hold L+R+START+SELECT
+1931 hold -
+1957 touch 175 225
+1987 shot paused old_leave
+1997 touch 95 145
+2007 wait saves
+2017 B
+2018 wait main
+2038 shot main old_menu
+2048 START

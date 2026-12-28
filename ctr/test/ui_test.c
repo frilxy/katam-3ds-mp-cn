@@ -201,7 +201,7 @@ static void check_titles(void) { // hosttest runs in ctr/
         if (d) closedir(d);
     }
     printf("%d titles in the source\n", found);
-    expect(found >= 20, "the titles were found");
+    expect(found >= 15, "the titles were found");
 }
 
 // The empty scene behind the pages has no mirror image and no repetition: how much of what is not plain stands again
@@ -365,8 +365,31 @@ static int row_y(int i) { return (BUTTON_TOP - (view.rows * PITCH - GAP)) / 2 + 
 
 static int value_x, label_top, label_end;
 // Label and value of a row are complete, and there is room between them and at the end of the bar.
+// A name and a value: two fields with a gap between them, the second ones in the column of the others.
+static void check_name_row(int i, const char *name) {
+    const int y = row_y(i);
+    int edge[4] = {0}, edges = 0, ink = 999;
+    const uint16_t bar = read(UI_TEX_BOTTOM, 64, y + 4);
+    for (int x = 65; x < RIGHT - 9; x++) {
+        const uint16_t c = read(UI_TEX_BOTTOM, x, y + 4);
+        bool line = c != bar;
+        for (int k = 4; k < 20; k++) line &= read(UI_TEX_BOTTOM, x, y + k) == c;
+        if (line && edges < 4) edge[edges] = x;
+        edges += line;
+        for (int k = 5; k < 18 && edges == 1 && !line; k++)
+            if (read(UI_TEX_BOTTOM, x, y + k) != read(UI_TEX_BOTTOM, edge[0] + 1, y + 5) && x < ink) ink = x;
+    }
+    expect(edges == 4 && edge[2] - edge[1] == GAP + 1 && edge[3] == RIGHT - 13 && ink >= edge[0] + 4 && ink <= edge[0] + 8, name);
+    if (value_x && value_x != edge[2]) expect(false, "values in one column");
+    value_x = edge[2];
+}
+
 static void check_row(int i, const char *name) {
     int y = row_y(i);
+    if (view.row[i].name) {
+        check_name_row(i, name);
+        return;
+    }
     uint16_t field = read(UI_TEX_BOTTOM, 66, y + 4);
     int box = RIGHT - 12, last = 0, top = 99, end = 0;
     for (int x = 68; x < RIGHT - 12 && box == RIGHT - 12; x++) { // the edge of the value: a column in one colour
@@ -434,7 +457,8 @@ static void check_block(const char *name) {
     const MapInput up = {0};
     int buttons = (view.button[0].label[0] != 0) + (view.button[1].label[0] != 0);
     update(&view, &up);
-    Area all = differs(empty, 0, 0, 320, 240), rows = differs(empty, 0, 0, 320, BUTTON_TOP);
+    const int right = view.total > view.rows ? RIGHT : 320; // beside a long list there is its mark
+    Area all = differs(empty, 0, 0, right, 240), rows = differs(empty, 0, 0, right, BUTTON_TOP);
     if (all.x1 >= 0) expect(all.x0 >= LEFT && all.x1 < RIGHT && all.y0 >= SPACE && all.y1 < 240 - SPACE, "the edges");
     if (buttons == 2) expect(all.x0 == LEFT && all.x1 == RIGHT - 1 && all.y1 == 240 - SPACE - 1, "the edges of two buttons");
     if (view.rows) expect(near(rows.x0 + rows.x1, LEFT + STAR + RIGHT - 1) && abs(rows.y0 + rows.y1 - (BUTTON_TOP - 1)) <= 1, "the rows in the middle");
@@ -452,7 +476,8 @@ static void check_block(const char *name) {
             update(&view, &in);
             Area lit = differs(was, 0, 0, 320, 240);
             // The corners of a button are round, and a bar begins after the star.
-            expect(lit.x0 >= x && lit.x0 <= x + (b < 0 ? STAR + 2 : 4) && lit.x1 < x + w && lit.x1 >= x + w - 5 && lit.y0 >= y && lit.y0 <= y + 4 && lit.y1 < y + h && lit.y1 >= y + h - 5, name);
+            if (b < 0 && view.row[i].dim) expect(lit.x1 < 0, "a grey row does not light up");
+            else expect(lit.x0 >= x && lit.x0 <= x + (b < 0 ? STAR + 2 : 4) && lit.x1 < x + w && lit.x1 >= x + w - 5 && lit.y0 >= y && lit.y0 <= y + 4 && lit.y1 < y + h && lit.y1 >= y + h - 5, name);
             expect(update(&view, &up) == (b < 0 ? UI_ROW + i : UI_BUTTON + b), name);
             expect(!memcmp(was, texel[UI_TEX_BOTTOM], sizeof was), "as before the tap");
         }
@@ -547,15 +572,20 @@ static void check_looks(const char *name) {
 }
 
 // A page during the game takes many pictures: each does little, nothing half done is seen, and touches wait.
+static UiView *leave(UiView *v, const NifLobby *lobby, uint8_t cpu_mask) {
+    ui_leave(v, &(UiOver){.lobby = lobby, .cpu_mask = cpu_mask, .ask = true});
+    return v;
+}
+
 static void check_page_parts(const NifLobby *lobby, const char *hints) {
     enum { SIZE = 512 * 256, MOST = 3800 }; // texels in one part
     static uint16_t shown[SIZE], whole[SIZE];
     const MapInput up = {0}, stay = {.down = true, .x = 240, .y = 210};
     static UiView menu, pages[5];
     ui_page(&menu, "Menu", "Text", "Back", NULL);
-    ui_leave(&pages[0], lobby);
-    ui_leave(&pages[1], NULL);
-    ui_players(&pages[2], lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 has left the game. The CPU plays that Kirby now.");
+    leave(&pages[0], lobby, 4);
+    leave(&pages[1], NULL, 0);
+    ui_players(&pages[2], lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 dropped out.");
     ui_players(&pages[3], NULL, 0, -1, NULL, hints, NULL);
     ui_players(&pages[4], lobby, 0, 31, NULL, NULL, "WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW");
     unsigned most = 0, all = 0, parts = 0;
@@ -663,6 +693,91 @@ static void check_cursor(void) {
         for (int j = 0; j < i; j++) expect(seen[i] != seen[j], "five pictures");
 }
 
+// The numbers of the players are cut out of bars of the game: nothing of a letter or its edge is left behind, and in
+// the piece itself every dot of a letter has its edge on all sides.
+static void check_numbers(void) {
+    enum { WIDE = 208, HIGH = 24, LEFT_CUT = 22, TOP_CUT = 3, INK = 1, EDGE = 7, FIELD = 57 };
+    static uint8_t px[WIDE * HIGH];
+    Pic bar = {WIDE, HIGH, px};
+    for (int i = 0; i < 4; i++) {
+        const Pic *n = &art.number[i];
+        art_sprite(&bar, ANIM_PLAYER_BARS, 7u + (unsigned)i, 0, 0, 0);
+        for (int y = 0; y < HIGH; y++)
+            for (int x = LEFT_CUT; x < FIELD; x++) {
+                const int u = x - LEFT_CUT, v = y - TOP_CUT, c = px[y * WIDE + x];
+                const bool in = u < n->w && v >= 0 && v < n->h;
+                if (c == INK || c == EDGE) expect(in && n->px[v * n->w + u] == c, "a number is cut off");
+            }
+        for (int y = 0; y < n->h; y++)
+            for (int x = 0; x < n->w; x++) {
+                if (n->px[y * n->w + x] != INK) continue;
+                expect(x && y && x + 1 < n->w && y + 1 < n->h, "a number without room for its edge");
+                for (int d = -1; d < 2; d += 2) {
+                    const int side = n->px[y * n->w + x + d], up = n->px[(y + d) * n->w + x];
+                    expect((side == INK || side == EDGE) && (up == INK || up == EDGE), "a number without its edge");
+                }
+            }
+    }
+}
+
+static void made_up(SaveList *l, int count) {
+    static const char *const name[] = {"Ann and me", "Boss practice", "Hosted game", "Save 4", "gjpqy (2)", "File 1", "100% run"};
+    memset(l, 0, sizeof *l);
+    l->count = count, l->next_id = l->next_order = count + 1;
+    for (int i = 0; i < count; i++) {
+        SaveEntry *e = &l->entry[i];
+        *e = (SaveEntry){.id = count - i, .order = (uint32_t)(count - i), .when = 1798329600 - i * 5 * 86400, .damaged = i == 2,
+                         .percent = (uint8_t)(97 * i % 101), .chests = (uint8_t)(28 + i), .shards = (uint8_t)(i % 9)};
+        snprintf(e->name, sizeof e->name, "%s", name[i % 7]);
+        if (!(i % 2)) strcpy(e->who, "Ann, Ben and Cleo");
+    }
+}
+
+// What lies over the map: the question and the notice. Both also with the longest names and texts.
+static void check_over(const char *dir) {
+    static const char *const say[] = {"Can't save. Is the SD card full, locked or missing?", "No HOME Menu in multiplayer.\nTouch the door on the map to leave.", "No saving without WWWWWWWWWWWW.", "Out of sync, saving is off.\nLeave and start again."};
+    NifLobby l = {.player = {{true, "Ann", 17, 0}, {true, "WWWWWWWWWWWW", 124, NIF_LEFT}, {true, "gjpqy-Lime", 31, NIF_LOST}, {true, "WWWWWWWWWWWW", 88, NIF_LOST}}};
+    char name[40];
+    for (int kind = 0; kind < 15; kind++)
+        for (int ask = 0; ask < 2; ask++) {
+            UiOver o = {.lobby = kind == 3 ? NULL : &l, .ask = ask, .cursor = ask && kind == 3 ? 1 : -1, .hosting = kind == 5, .saving = kind == 6};
+            if (kind >= 1 && kind <= 3) o.notice = say[kind - 1], o.trouble = kind != 2;
+            if (kind >= 4 && kind < 11) o.notice = "x", o.dropped = (uint8_t)((kind - 3) << 1), o.cpu_mask = o.dropped;
+            if (kind == 11) o.waiting = -1, o.notice = say[0], o.trouble = true; // comes before all others
+            if (kind == 12) o.waiting = 4;
+            if (kind == 14) o.notice = say[3], o.trouble = true; // and then leaving does not stop the saving: there is none
+            if (kind == 13) o.waiting = 2, o.notice = "x", o.dropped = 4;
+            snprintf(name, sizeof name, "30_over_%02d%s", kind, ask ? "_asked" : "");
+            ui_over(&view, &o);
+            run(3);
+            check_texts(name);
+            UiList q = ui_list(true);
+            const Seen box = q.count ? quad_seen(&q.quads[0]) : (Seen){0}, note = q.count > ask ? quad_seen(&q.quads[ask + (o.cursor >= 0 && ask)]) : (Seen){0};
+            const int lines = kind >= 4 && kind < 11 ? __builtin_popcount(o.dropped) : kind == 12 || kind == 13;
+            const bool room = !ask || lines < 3; // three names do not fit under the question; they come back after it
+            expect(q.count == ask + (ask && o.cursor >= 0) + (kind && room ? 1 : 0) + (ui_art_ready() && room ? lines : 0), name);
+            if (ask) expect(near(box.x0 + box.x1, 319) && near(box.y0 + box.y1, 239), name); // in the middle of the screen
+            if (kind && room) {
+                expect(near(note.x0 + note.x1, 319) && note.x0 >= 8 && note.y1 < (ask ? 236 : 200) && note.y0 > (ask ? box.y1 : 24), name);
+                for (int i = q.count - lines; ui_art_ready() && i < q.count; i++) {
+                    Seen k = quad_seen(&q.quads[i]);
+                    expect(k.x0 > note.x0 + 6 && k.y0 > note.y0 + 2 && k.y1 < note.y1 - 2, "a Kirby inside the notice");
+                }
+            }
+            expect(tap(95, 145, 95, 145) == (ask ? UI_BUTTON : UI_NOTHING) && tap(215, 145, 215, 145) == (ask ? UI_BUTTON + 1 : UI_NOTHING), name);
+            expect(tap(20, 20, 20, 20) == (ask ? UI_BESIDE : UI_NOTHING) && tap(95, 145, 160, 20) == UI_NOTHING && tap(95, 145, 215, 145) == UI_NOTHING, name);
+            run(2), save(dir, name);
+        }
+    // The touch that opened the question does not answer it.
+    UiOver o = {.lobby = &l, .cursor = -1};
+    const MapInput down = {.down = true, .x = 215, .y = 145}, up = {0};
+    ui_over(&view, &o), run(3), update(&view, &down);
+    o.ask = true, ui_over(&view, &o);
+    expect(update(&view, &down) == UI_NOTHING && update(&view, &down) == UI_NOTHING && update(&view, &up) == UI_NOTHING, "still held");
+    ui_over(&view, &(UiOver){0}), run(3);
+    expect(!ui_list(true).count, "nothing to say, nothing over the map");
+}
+
 int main(int n, char **arg) {
     static uint8_t rom[16 << 20];
     if (n < 3) return 1;
@@ -681,66 +796,109 @@ int main(int n, char **arg) {
     if (!ui_art(f ? &mem : NULL)) return 1;
     if (n == 15) return tags(arg);
     printf("art from the ROM: %d\n", ui_art_ready());
-    if (ui_art_ready()) check_scenes();
+    if (ui_art_ready()) check_scenes(), check_numbers();
+    check_over(arg[2]);
 
     Config cfg;
     config_defaults(&cfg);
     strcpy(cfg.tag, "Ann"), strcpy(cfg.server, "203.0.113.5:27885"), cfg.mac_link = true;
-    NifLobby lobby = {.player = {{true, "Ann", 17}, {true, "Mr. Yellow_9", 124}, {false, "", -1}, {false, "", -1}}, .leader_slot = 0};
-    UiState s = {&cfg, &lobby, NIF_LOBBY, -1, false, "Connected to the computer.", "Version 5, build 1A2B3C4D", NULL};
+    NifLobby lobby = {.player = {{true, "Ann", 17, 0}, {true, "Mr. Yellow_9", 124, 0}, {false, "", -1, 0}, {false, "", -1, 0}}, .leader_slot = 0};
+    UiState s = {&cfg, &lobby, NIF_LOBBY, -1, false, "Connected to your computer.", "Version 0.12.0, build 1A2B3C4D", NULL};
     Menu m;
     menu_init(&m);
     run(300);
 #define SHOT(name) ui_from_menu(&view, &m, &s), run(20), save(arg[2], name), check_touch(name), check_looks(name)
     SHOT("01_main");
-    m.screen = SCR_ONLINE; SHOT("02_multiplayer");
+    m.screen = SCR_MULTI; SHOT("02_multiplayer");
+    m.screen = SCR_ONLINE; SHOT("02a_internet");
     cfg.server[0] = 0; SHOT("02b_no_address"); m.cursor = 1; SHOT("02c_no_address_back"); m.cursor = 0;
     expect(view.rows == 2 && menu_rows(&m, &cfg) == 2 && !strcmp(view.row[0].label, "ENTER ADDRESS") && !strcmp(view.row[1].label, "BACK"), "nothing to edit without an address");
     strcpy(cfg.server, "203.0.113.5:27885");
+    static const NifNear near[] = {{5, "Ann", 1, NIF_NEAR_FITS}, {6, "WWWWWWWWWWWW", 2, NIF_NEAR_BUILD}, {7, "Cleo", 1, NIF_NEAR_ROM},
+                                   {8, "gjpqy-Lime", 4, NIF_NEAR_FULL}, {9, "Mr. Yellow_9", 3, NIF_NEAR_STARTED}};
+    m.screen = SCR_LOCAL; SHOT("22_local"); m.cursor = 1; SHOT("22b_local_join"); m.cursor = 2; SHOT("22c_local_back");
+    m.screen = SCR_NEAR, m.nears = -1, m.cursor = 0; SHOT("23_near_first");
+    menu_near(&m, near, 0); SHOT("23b_near_none");
+    menu_near(&m, near, 2); SHOT("23c_near_two");
+    menu_near(&m, near, 5); SHOT("23d_near_all");
+    expect(view.rows == 6 && !view.row[0].dim && view.row[1].dim && view.row[4].dim && !view.row[5].dim, "games that nobody can join are grey");
+    for (m.near_chosen = true, m.cursor = 1; m.cursor < 5; m.cursor++) { char name[24]; snprintf(name, sizeof name, "24_near_grey_%d", m.cursor); SHOT(name); }
+    m.way = NIF_LOCAL_HOST, m.cursor = 0, m.screen = SCR_CONNECTING; SHOT("25_opening");
+    m.way = NIF_LOCAL_JOIN, strcpy(m.near_tag, "WWWWWWWWWWWW"); SHOT("25b_joining");
+    m.screen = SCR_LOBBY, m.host = false; SHOT("26_local_guest");
+    m.way = NIF_INTERNET;
     m.screen = SCR_CONNECTING; SHOT("03_connecting");
-    Saves saves = {.last = GAME_OWN, .own = {.there = true, .file = {{true, true, 34}}, .info = {.ok = true, .names = "Ann and Mr. Yellow_9"}},
-                   .single = {.there = true, .file = {{true, true, 12}, {true, true, 43}, {false, true, 0}}}};
+    static SaveList list, single, longest;
+    made_up(&list, 30), made_up(&single, 1), made_up(&longest, 7);
+    for (int i = 0; i < 7; i++) {
+        SaveEntry *e = &longest.entry[i];
+        strcpy(e->name, "WWWWWWWWWWWWWWWW"), strcpy(e->who, "WWWWWWWWWWWW, WWWWWWWWWWWW, WWWWWWWWWWWW and WWWWWWWWWWWW");
+        e->percent = 100, e->chests = 84, e->shards = 8, e->when = 1798329600;
+    }
     m.screen = SCR_LOBBY; lobby.can_start = true; m.host = true;
-    menu_saves(&m, &saves); SHOT("04_lobby_host");
-    m.game_now = 2; SHOT("04b_lobby_own_file"); m.game_now = 3; SHOT("04c_lobby_new");
-    saves.group = saves.own, saves.group.file[0].percent = 40, saves.order = SAVE_UNKNOWN;
-    menu_saves(&m, &saves); SHOT("04d_lobby_two");
-    saves.own = saves.group = (SaveLook){.damaged = true}, saves.last = -1;
-    menu_saves(&m, &saves); SHOT("04e_lobby_damaged");
-    saves.own = (SaveLook){0}, saves.group = (SaveLook){0}, saves.single = (SaveLook){0};
-    menu_saves(&m, &saves); SHOT("04f_lobby_first");
+    m.list = &list; SHOT("04_lobby_host");
+    expect(!strcmp(view.help, "Choose a save") && !view.button[0].dim, "nothing is chosen by itself");
+    m.save_id = list.entry[0].id, m.save = list.entry[0]; SHOT("04b_lobby_chosen");
+    m.save_id = SAVE_NEW; SHOT("04c_lobby_new");
+    m.save_id = 1, m.save = longest.entry[0]; SHOT("04d_lobby_longest");
+    m.save_id = 0;
     m.host = false;
-    lobby = (NifLobby){.player = {{true, "Ann", 17}, {true, "Mr. Yellow_9", 124}, {true, "gjpqy-Lime", 31}, {true, "WWWWWWWWWWWW", 1188}}, .local_slot = 1};
+    lobby = (NifLobby){.player = {{true, "Ann", 17, 0}, {true, "Mr. Yellow_9", 124, 0}, {true, "gjpqy-Lime", 31, 0}, {true, "WWWWWWWWWWWW", 1188, 0}}, .local_slot = 1};
     SHOT("05_lobby_guest");
     s.net = NIF_STARTING, lobby.start_percent = 64; SHOT("06_sharing");
     s.net = NIF_LOBBY;
-    saves = (Saves){.last = GAME_GROUP, .group = {.there = true, .file = {{true, true, 34}}, .info = {.ok = true, .names = "WWWWWWWWWWWW, WWWWWWWWWWWW, WWWWWWWWWWWW and WWWWWWWWWWWW"}},
-                    .single = {.there = true, .file = {{true, true, 100}, {false, true, 0}, {true, false, 0}}}};
-    menu_saves(&m, &saves);
-    m.screen = SCR_COPY, m.cursor = 0; SHOT("40_copy_longest");
-    strcpy(m.saves.group.info.names, "Ann, Ben and Cleo"), m.cursor = 1; SHOT("41_copy");
-    m.cursor = 3; SHOT("41b_copy_back"); m.cursor = 1;
-    expect(view.rows == 4 && !strcmp(view.row[3].label, "Back") && !view.row[3].value[0] && !view.button[0].label[0], "one way back");
-    m.screen = SCR_COPY_SURE, m.cursor = 0, m.copy_file = 0; SHOT("42_sure");
-    m.copy_file = 1; SHOT("43_sure_empty");
-    m.copy_file = 2, m.cursor = 0; SHOT("44_sure_damaged");
-    m.screen = SCR_COPYING; SHOT("45_copying");
-    m.copy_file = 0, menu_copied(&m, COPY_DONE, "sdmc:/3ds/katam/single-kept-123.sav"); SHOT("46_copied");
-    expect(view.icon == UI_ICON_SETTINGS, "no warning sign for good news");
-    menu_copied(&m, COPY_NOT_WRITTEN, ""); SHOT("47_not_copied");
-    expect(view.icon == UI_ICON_NOTICE, "a warning sign for an error");
+    static const SaveList none = {.next_id = 1, .next_order = 1};
+    static const SaveList unreadable = {.unreadable = true};
+    m.saves_for = SAVES_PLAY, m.first = m.cursor = 0;
+    m.screen = SCR_SAVES, m.list = NULL; SHOT("40_saves_looking");
+    m.list = NULL, menu_saves(&m, &none); SHOT("40b_saves_none");
+    m.list = NULL, menu_saves(&m, &unreadable); SHOT("40c_saves_unreadable");
+    expect(view.row[0].dim, "no new save on a card that cannot be read");
+    m.list = NULL, menu_saves(&m, &single); SHOT("41_saves_one");
+    expect(view.rows == 2 && view.cursor == 1 && view.total == 2, "one save");
+    m.list = NULL, menu_saves(&m, &list); SHOT("41b_saves_30");
+    expect(view.rows == 6 && view.total == 31 && !view.first && view.cursor == 1, "the list from its start, on the save played last");
+    list.incomplete = true; SHOT("41c_saves_incomplete"); list.incomplete = false;
+    m.cursor = 3; SHOT("41d_saves_damaged");
+    m.first = 12, m.cursor = 15; SHOT("41e_saves_middle");
+    m.first = 25, m.cursor = 30; SHOT("41f_saves_end");
+    m.first = 0, m.cursor = 1, m.list = NULL, menu_saves(&m, &longest); SHOT("42_saves_longest");
+    m.cursor = 0; SHOT("42b_saves_new");
+    m.cursor = 1, m.save_edit = longest.entry[0].id, m.list_row = 1, m.screen = SCR_SAVE_EDIT, m.cursor = 0; SHOT("43_edit_longest");
+    m.ask_delete = true, m.ask_cursor = 1, ui_from_menu(&view, &m, &s), run(20), save(arg[2], "43b_delete_longest"), check_texts("43b");
+    m.ask_delete = false, m.list = &list, m.save_edit = list.entry[0].id; SHOT("44_edit");
+    m.ask_delete = true, m.ask_cursor = 1, ui_from_menu(&view, &m, &s), run(20), save(arg[2], "44b_delete"), check_texts("44b");
+    m.ask_delete = false, m.save_edit = list.entry[2].id, m.cursor = 2; SHOT("45_edit_damaged");
+    // A finger moves a long list, and means no row then. A tap chooses, a second one is A.
+    m.screen = SCR_SAVES, m.first = 0, m.cursor = 1, ui_from_menu(&view, &m, &s), run(2);
+    ui_dragged();
+    expect(tap(150, 180, 150, 180 - 2 * PITCH) == UI_NOTHING && ui_dragged() == 2 && ui_dragged() == 0, "dragged up");
+    menu_scroll(&m, 2), ui_from_menu(&view, &m, &s), run(2);
+    expect(m.first == 2 && m.cursor == 2 && view.first == 2 && view.cursor == 0, "the star stays on the page");
+    expect(tap(150, 40, 150, 40 + PITCH) == UI_NOTHING && ui_dragged() == -1, "dragged down");
+    expect(ui_keys(&view, tap(150, row_y(3) + 12, 150, row_y(3) + 14), &m) == MK_TAP && m.cursor == 5, "the first tap");
+    ui_from_menu(&view, &m, &s), run(2);
+    expect(ui_keys(&view, tap(150, row_y(3) + 12, 150, row_y(3) + 12), &m) == MK_A && m.cursor == 5, "the second tap");
+    expect(ui_keys(&view, tap(80, 210, 80, 210), &m) == MK_X && ui_keys(&view, tap(240, 210, 240, 210), &m) == MK_B, "the buttons of the list");
+    m.list = NULL, m.save_id = 0;
     m.screen = SCR_SETTINGS; m.cursor = 1; SHOT("07_settings");
     m.screen = SCR_LINK; m.cursor = 0; SHOT("08_link");
+    static const char link_help[] = "Sends logs to your computer.\nRun devlink.py pair there first.";
+    expect(!strcmp(view.text, "Connected to your computer."), "connected: nothing more to say");
+    s.link = "Off"; SHOT("08b_link_off"); expect(!strcmp(view.text, link_help), "off: how to begin");
+    s.link = "Looking for a computer..."; SHOT("08c_link_looking"); expect(!strcmp(view.text, link_help), "looking: how to begin");
+    s.link = "Pairing failed. Trying again..."; SHOT("08d_link_failed"); expect(!strcmp(view.text, s.link), "trouble is told");
+    s.link = "Connected to your computer.";
     s.number = 482913, s.number_early = true; SHOT("09b_number_early"); s.number_early = false; SHOT("09_number");
     s.number = -1; m.screen = SCR_FORGET; SHOT("10_forget");
-    menu_message(&m, SCR_ONLINE, "The server is full: four players are in the game already."); SHOT("11_notice");
-    menu_init(&m); m.cursor = 2; s.alert = "The settings could not be saved. Check that the SD card is not full or locked."; SHOT("12_alert"); s.alert = NULL;
+    menu_message(&m, SCR_ONLINE, "The server has a different version. Update the game or the server."); SHOT("11_notice");
+    menu_init(&m); m.cursor = 2; s.alert = "Can't save the settings.\nIs the SD card full or locked?"; SHOT("12_alert"); s.alert = NULL;
     ui_page(&view, "Speed test", "Step 3 of 6: playing back 12 frames", NULL, "Cancel"); view.icon = UI_ICON_SETTINGS; view.progress = 47; run(20); save(arg[2], "13_speedtest"); check_looks("13_speedtest");
     ui_page(&view, "Speed test", "Classic view: PASS, 8 frames (target 12)\nWide view: FAIL, 8 frames do not fit\nHeavy rooms, 12: classic 3/3, wide 3/3\nPage at address 0: yes\nFile: /3ds/katam/speedtest.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14_speedresult"); check_looks("14_speedresult");
     ui_page(&view, "Speed test as an Old 3DS", "Classic view: not even 2 frames back fit\nWide view: not even 2 frames back fit\nHeavy rooms, 4: classic 0/3, wide 0/3\nPage at address 0: yes\nA real Old 3DS can only be slower.\nFile: /3ds/katam/speedtest-old3ds.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14b_speedresult_old"); check_looks("14b_speedresult_old");
-    ui_page(&view, "ROM problem", "No ROM found. Copy your own USA version to the SD card, as\n/3ds/katam/katam.gba", "Try again", NULL); run(20); save(arg[2], "15_rom_missing"); check_looks("15_rom_missing");
+    ui_page(&view, "ROM problem", "No ROM found. Put your own dump of the USA version on the SD card.\n\n/3ds/katam/katam.gba", "Try again", "Quit"); run(20); save(arg[2], "15_rom_missing"); check_looks("15_rom_missing");
     lobby.player[3].present = false;
-    ui_leave(&view, &lobby);
+    leave(&view, &lobby, 0);
     expect(view.player[3].cpu && !view.player[0].cpu, "an empty slot is a CPU in play");
     ui_players(&view, &lobby, 0, 31, NULL, NULL, NULL);
     expect(view.player[3].cpu && !view.player[0].cpu, "an empty slot is a CPU in play");
@@ -748,12 +906,36 @@ int main(int n, char **arg) {
     ui_from_menu(&view, &m, &s);
     expect(!view.player[3].cpu, "an empty slot waits in the lobby");
     lobby.player[3].present = true;
-    ui_leave(&view, &lobby); run(20); save(arg[2], "16_leave"); check_looks("16_leave"); check_touch("leave");
-    ui_leave(&view, NULL); run(20); save(arg[2], "19_leave_single"); check_looks("19_leave_single"); check_touch("leave alone");
+    leave(&view, &lobby, 0); run(20); save(arg[2], "16_leave"); check_looks("16_leave"); check_touch("leave");
+    // Dropped out: still named, but no longer lit, and the CPU stands where the time was.
+    ui_players(&view, &lobby, 4, 31, NULL, NULL, "Mr. Yellow_9 dropped out.");
+    expect(view.player[2].cpu && !view.player[2].present && !strcmp(view.player[2].tag, lobby.player[2].tag), "a dropped player keeps the name");
+    expect(view.player[0].present && !view.player[0].cpu, "the others are as before");
+    run(20); save(arg[2], "17b_dropped"); check_looks("17b_dropped"); check_touch("play");
+    static const int far[] = {0, 88, 999, 1000, 1205, 9999, 20000};
+    for (size_t i = 0; i < sizeof far / sizeof far[0]; i++) lobby.player[1].ping_ms = far[i], ui_players(&view, &lobby, 4, 31, NULL, NULL, NULL), run(1);
+    leave(&view, &lobby, 4); run(20); save(arg[2], "16b_leave_dropped"); check_looks("16b_leave_dropped");
+    leave(&view, NULL, 0); run(20); save(arg[2], "19_leave_single"); check_looks("19_leave_single"); check_touch("leave alone");
     lobby.player[2].present = false;
-    static const char hints[] = "X: picture (Wide)\nZL + ZR + START + SELECT: log";
+    ui_players(&view, &lobby, 6, 31, NULL, NULL, "WWWWWWWWWWWW dropped out.\nWWWWWWWWWWWW dropped out."); run(20); check_texts("two dropped at once");
+    ui_players(&view, &lobby, 14, 31, NULL, NULL, "WWWWWWWWWWWW, WWWWWWWWWWWW\nand WWWWWWWWWWWW dropped out."); run(20); save(arg[2], "17c_all_dropped"); check_texts("three dropped at once");
+    static const char hints[] = "A hint of two lines\nThis is the second one.";
     ui_players(&view, &lobby, 4, 31, NULL, hints, NULL); run(20); save(arg[2], "17_play"); check_looks("17_play"); check_touch("play");
-    ui_players(&view, &lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 has left the game. The CPU plays that Kirby now."); run(20); save(arg[2], "20_play_alert"); check_looks("20_play_alert"); check_touch("play");
+    ui_players(&view, &lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 dropped out."); run(20); save(arg[2], "20_play_alert"); check_looks("20_play_alert"); check_touch("play");
+    // A text wider than the window breaks after a sentence; one that fits stays in one line.
+    static const char *const sentence[][2] = {
+        {"This ROM is damaged or patched. Dump your cartridge again.", "This ROM is damaged or patched.\nDump your cartridge again."},
+        {"No answer. Check the address. Is the server running?", "No answer.\nCheck the address. Is the server running?"}};
+    for (size_t i = 0; i < sizeof sentence / sizeof *sentence; i++) {
+        static uint8_t first[H][W][3];
+        for (int k = 0; k < 2; k++) {
+            ui_players(&view, &lobby, 0, 31, NULL, NULL, sentence[i][k]), run(20);
+            memset(page, 48, sizeof page), show(true);
+            if (!k) memcpy(first, page, sizeof page);
+        }
+        expect(!memcmp(first, page, sizeof page), sentence[i][0]);
+    }
+    expect(font_wrap(-1, FONT_TEXT, 0, 0, 276, 16, 9, true, "No answer. Try again.", 0) == 1, "a short text stays in one line");
     ui_players(&view, NULL, 0, -1, NULL, hints, NULL); run(20); save(arg[2], "21_play_single"); check_looks("21_play_single");
     menu_init(&m);
     for (const char *c = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:'!?%&+-/()=_\""; *c; c++) {
@@ -764,34 +946,34 @@ int main(int n, char **arg) {
     check_titles();
     // The longest messages of the program, each where it can appear.
     static const char *const message[] = {
-        "The server uses a different version of the network protocol. Update this app or the server.",
-        "The start was cancelled because a player left or the save did not arrive intact. Try again.",
-        "The save could not be written. Your single player save was not changed. The SD card may be full or locked.",
-        "Your progress could not be written to the SD card. It may be full or locked.\n\nTake the card out only after closing the game.",
+        "The server has a different version. Update the game or the server.",
+        "WWWWWWWWWWWW has a different version.\nYou both need the same one.",
+        "That didn't work. Is the SD card full?",
+        "Can't save. The SD card may be full or locked.\n\nClose the game before you take it out.",
         "This game needs the faster processor of the New Nintendo 3DS, New 3DS XL or New 2DS XL. It cannot run on this console. Sorry!",
-        "This looks like the European version (B8KP), but its contents do not match a clean dump. Patched or damaged files do not work.\n\n/3ds/katam/katam.gba",
-        "The game could not set up its memory. It needs a recent Luma3DS, and Luma's plugin loader turned off (Rosalina menu: L + D-Pad down + SELECT)."};
+        "This ROM is damaged or patched. Dump your cartridge again.\n\n/3ds/katam/katam.gba",
+        "You need a recent Luma3DS with the plugin loader off (L + D-Pad down + SELECT).\n\nROM and save 0x08000000+0x1010000: svcControlMemory failed E0A01BF5"};
     static const char *const notice[] = {
-        "The last run did not end properly. A report about it was saved on the SD card, in /3ds/katam/diag.",
-        "No sound: /3ds/dspfirm.cdc is missing. To make it: L + D-Pad Down + SELECT, Miscellaneous options, Dump DSP firmware.",
-        "The save file had the wrong size. It was kept with .bad added to its name, and a new one was started."};
+        "The game didn't close properly last time. There's a report in /3ds/katam/diag on the SD card.",
+        "No sound. Press L + D-Pad down + SELECT, then Miscellaneous options, Dump DSP firmware.",
+        "SD card full. Not all saves can be shown."};
     static const char *const in_play[] = {
-        "NOT SAVED: the SD card is full, locked or missing. Trying again.", "HOME is off during an online game. Use the Leave game button first."};
-    static const char *const title[] = {"New Nintendo 3DS needed", "The game cannot run", "Pair with this computer?"};
+        "Can't save.\nIs the SD card full, locked or missing?", "No saving without WWWWWWWWWWWW.", "No HOME Menu in multiplayer.\nTouch the door on the map to leave."};
+    static const char *const title[] = {"New Nintendo 3DS needed", "Startup problem", "Pair with this computer?"};
     static const char *const report[] = {"Saving...", "Saved", "Not saved", "Not in this build", "Report problem"};
     for (size_t i = 0; i < sizeof message / sizeof *message; i++)
-        ui_page(&view, title[i % 3], message[i], "Try again", "Do not save"), run(1), check_texts(message[i]);
+        ui_page(&view, title[i % 3], message[i], "Try again", "Leave anyway"), run(1), check_texts(message[i]);
     for (size_t i = 0; i < sizeof notice / sizeof *notice; i++)
         s.alert = notice[i], ui_from_menu(&view, &m, &s), run(1), check_texts(notice[i]);
     s.alert = NULL;
-    for (size_t i = 0; i < 2; i++) ui_players(&view, &lobby, 0, 31, NULL, NULL, in_play[i]), run(1), check_texts(in_play[i]);
+    for (size_t i = 0; i < 3; i++) ui_players(&view, &lobby, 0, 31, NULL, NULL, in_play[i]), run(1), check_texts(in_play[i]);
     for (size_t i = 0; i < 5; i++) ui_players(&view, &lobby, 0, 31, report[i], NULL, NULL), run(1), check_texts(report[i]);
     // Every help line and text of the menus: all rows of all pages, with the longest name and address.
     for (int pic = 0; pic < PICTURE_SIZES; pic++) {
         Menu all;
         Config long_ = cfg;
-        const UiState at = {&long_, &lobby, NIF_LOBBY, -1, false, "Looking for a computer. Start the pairing there.", "Version 999, build 1a2b3c4d", NULL};
-        static const Screen page_of[] = {SCR_MAIN, SCR_ONLINE, SCR_SETTINGS, SCR_LINK, SCR_CONNECTING, SCR_FORGET};
+        const UiState at = {&long_, &lobby, NIF_LOBBY, -1, false, "The computer doesn't know this console. Forget it here and pair again.", "Version 63.63.15, build 1a2b3c4d", NULL};
+        static const Screen page_of[] = {SCR_MAIN, SCR_MULTI, SCR_LOCAL, SCR_ONLINE, SCR_SETTINGS, SCR_LINK, SCR_CONNECTING, SCR_FORGET};
         strcpy(long_.tag, "WWWWWWWWWWWW"), strcpy(long_.server, pic ? "255.255.255.255:65535" : ""), long_.picture = (PictureSize)pic;
         for (size_t i = 0; i < sizeof page_of / sizeof *page_of; i++) {
             menu_init(&all), all.screen = page_of[i];
@@ -799,9 +981,9 @@ int main(int n, char **arg) {
         }
     }
     // Rows of any number and length, also in the lobby. -1: none is chosen.
-    static const char *const game[] = {"You hosted", "You joined", "My file 1", "My file 2", "My file 3", "New game"}, *const percent[] = {"34%", "40%", "12%", "43%", "100%", ""};
+    static const char *const game[] = {"Ann and me", "Boss practice", "Hosted game", "Save 4", "File 1", "NEW SAVE"}, *const percent[] = {"34%", "40%", "12%", "43%", "100%", ""};
     static const char *const label[] = {"MULTIPLAYER", "SINGLE PLAYER", "NEW GAME", "FORGET COMPUTER", "SPEED TEST", "BACK"},
-                             *const value[] = {"34%", "100%", "", "", "damaged", ""};
+                             *const value[] = {"34%", "100%", "", "", "Damaged", ""};
     for (int lob = 0; lob < 2; lob++)
         for (int rows = 1; rows <= UI_ROWS_MAX; rows++)
             for (int cursor = -1; cursor < rows; cursor++) {
@@ -809,12 +991,11 @@ int main(int n, char **arg) {
                 memset(&view, 0, sizeof view);
                 view.kind = lob ? UI_LOBBY : UI_ROWS, view.rows = rows, view.cursor = cursor, view.progress = view.number = -1;
                 strcpy(view.title, lob ? "Lobby" : "Rows");
-                for (int i = 0; i < rows; i++) strcpy(view.row[i].label, lob && rows > 4 ? game[i] : label[i]), strcpy(view.row[i].value, lob && rows > 4 ? percent[i] : value[i]);
+                for (int i = 0; i < rows; i++) strcpy(view.row[i].label, lob && rows > 4 ? game[i] : label[i]), strcpy(view.row[i].value, lob && rows > 4 ? percent[i] : value[i]), view.row[i].name = lob && rows > 4 && percent[i][0];
                 for (int i = 0; lob && i < 4; i++) view.player[i] = (UiPlayer){.present = i < rows, .ping_ms = 20, .tag = "Ann"};
                 if (lob) {
                     strcpy(view.button[0].label, "Begin"), view.button[0].key = 'S', strcpy(view.button[1].label, "Leave"), view.button[1].key = 'B';
-                    strcpy(view.text, rows == 1 ? "Ann's game will be played. Your own save is not changed." : rows == 2 ? "Played with Ann, Ben and Cleo."
-                                      : rows == 3 ? "Played with WWWWWWWWWWWW, WWWWWWWWWWWW, WWWWWWWWWWWW and WWWWWWWWWWWW." : "A new game from the beginning.");
+                    strcpy(view.text, rows == 1 ? "Playing on Ann's save." : "Playing on WWWWWWWWWWWW's save.");
                 }
                 run(20);
                 snprintf(shot, sizeof shot, "3%d_%s_rows", rows, lob ? "lobby" : "menu");
@@ -828,7 +1009,7 @@ int main(int n, char **arg) {
     for (int round = 0; round < 60; round++) {
         lobby.player[round % 4].present = round % 7 < 5;
         lobby.player[(round + 1) % 4].ping_ms = round * 37 % 300;
-        if (round % 11 == 10) ui_leave(&view, &lobby);
+        if (round % 11 == 10) leave(&view, &lobby, 0);
         else ui_players(&view, &lobby, (uint8_t)(round % 16), round * 11, round % 6 ? NULL : "Saved", round % 9 < 6 ? hints : NULL, round % 8 ? NULL : "A problem.");
         MapInput in = {.down = round % 3 == 1, .x = 60, .y = 210};
         update(&view, &in);

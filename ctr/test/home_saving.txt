@@ -1,44 +1,49 @@
 0 clean
+0 title
 30 route route2.txt
 35 card slow 1500
 40 A
-50 wait game
-300 event home
-308 event back
-320 warp 101 3 7
-380 event lid
-388 event open
-460 event home
-468 event back
-540 event lid
-548 event open
-620 event home
-628 event back
-660 warp 144 4 4
-700 event lid
-708 event open
-796 event home
-806 event back
-860 event lid
-868 event open
-940 event home
-948 event back
-1000 warp 102 4 4
-1020 event lid
-1028 event open
-1100 event home
-1108 event back
-1128 event lid
-1138 event open
-1260 event home
-1268 event back
-1340 event lid
-1348 event open
-1420 shot game after_the_events
-1425 card slow 0
-1430 hold ZL+ZR+START+SELECT
-1434 hold -
-1445 touch 175 225
-1475 touch 82 210
-1485 wait main
-1510 START
+41 wait saves
+49 A
+59 wait game
+309 event home
+317 event back
+329 warp 101 3 7
+389 event lid
+397 event open
+469 event home
+477 event back
+549 event lid
+557 event open
+629 event home
+637 event back
+669 warp 144 4 4
+709 event lid
+717 event open
+805 event home
+815 event back
+869 event lid
+877 event open
+949 event home
+957 event back
+1009 warp 102 4 4
+1029 event lid
+1037 event open
+1109 event home
+1117 event back
+1137 event lid
+1147 event open
+1269 event home
+1277 event back
+1349 event lid
+1357 event open
+1429 shot game after_the_events
+1434 card slow 0
+1439 hold ZL+ZR+START+SELECT
+1443 hold -
+1454 touch 175 225
+1484 touch 95 145
+1494 wait saves
+1504 B
+1505 wait main
+1530 START

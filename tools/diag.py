@@ -26,6 +26,8 @@ import sys
 import tempfile
 import zlib
 
+import app_version
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SYMBOLS = ROOT / "build" / "symbols"
 TMP = ROOT / "tmp" / "diag"
@@ -45,10 +47,12 @@ BLOB_SAVE, BLOB_STATE, BLOB_TOP, BLOB_BOTTOM = range(1, 5)
 
 TIMERS = "frame sim replay snapshot restore draw mix present net idle".split()
 COUNTERS = ("rollback_depth replayed stall pacing_us audio_fill audio_underrun pkt_in pkt_out "
-            "pkt_late pkt_lost rtt_ms objects").split()
+            "pkt_late pkt_lost rtt_ms objects "
+            "waits_for unconfirmed delay_ms send_every left_out net_errors").split()  # this line: from version 0.12.0 on
 EVENTS = ("APP_STATE LOBBY ROOM DEATH BOSS SAVE STUB BAD_DMA ASSERT HOME SLEEP WIFI DESYNC "
           "CPU_SWITCH REPORT NOTE").split()
 STEPS = "stall hold rollback cpu".split()
+PICTURE_NOTE = "picture changed: before this frame, 1 = wide"  # as in ctr/source/console/main.c
 REGS = ["r%d" % i for i in range(13)] + ["sp", "lr", "pc", "cpsr"]
 
 Frame = collections.namedtuple("Frame", "time_us frame period t c")         # t, c: dicts
@@ -204,7 +208,8 @@ class Log:
                 period, m = b.u(), b.u()
                 times = {TIMERS[i]: b.u() for i in range(len(TIMERS)) if m >> i & 1}
                 m = b.u()
-                counts = {COUNTERS[i]: b.s() for i in range(len(COUNTERS)) if m >> i & 1}
+                values = [(i, b.s()) for i in range(m.bit_length()) if m >> i & 1]
+                counts = {COUNTERS[i]: v for i, v in values if i < len(COUNTERS)}
                 self.frames.append(Frame(t, frame, period, times, counts))
             elif typ == R_INPUT and hi & 1:
                 n = b.u()
@@ -474,8 +479,8 @@ def analyse(log, symbols=None):
                 "deepest %d frames" % max(depth), network_line(frames))
     stalls = sum(f.c.get("stall", 0) for f in frames)
     if stalls > max(3, len(frames) // 500):
-        add(55, "The game waited for the other player %d times" % stalls,
-            "remote inputs came later than the rollback limit allows", network_line(frames))
+        add(55, "The game waited for the other player %d times, %s in all" % (stalls, seconds(waited_us(frames))),
+            "inputs of others came later than the rollback limit allows", *waiting_lines(frames), network_line(frames))
     lost = sum(f.c.get("pkt_lost", 0) for f in frames)
     got = sum(f.c.get("pkt_in", 0) for f in frames)
     if got and lost * 20 > got:
@@ -486,9 +491,15 @@ def analyse(log, symbols=None):
         n = sum(f.c["audio_underrun"] for f in under)
         slow_times = [f.time_us for f in slow]
         near = sum(1 for f in under if any(abs(f.time_us - s) < 200000 for s in slow_times))
-        add(38 + min(20, n), "Sound broke up %d times, first at %s" % (n, at_time(under[0].time_us)),
-            "together with slow frames, so fix those first" if near * 2 > len(under)
-            else "not together with slow frames: the sound buffer or its thread is the likely cause")
+        # While the game waits it makes no sound; the buffer runs dry at the end of the wait or a little later.
+        waits = [f.time_us for f in frames if f.c.get("stall")]
+        waited = sum(1 for f in under if any(0 <= f.time_us - s < 250000 for s in waits))
+        by_wait = waited * 2 > len(under) and waited >= near
+        add(min(54, 38 + n) if by_wait else 38 + min(20, n),
+            "Sound broke up %d times, first at %s" % (n, at_time(under[0].time_us)),
+            "%d of %d right after the game had waited for the other player: that is the cause" % (waited, len(under)) if by_wait
+            else "together with slow frames, so fix those first" if near * 2 > len(under)
+            else "not together with slow frames or waiting: the sound buffer or its thread is the likely cause")
 
     kinds = collections.OrderedDict()
     for e in log.events:
@@ -553,6 +564,91 @@ def network_line(frames):
     return "round trip %d ms usual, %d ms worst 1%%; %d late packets" % (median(rtt), percent(rtt, 99), late) if rtt else ""
 
 
+SILENCE_US = 2500000    # the server answers a question each second, so by then something should have come
+
+
+def seconds(us):
+    return "%.1f s" % (us / 1e6)
+
+
+def waited_us(frames):
+    return sum(f.period for f in frames if f.c.get("stall"))
+
+
+def longest_wait(frames):
+    """(time, start) of the longest wait; single frames in between, as when it goes on at a crawl, do not end it."""
+    best, begun, last = (0, 0), None, 0
+    for f in frames:
+        if not f.c.get("stall"):
+            continue
+        if begun is None or f.time_us - last > 250000:
+            begun = f.time_us - f.period
+        last = f.time_us
+        best = max(best, (last - begun, begun))
+    return best
+
+
+def longest_silence(frames):
+    """(time, start) of the longest time without any packet, once the first one was there."""
+    best, last = (0, 0), None
+    for f in frames:
+        if f.c.get("pkt_in"):
+            last = f.time_us
+        elif last is not None:
+            best = max(best, (f.time_us - last, last))
+    return best
+
+
+def own_delay(f):
+    """Last round trip between this console and the server, -1 unknown. Before version 0.12.0 only a smoothed one was kept."""
+    return f.c.get("delay_ms", f.c.get("rtt_ms", -1))
+
+
+def waiting_lines(frames):
+    """Which player an online game waited for, how long, and whether the link of this console was the slow one."""
+    waits = [f for f in frames if f.c.get("stall")]
+    if not waits:
+        return []
+    out, by = [], collections.Counter()
+    for f in waits:
+        if f.c.get("waits_for", -1) >= 0:
+            by[f.c["waits_for"] + 1] += f.period
+    if by:
+        out.append("waited for " + ", ".join("player %d: %s" % (p, seconds(t)) for p, t in by.most_common()))
+    length, start = longest_wait(frames)
+    out.append("longest: %s, from %s on" % (seconds(length), at_time(start)))
+    silent, since = longest_silence(frames)
+    if silent > SILENCE_US:
+        out.append("this console received nothing at all for %s, from %s on: its own link was cut, or the server's" % (
+            seconds(silent), at_time(since)))
+    known = [own_delay(f) for f in frames if own_delay(f) >= 0]
+    then = [f for f in waits if own_delay(f) >= 0]
+    if not known or not then:
+        if silent <= SILENCE_US:
+            out.append("the round trip of this console is not known, so neither is whose link was slow")
+        return out
+    best = min(known)
+    total = sum(f.period for f in then)
+    slow = sum(f.period for f in then if own_delay(f) > best + 100 or f.c.get("send_every", 1) > 1)
+    trip = "round trip to the server %d ms during the waits, %d ms at best" % (median([own_delay(f) for f in then]), best)
+    if slow * 2 > total:
+        out.append("the link of this console was the slow one: " + trip)
+    elif silent <= SILENCE_US:
+        out.append("the link of this console was good (%s), so the delay arose on the way from %s" % (
+            trip, "player %d" % by.most_common(1)[0][0] if by else "another player"))
+    if 0 < slow * 2 <= total:
+        out.append("its link was slow for %s of the waits" % seconds(slow))
+    errors, left = (sum(f.c.get(k, 0) for f in frames) for k in ("net_errors", "left_out"))
+    more, open_ = [], max(f.c.get("unconfirmed", 0) for f in frames)
+    if open_:
+        more.append("up to %d own inputs not confirmed by a player" % open_)
+    if left:
+        more.append("%d packets left out to relieve the link" % left)
+    if errors:
+        more.append("%d network errors on this console" % errors)
+    return out + [", ".join(more)] if more else out
+
+
 def wifi_line(log):
     w = [s.wifi for s in log.sys if s.wifi >= 0]
     return "Wi-Fi signal: %d of 3 at the lowest, %d usually" % (min(w), median(w)) if w else ""
@@ -560,8 +656,9 @@ def wifi_line(log):
 
 def report(log, symbols=None, events=20, out=print):
     h = log.header
-    out("%s, build %s, commit %s" % (h.get("console", "unknown console"), h.get("build_hash", "?")[:8],
-                                     h.get("git_commit", "?")))
+    version = log.number("version")
+    out("%s, %sbuild %s, commit %s" % (h.get("console", "unknown console"), "version %s, " % app_version.text(version) if version else "",
+                                       h.get("build_hash", "?")[:8], h.get("git_commit", "?")))
     n = len(log.frames)
     span = log.frames[-1].time_us - log.frames[0].time_us if n else 0
     out("%s session, %d frames in %s" % (h.get("kind", "unknown"), n, at_time(span)) + (
@@ -580,6 +677,8 @@ def report(log, symbols=None, events=20, out=print):
     found = analyse(log, symbols)
     if not found:
         out("Nothing unusual was recorded. Next step: diag.py replay, to check the states and see the picture.")
+    if log.number("online") and n and not any(f.title.startswith("The game waited") for f in found):
+        out("Online: waited %s in all for other players; %s" % (seconds(waited_us(log.frames)), network_line(log.frames) or "round trip unknown"))
     for i, f in enumerate(found):
         out("%d. %s" % (i + 1, f.title))
         for line in f.lines:
@@ -731,12 +830,25 @@ def symbolize_crash(log, c, symbols=None):
 
 # ---------------------------------------------------------------- replay
 
+def by_wide_picture(log):
+    """From version 10 on, single play goes by the wide picture; 0 is a test build, 0.12.0 is 192."""
+    return not log.number("online") and log.number("version") not in range(1, 10)
+
+
+def picture_changes(log):
+    """Frame -> 1 for the wide picture, for each time it was changed during single play. The last one before a frame counts."""
+    if not by_wide_picture(log):
+        return {}
+    return {e.a: e.b for e in log.events if e.kind == "NOTE" and e.text == PICTURE_NOTE}
+
+
 def plan(log, until=None, rollbacks=False):
     """The operations for replay/runner.js, the frame reached, and why it ends there."""
     final = log.final_inputs()
     ops, frame, why = [], 0, "end of the recording"
     hashes = {h.frame: h for h in log.hashes}
     if not rollbacks:
+        changes = picture_changes(log)
         while until is None or frame < until:
             if frame in hashes:
                 ops.append(["hash", frame, "%016x" % hashes[frame].total, hashes[frame].regions])
@@ -745,6 +857,8 @@ def plan(log, until=None, rollbacks=False):
                     why = "inputs of frame %d are missing" % frame
                 break
             keys, cpu = final[frame]
+            if frame in changes:
+                ops.append(["wide", changes[frame]])
             ops.append(["run", *keys, cpu, 0])
             frame += 1
         else:
@@ -812,9 +926,9 @@ def run_game(log, ops, game, rom=None, node="node"):
         raise Bad("the starting save is missing from the file")
     start = {"init": {"save": base64.b64encode(save.data).decode() if save else None,
                       "seed": log.number("seed"), "player_mask": log.number("player_mask", 1),
-                      "local_slot": log.number("local_slot"), "online": log.number("online"),
-                      # From version 10 on, single play goes by the wide picture; 0 is a test build.
-                      "wide": log.header.get("picture") == "wide" and log.number("version") not in range(1, 10),
+                      "local_slot": log.number("local_slot"), "online": log.number("online"), "one_file": log.number("one_file"),
+                      "wide": log.header.get("picture") == "wide" and by_wide_picture(log),
+                      "changes": bool(picture_changes(log)),
                       "rom_sha1": log.header.get("rom_sha1"), "rom": str(rom) if rom else None,
                       "build_hash": log.header.get("build_hash")}}
     text = json.dumps(start) + "\n" + "\n".join(json.dumps(o) for o in ops) + "\n"

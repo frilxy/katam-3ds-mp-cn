@@ -16,3 +16,8 @@ void video_tile(const uint16_t *src, uint16_t *dst);
 // Only the first VTEX_WIDE_BYTES of the texture are written.
 #define VTEX_WIDE_BYTES (240u * VTEX_WIDE_W * 2)
 void video_tile_wide(const uint16_t *src, int w, int h, int stride, uint16_t *dst);
+
+// The same for pictures that are drawn in the texture's colours (APP_RGBX5551); their alpha bit may be 0 or 1. Always the
+// full size, stride even, src aligned to 4 bytes.
+void video_order(const uint16_t *src, int stride, uint16_t *dst);
+void video_order_wide(const uint16_t *src, int stride, uint16_t *dst);

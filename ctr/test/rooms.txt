@@ -1,121 +1,126 @@
+0 title
 35 route route2.txt
 40 shot main menu
 50 A
-51 wait game
-1000 warp 730 4 18
-1300 ability 24
-1315 shot game crash_before
-1319 foes edge
-1320 B
-1340 shot game crash_20
-1360 shot game crash_40
-1375 shot still crash_55
-1390 shot still crash_70
-1405 shot still crash_85
-1420 shot still crash_100
-1460 shot game crash_140
-1519 foes hit
-1520 shot game crash_200
-1530 ability 0
-1600 warp 103 2 39
-1920 shot game 103_in
-1921 hold LEFT
-2000 shot game 103_on
-2001 hold -
-2010 warp 110 4 69
-2330 shot game 110_in
-2331 hold LEFT
-2410 shot game 110_on
-2411 hold -
-2420 warp 114 14 8
-2740 shot game 114_in
-2741 hold RIGHT
-2820 shot game 114_on
-2821 hold -
-2830 warp 730 4 18
-3150 shot game 730_in
-3151 hold RIGHT
-3230 shot game 730_on
-3231 hold -
-3240 warp 208 5 19
-3560 shot game 208_in
-3561 hold RIGHT
-3640 shot game 208_on
-3641 hold -
-3650 warp 227 18 3
-3970 shot game 227_in
-3971 hold RIGHT
-4050 shot game 227_on
-4051 hold -
-4060 warp 513 4 6
-4380 shot game 513_in
-4381 hold RIGHT
-4460 shot game 513_on
-4461 hold -
-4470 warp 819 3 5
-4790 shot game 819_in
-4791 hold RIGHT
-4870 shot game 819_on
-4871 hold -
-4880 warp 719 6 15
-5200 shot game 719_in
-5201 hold RIGHT
-5280 shot game 719_on
-5281 hold -
-5290 warp 814 3 3
-5610 shot game 814_in
-5611 hold RIGHT
-5690 shot game 814_on
-5691 hold -
-5700 warp 810 3 2
-6020 shot game 810_in
-6021 hold RIGHT
-6100 shot game 810_on
-6101 hold -
-6110 warp 821 2 2
-6430 shot game 821_in
-6431 hold RIGHT
-6510 shot game 821_on
-6511 hold -
-6520 warp 823 4 29
-6840 shot game 823_in
-6841 hold RIGHT
-6920 shot game 823_on
-6921 hold -
-6930 warp 402 4 4
-7250 shot game 402_in
-7251 hold RIGHT
-7330 shot game 402_on
-7331 hold -
-7340 warp 407 4 27
-7660 shot game 407_in
-7661 hold RIGHT
-7740 shot game 407_on
-7741 hold -
-7750 warp 219 4 9
-8070 shot game 219_in
-8071 hold RIGHT
-8150 shot game 219_on
-8151 hold -
-8160 warp 690 4 9
-8480 shot game 690_in
-8481 hold RIGHT
-8560 shot game 690_on
-8561 hold -
-8570 warp 710 5 5
-8890 shot game 710_in
-8891 hold RIGHT
-8970 shot game 710_on
-8971 hold -
-8980 warp 918 7 3
-9300 shot game 918_in
-9301 hold RIGHT
-9380 shot game 918_on
-9381 hold -
-9390 stats
-9392 hold ZL+ZR+START+SELECT
-9396 hold -
-9420 touch 175 225
-9460 touch 82 210
-9470 wait main
-9500 START
+51 wait saves
+59 A
+60 wait game
+1009 warp 730 4 18
+1309 ability 24
+1324 shot game crash_before
+1328 foes edge
+1329 B
+1349 shot game crash_20
+1369 shot game crash_40
+1384 shot still crash_55
+1399 shot still crash_70
+1414 shot still crash_85
+1429 shot still crash_100
+1469 shot game crash_140
+1528 foes hit
+1529 shot game crash_200
+1539 ability 0
+1609 warp 103 2 39
+1929 shot game 103_in
+1930 hold LEFT
+2009 shot game 103_on
+2010 hold -
+2019 warp 110 4 69
+2339 shot game 110_in
+2340 hold LEFT
+2419 shot game 110_on
+2420 hold -
+2429 warp 114 14 8
+2749 shot game 114_in
+2750 hold RIGHT
+2829 shot game 114_on
+2830 hold -
+2839 warp 730 4 18
+3159 shot game 730_in
+3160 hold RIGHT
+3239 shot game 730_on
+3240 hold -
+3249 warp 208 5 19
+3569 shot game 208_in
+3570 hold RIGHT
+3649 shot game 208_on
+3650 hold -
+3659 warp 227 18 3
+3979 shot game 227_in
+3980 hold RIGHT
+4059 shot game 227_on
+4060 hold -
+4069 warp 513 4 6
+4389 shot game 513_in
+4390 hold RIGHT
+4469 shot game 513_on
+4470 hold -
+4479 warp 819 3 5
+4799 shot game 819_in
+4800 hold RIGHT
+4879 shot game 819_on
+4880 hold -
+4889 warp 719 6 15
+5209 shot game 719_in
+5210 hold RIGHT
+5289 shot game 719_on
+5290 hold -
+5299 warp 814 3 3
+5619 shot game 814_in
+5620 hold RIGHT
+5699 shot game 814_on
+5700 hold -
+5709 warp 810 3 2
+6029 shot game 810_in
+6030 hold RIGHT
+6109 shot game 810_on
+6110 hold -
+6119 warp 821 2 2
+6439 shot game 821_in
+6440 hold RIGHT
+6519 shot game 821_on
+6520 hold -
+6529 warp 823 4 29
+6849 shot game 823_in
+6850 hold RIGHT
+6929 shot game 823_on
+6930 hold -
+6939 warp 402 4 4
+7259 shot game 402_in
+7260 hold RIGHT
+7339 shot game 402_on
+7340 hold -
+7349 warp 407 4 27
+7669 shot game 407_in
+7670 hold RIGHT
+7749 shot game 407_on
+7750 hold -
+7759 warp 219 4 9
+8079 shot game 219_in
+8080 hold RIGHT
+8159 shot game 219_on
+8160 hold -
+8169 warp 690 4 9
+8489 shot game 690_in
+8490 hold RIGHT
+8569 shot game 690_on
+8570 hold -
+8579 warp 710 5 5
+8899 shot game 710_in
+8900 hold RIGHT
+8979 shot game 710_on
+8980 hold -
+8989 warp 918 7 3
+9309 shot game 918_in
+9310 hold RIGHT
+9389 shot game 918_on
+9390 hold -
+9399 stats
+9401 hold ZL+ZR+START+SELECT
+9405 hold -
+9429 touch 175 225
+9469 touch 95 145
+9479 wait saves
+9489 B
+9490 wait main
+9520 START

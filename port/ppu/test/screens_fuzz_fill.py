@@ -14,15 +14,25 @@ print('''#include <stdio.h>
 #include <string.h>
 #include "ppu_wide_fill.h"
 #include "ppu_wide_fill_table.h"
-typedef uint32_t u32; typedef uint16_t u16; typedef uint8_t u8;
+typedef uint32_t u32; typedef uint16_t u16; typedef uint8_t u8; typedef int bool32;
+#define TRUE 1
+#define FALSE 0
+#define GBA_VRAM_BASE ((uintptr_t)vram)
 #define PPU_VRAM_SIZE 0x18000
 #define min(a,b) ((a)<(b)?(a):(b))
 #define FILL_W 512
 #define FILL_H 256
 static uint8_t sFill[FILL_W*FILL_H] __attribute__((aligned(32))),sArt[65536] __attribute__((aligned(32))),oFill[FILL_W*FILL_H],oArt[65536];
+static u32 vram[PPU_VRAM_SIZE/4];
 '''+rest+'\n'+o+n+'''
-static u32 vram[PPU_VRAM_SIZE/4]; static u16 maps[4][64*64]; static u32 S=1;
+static u16 maps[4][64*64]; static u32 S=1;
 static u32 rnd(void){S^=S<<13;S^=S>>17;S^=S<<5;return S;}
+// The numbers of katam_lean.c: another one for each KB that has changed. Not always there.
+static int numbered,used;
+const u32*KatamLeanVram(void){
+ static u32 was[PPU_VRAM_SIZE/4],number[96],last; if(!numbered)return NULL; used++;
+ for(int i=0;i<96;i++)if(memcmp(was+i*256,vram+i*256,1024))memcpy(was+i*256,vram+i*256,1024),number[i]=++last;
+ return number;}
 int main(void){
  u32 last=0; const PpuWideFill*now=NULL; int bad=0,made=0,N=60000; u16 cnt=0; int k=0,m=0;
  for(size_t i=0;i<sizeof vram/4;i++)vram[i]=rnd(); for(int i=0;i<4*4096;i++)((u16*)maps)[i]=rnd();
@@ -32,7 +42,8 @@ int main(void){
    case 4: maps[m][rnd()&4095]^=1u<<(rnd()&15); break; case 5: memcpy(maps[rnd()&3],maps[m],sizeof maps[0]); break;
    default: {u32 at=rnd()%(PPU_VRAM_SIZE/4); if(rnd()&1)vram[at]^=1u<<(rnd()&31); else vram[at]=rnd()&rnd();} }
   const PpuWideFill*f=&kPpuWideFill[k]; int stride=f->sw>=256?32:rnd()&1?32:30; static int st; if(n%7==0)st=stride; stride=st<30?32:st; if(f->sw==256)stride=32;
-  u32 sum=SumArt(f,(u8*)vram,cnt,maps[m],stride);
+  numbered=n/500%5!=0;
+  u32 sum=ArtNumber(f,(u8*)vram,cnt,maps[m],stride);
   if(sum!=last||f!=now){Unpack(f,(u8*)vram,cnt,maps[m],stride);Assemble(f);last=sum;now=f;made++;}
   if(n%3==0||n<100){OldUnpack(f,(u8*)vram,cnt,maps[m],stride);OldAssemble(f); if(memcmp(sFill,oFill,f->w*f->h)){if(bad++<3)printf("fill %d differs at step %d\\n",k,n);}}
  }

@@ -5,12 +5,16 @@
 260 event lid
 450 event open
 460 A
-461 wait game
-520 shot game after_events
-530 hold ZL+ZR+START+SELECT
-534 hold -
-550 touch 175 225
-590 touch 82 210
-600 wait main
-640 shot main events_end
-650 START
+461 wait saves
+469 A
+470 wait game
+529 shot game after_events
+539 hold ZL+ZR+START+SELECT
+543 hold -
+559 touch 175 225
+599 touch 95 145
+609 wait saves
+619 B
+620 wait main
+660 shot main events_end
+670 START

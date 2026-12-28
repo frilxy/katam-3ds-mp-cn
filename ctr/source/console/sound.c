@@ -55,13 +55,13 @@ const char *sound_init(void) {
     Result r = ndspInit();
     if (R_FAILED(r)) {
         if (R_SUMMARY(r) == RS_NOTFOUND)
-            return "No sound: /3ds/dspfirm.cdc is missing. To make it: L + D-Pad Down + SELECT, Miscellaneous options, Dump DSP firmware.";
-        return "No sound: the console's sound service did not start.";
+            return "No sound. Press L + D-Pad down + SELECT, then Miscellaneous options, Dump DSP firmware.";
+        return "No sound. Restart the console.";
     }
     mem = linearAlloc(BUFS * BUF_MAX * 4);
     if (!mem) {
         ndspExit();
-        return "No sound: not enough memory.";
+        return "No sound: not enough memory. Restart the console.";
     }
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspSetCallback(refill, NULL);

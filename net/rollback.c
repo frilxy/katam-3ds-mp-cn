@@ -42,6 +42,9 @@ int kn_rb_init(kn_rollback *rb, const kn_rb_config *cfg)
         rb->cfg.max_rollback = KN_RB_DEFAULT_ROLLBACK;
     if (!rb->cfg.save_interval)
         rb->cfg.save_interval = KN_RB_DEFAULT_INTERVAL;
+    for (int i = 0; i < KN_SLOTS; i++)
+        if (!rb->cfg.peer_rollback[i])
+            rb->cfg.peer_rollback[i] = rb->cfg.max_rollback;
     if (cfg->local_slot >= KN_SLOTS || cfg->player_mask > 15 ||
         !(cfg->player_mask >> cfg->local_slot & 1) ||
         rb->cfg.max_rollback > KN_RB_MAX_ROLLBACK || rb->cfg.save_interval > KN_RB_MAX_INTERVAL ||
@@ -209,7 +212,21 @@ static void update_skew(kn_rollback *rb)
         int theirs = rb->cfg.pace == KN_PACE_FIELD ? rb->peer_field[s] : rb->peer_ahead[s];
         int32_t sample = (ours - theirs) * (SKEW_ONE / 2);
         rb->skew[s] += (sample - rb->skew[s]) / SKEW_SMOOTH;
+        int32_t age = (ours + theirs) * (SKEW_ONE / 2);
+        rb->delay[s] += (age - rb->delay[s]) / SKEW_SMOOTH;
     }
+}
+
+/* How far to run ahead of a peer on purpose, frames * SKEW_ONE. A correction goes
+ * back as many frames as the network delay plus our lead. If one console can go
+ * back less far than the other, the other runs ahead by half the difference, but
+ * by no more than the delay: with that lead its inputs arrive just in time and
+ * the slower one has nothing left to correct. 0 between equal consoles. */
+static int32_t planned_lead(const kn_rollback *rb, int s)
+{
+    int32_t half = (rb->cfg.max_rollback - rb->cfg.peer_rollback[s]) * (SKEW_ONE / 2);
+    int32_t most = rb->delay[s] > 0 ? rb->delay[s] : 0;
+    return half > most ? most : half < -most ? -most : half;
 }
 
 int32_t kn_rb_pace_ppm(const kn_rollback *rb)
@@ -229,7 +246,7 @@ int32_t kn_rb_pace_ppm(const kn_rollback *rb)
             }
             peers = 1;
         } else {
-            sum += rb->skew[s];
+            sum += rb->skew[s] - planned_lead(rb, s);
             peers++;
         }
     }
@@ -416,6 +433,11 @@ int kn_rb_drop(kn_rollback *rb, const kn_drop_msg *d)
 uint32_t kn_rb_frame(const kn_rollback *rb) { return rb->frame; }
 uint32_t kn_rb_confirmed_frame(const kn_rollback *rb) { return rb->confirmed; }
 uint32_t kn_rb_last_depth(const kn_rollback *rb) { return rb->last_depth; }
+
+uint32_t kn_rb_pending(const kn_rollback *rb)
+{
+    return rb->first_bad < rb->frame ? rb->frame - snapshot_before(rb, rb->first_bad) : 0;
+}
 
 int kn_rb_confirmed_snapshot(const kn_rollback *rb, uint32_t *frame)
 {

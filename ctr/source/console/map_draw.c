@@ -56,10 +56,6 @@ bool map_draw(const MapInput *touch, const MapPlayers *players, bool again) {
     float update = micros(svcGetSystemTick() - start);
     if (change || again) {
         MapDrawList l = map_draw_list();
-        for (int i = 0; i < MAP_TEX_COUNT; i++) {
-            u32 row = 2u * tex_w[i];
-            if (l.from[i] < l.to[i]) GSPGPU_FlushDataCache((u8 *)tex[i].data + l.from[i] * row, (l.to[i] - l.from[i]) * row);
-        }
         video_bottom(C2D_Color32(255, 255, 255, 255));
         for (int i = 0; i < l.count; i++) draw_quad(&l.quads[i]);
         times.redraws++;

@@ -14,6 +14,7 @@
 #define HALVINGS 5  // steps of 0.39 ms
 #define LONGEST_MS 10000 // for all of it; then what is known so far has to do
 #define STUCK_MS 5000 // for one step, which takes a second at most
+#define OLD_TEXEL 0x5A2C // in the texture before the chip writes
 #define SPOT 8      // pixels in the middle that change. All else stays black: no flashing
 extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
 
@@ -49,33 +50,107 @@ static bool make(void) {
     return made;
 }
 
-// Every bit of the texture against the processor's, for both values of the alpha bit.
+// How the texture is made in order(). CHIP_FRAME is how a picture is made in play: queued in a frame, and the only
+// cache flush is the one of C3D_FrameEnd(). CHIP_EARLY is the control: it reads without waiting for the chip.
+enum { CHIP_FRAME, CHIP_ALONE, CHIP_EARLY, CHIP_WAYS };
+#define LINE_TEXELS 16 // a cache line
+
+typedef struct { u32 wrong, lines, whole, old, first, last; } Diff; // whole: lines without a right texel; old: still what was there before
+
+static Diff compare(const u16 *out, const u16 *want, u32 n, bool opaque) {
+    Diff d = {.first = n};
+    for (u32 i = 0; i < n; i += LINE_TEXELS) {
+        u32 bad = 0;
+        for (u32 k = i; k < i + LINE_TEXELS; k++) {
+            const u16 is = out[k];
+            if ((is | !opaque) == want[k]) continue;
+            bad++, d.old += is == OLD_TEXEL;
+            if (k < d.first) d.first = k;
+            d.last = k;
+        }
+        d.wrong += bad, d.lines += bad != 0, d.whole += bad == LINE_TEXELS;
+    }
+    return d;
+}
+
+static void say_diff(const char *when, const Diff *d, u32 line) { // the place in tiles of 8x8, as they lie in the texture
+    speedtest_say(false, "  %s: %lu pixels in %lu cache lines, %lu of them whole, %lu as before; tile %lu,%lu to %lu,%lu", when, d->wrong, d->lines, d->whole,
+                  d->old, d->first / 64 % (line / 8), d->first / 64 / (line / 8), d->last / 64 % (line / 8), d->last / 64 / (line / 8));
+}
+
+static u64 back_after, done_after; // CHIP_EARLY: when the call was back, and when the chip was done
+
+static void make_by_chip(int way, C3D_Tex *t, bool wide, u32 bytes, u32 all) {
+    if (way == CHIP_FRAME) {
+        C3D_FrameBegin(0);
+        picture_gx_start(ready, t, wide);
+        C3D_FrameEnd(0);
+        picture_gx_wait();
+    } else {
+        GSPGPU_FlushDataCache(ready, bytes);
+        GSPGPU_FlushDataCache(t->data, all);
+        const u64 from = svcGetSystemTick();
+        if (way == CHIP_EARLY) picture_gx_start(ready, t, wide);
+        else picture_gx(ready, t, wide);
+        back_after = since(from);
+    }
+}
+
+// Every bit of the texture against the processor's, for both values of the alpha bit. What differs is looked at again:
+// after the chip had more time and the cache was emptied once more, and after the same transfer a second time.
+//  right after more time          the program did not wait for the chip, or read an old line of the cache
+//  right after the second time    the chip read or wrote before the cache was written back
+//  wrong as before                the chip orders the pixels differently
 static void order(bool wide) {
+    static const char *const how[] = {"in a frame", "alone", "read too early"};
     const int w = wide ? APP_WIDE_W : APP_FB_W, h = wide ? APP_WIDE_H : APP_FB_H, line = wide ? VTEX_WIDE_W : VTEX_SIZE;
     const u32 bytes = wide ? GX_WIDE_BYTES : GX_CLASSIC_BYTES, all = wide ? VTEX_WIDE_W * VTEX_WIDE_H * 2 : VTEX_SIZE * VTEX_SIZE * 2;
     C3D_Tex *t = wide ? &wide_tex : &classic_tex;
     u16 *want = malloc(all), *out = t->data;
     if (!want) { speedtest_say(true, "Picture by the chip: not enough memory"); return; }
-    u32 wrong[2] = {0};
-    for (int alpha = 0; alpha < 2; alpha++) {
-        for (u32 i = 0; i < all / 2; i++) want[i] = 1, out[i] = 1; // opaque black, as video.c leaves it
-        for (u32 i = 0; i < bytes / 2; i++) ready[i] = 1;
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) {
-                u32 c = rnd() >> 8;
-                plain[y * w + x] = (u16)c;
-                ready[y * line + x] = turned(c) | alpha;
-            }
-        if (wide) video_tile_wide(plain, w, h, w, want);
-        else video_tile(plain, want), picture_gx_edges(ready);
-        GSPGPU_FlushDataCache(ready, bytes);
-        GSPGPU_FlushDataCache(out, all);
-        picture_gx(ready, t, wide);
-        GSPGPU_InvalidateDataCache(out, all);
-        for (u32 i = 0; i < all / 2; i++) wrong[alpha] += (out[i] | !alpha) != want[i];
+    for (int way = 0; way < CHIP_WAYS; way++) {
+        Diff d[2];
+        for (int alpha = 0; alpha < 2; alpha++) {
+            for (u32 i = 0; i < all / 2; i++) want[i] = 1; // opaque black, as video.c leaves it
+            for (u32 i = 0; i < bytes / 2; i++) ready[i] = 1;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++) {
+                    u32 c = rnd() >> 8;
+                    plain[y * w + x] = (u16)c;
+                    ready[y * line + x] = turned(c) | alpha;
+                }
+            if (wide) video_tile_wide(plain, w, h, w, want);
+            else video_tile(plain, want), picture_gx_edges(ready);
+            for (u32 i = 0; i < all / 2; i++) out[i] = i < bytes / 2 ? OLD_TEXEL : 1; // below the picture nothing is written
+            make_by_chip(way, t, wide, bytes, all);
+            GSPGPU_InvalidateDataCache(out, all);
+            d[alpha] = compare(out, want, all / 2, alpha);
+            picture_gx_wait(); // nothing left to wait for, except for CHIP_EARLY
+            if (!d[alpha].wrong || way == CHIP_EARLY) continue;
+            say_diff("first look", &d[alpha], line);
+            svcSleepThread(5000000);
+            GSPGPU_InvalidateDataCache(out, all);
+            Diff again = compare(out, want, all / 2, alpha);
+            say_diff("after 5 ms more", &again, line);
+            if (!again.wrong) continue;
+            make_by_chip(CHIP_ALONE, t, wide, bytes, all);
+            GSPGPU_InvalidateDataCache(out, all);
+            again = compare(out, want, all / 2, alpha);
+            say_diff("transferred again", &again, line);
+        }
+        const bool bad = d[0].wrong | d[1].wrong;
+        // The control may well be right: then the chip was faster than the reading.
+        speedtest_say(bad && way != CHIP_EARLY, "%s picture by the chip, %s: %s, %lu and %lu of %lu pixels differ", wide ? "Wide" : "Classic", how[way],
+                      !bad ? "same texture" : way == CHIP_EARLY ? "as expected" : "WRONG", d[0].wrong, d[1].wrong, all / 2);
     }
-    speedtest_say(wrong[0] | wrong[1], "%s picture by the chip: %s, %lu and %lu of %lu pixels differ", wide ? "Wide" : "Classic",
-                  wrong[0] | wrong[1] ? "WRONG" : "same texture", wrong[0], wrong[1], all / 2);
+    // Without looking at the texture: how long citro3d waits, and how long the chip needs.
+    for (int i = 0; i < 2; i++) { // the first one is sure to leave its event behind
+        const u64 from = svcGetSystemTick();
+        make_by_chip(CHIP_EARLY, t, wide, bytes, all);
+        picture_gx_wait();
+        done_after = since(from);
+    }
+    speedtest_say(false, " the library was back after %.0f us, cache flush and chip took %.0f", us(back_after), us(done_after));
     free(want);
 }
 
@@ -90,7 +165,7 @@ static void times(bool wide) {
         picture_gx(ready, t, wide);
         a = since(a), sum[0] += a;
         if (a > worst) worst = a;
-        for (int both = 1; both >= 0; both--) { // with the flush of its own, as today, and only the one that ends every frame
+        for (int both = 1; both >= 0; both--) { // with a flush of its own, and only the one that ends every frame, as in play
             a = svcGetSystemTick();
             if (wide) video_tile_wide(plain, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, t->data);
             else video_tile(plain, t->data);
@@ -145,7 +220,6 @@ static int late(int way, double work_us) {
             picture_gx(ready, &wide_tex, true);
         } else {
             video_tile_wide(plain, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, wide_tex.data);
-            GSPGPU_FlushDataCache(wide_tex.data, VTEX_WIDE_BYTES);
         }
         video_top(C2D_Color32(0, 0, 0, 255));
         static const Tex3DS_SubTexture part = {APP_WIDE_W, APP_WIDE_H, 0, 1, (float)APP_WIDE_W / VTEX_WIDE_W, 1 - (float)APP_WIDE_H / VTEX_WIDE_H};

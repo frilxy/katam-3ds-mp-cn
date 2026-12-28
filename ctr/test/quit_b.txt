@@ -1,6 +1,7 @@
 0 clean
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
@@ -11,8 +12,9 @@
 80 hold ZL+ZR+START+SELECT
 84 hold -
 95 touch 175 225
-125 touch 82 210
+125 touch 95 145
 135 wait online
 215 B
+222 B
 225 wait main
 245 START

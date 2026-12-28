@@ -102,7 +102,9 @@ void NodeHash(u32 *out) // total (2 words), then the regions
 
 #include "katam_lean.h"
 #if KATAM_LEAN
-// A whole snapshot as KatamStateSave() makes it, with its head behind it and EWRAM the short way.
+// A whole snapshot as KatamStateSave() makes it, with its head behind it, and EWRAM and video memory the short way.
+#define VRAM_AT (GBA_EWRAM_SIZE + GBA_IWRAM_SIZE + GBA_IO_SIZE + GBA_PLTT_SIZE)
+#define BEHIND (VRAM_AT + GBA_VRAM_SIZE)
 static u32 sMoved;
 static void Copy(void *dst, const void *src, u32 bytes)
 {
@@ -110,6 +112,8 @@ static void Copy(void *dst, const void *src, u32 bytes)
     memcpy(dst, src, bytes);
 }
 static struct KatamLean *Head(u8 *p) { return (void *)(p + KatamStateSize()); }
+u32 NodeLeanHead(void) { return sizeof(struct KatamLean); }
+u32 NodeLeanMissed(void) { return gKatamLeanMissed; }
 u32 NodeLeanMoved(void) { u32 n = sMoved; sMoved = 0; return n; }
 const struct KatamLean *NodeLean(void) { return &gKatamLean; }
 // Everything but EWRAM, which comes first, goes through a whole snapshot.
@@ -117,14 +121,16 @@ static u8 *Whole(void) { static u8 *p; return p = p ? p : malloc(KatamStateSize(
 void NodeLeanSave(u8 *p)
 {
     KatamStateSave(Whole());
-    memcpy(p + GBA_EWRAM_SIZE, Whole() + GBA_EWRAM_SIZE, KatamStateSize() - GBA_EWRAM_SIZE);
-    KatamLeanSave(p, Head(p), Copy);
+    memcpy(p + GBA_EWRAM_SIZE, Whole() + GBA_EWRAM_SIZE, VRAM_AT - GBA_EWRAM_SIZE);
+    memcpy(p + BEHIND, Whole() + BEHIND, KatamStateSize() - BEHIND);
+    KatamLeanSave(p, p + VRAM_AT, Head(p), Copy);
 }
 void NodeLeanLoad(const u8 *p)
 {
     memcpy(Whole(), (void *)GBA_EWRAM_BASE, GBA_EWRAM_SIZE);
     memcpy(Whole() + GBA_EWRAM_SIZE, p + GBA_EWRAM_SIZE, KatamStateSize() - GBA_EWRAM_SIZE);
+    memcpy(Whole() + VRAM_AT, (void *)GBA_VRAM_BASE, GBA_VRAM_SIZE);
     KatamStateLoad(Whole());
-    KatamLeanLoad(p, Head((u8 *)p), Copy);
+    KatamLeanLoad(p, p + VRAM_AT, Head((u8 *)p), Copy);
 }
 #endif

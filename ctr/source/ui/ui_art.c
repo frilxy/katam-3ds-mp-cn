@@ -35,6 +35,8 @@ static uint8_t picture[240 * 160];
 static uint8_t lake[LAKE_H][LAKE_W]; // the landscape, for both screens
 static bool have_lake;
 
+enum { NUMBER_W = 35 }; // the widest is P4; P1 ends three columns earlier
+
 static Pic pic(int w, int h) {
     Pic p = {(int16_t)w, (int16_t)h, pool + used};
     used += (size_t)(w * h);
@@ -169,7 +171,12 @@ static void rom_bars(void) {
     copy(&art.progress, 0, picture, 208, (Box){82, 3, 82, 18});
     for (int i = 0; i < 4; i++) {
         art_sprite(&big, ANIM_PLAYER_BARS, 7u + (unsigned)i, 0, 0, 0);
-        copy(&art.number[i], 0, picture, 208, (Box){22, 3, 33, 13});
+        copy(&art.number[i], 0, picture, 208, (Box){22, 3, NUMBER_W - 1, 13});
+    }
+    // The bar of the 4 ends without its dark edge, right before a field that covered the place in the game.
+    for (int y = 0; y < 13; y++) {
+        uint8_t *px = art.number[3].px + y * NUMBER_W + NUMBER_W - 2;
+        if (px[0] == 1) px[1] = 7;
     }
 }
 
@@ -323,7 +330,7 @@ static bool rom_fits(void) { // the table entries that are used, by the shape of
 static void sizes(void) {
     used = 0;
     art.bar = pic(BAR_CAP + 1 + BAR_END, BAR_H);
-    for (int i = 0; i < 4; i++) art.number[i] = pic(33, 13);
+    for (int i = 0; i < 4; i++) art.number[i] = pic(NUMBER_W, 13);
     for (int i = 0; i < ICONS; i++) art.head[i] = pic(HEAD_CAP + 1 + HEAD_END, HEAD_H);
     art.frame = pic(187, 64);
     art.box = pic(28, 28);

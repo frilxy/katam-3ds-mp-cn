@@ -47,7 +47,7 @@ static size_t sStride = PORT_SCREEN_W;
 static PpuPortDraw *sDraw;
 static void *sDrawUser;
 static void (*sEnd)(void);
-static uint32_t sFix, sCaptured, sImmediate;
+static uint32_t sCaptured, sImmediate;
 
 void PpuPortSetOutput(uint16_t *out, size_t stride)
 {
@@ -64,7 +64,6 @@ const uint16_t *PpuPortPicture(size_t *stride)
 
 void PpuPortSetDraw(PpuPortDraw *draw, void *user) { sDraw = draw; sDrawUser = user; }
 void PpuPortSetEnd(void (*end)(void)) { sEnd = end; }
-void PpuPortSetFixes(uint32_t fix) { sFix = fix; }
 const PpuCapture *PpuPortCapture(void)
 {
     ppu_capture_fill(&sCapture);
@@ -160,7 +159,7 @@ static void Digest(void)
 {
     ppu_capture_memory(&sCapture, (const void *)GBA_VRAM_BASE, (const void *)GBA_PLTT_BASE,
                        (const void *)GBA_OAM_BASE);
-    ppu_begin(&sFrame, sCapture.vram, sCapture.pal, sCapture.oam, sFix);
+    ppu_begin(&sFrame, sCapture.vram, sCapture.pal, sCapture.oam, 0);
     ppu_work_begin(&sWork, &sFrame);
 }
 
@@ -247,7 +246,7 @@ static void RenderFrame(void)
         if (sDraw && sDraw(&sCapture, sDrawUser))
             return;
         ppu_capture_fill(&sCapture);
-        bitmap = ppu_capture_draw(&sCapture, &sFrame, &sWork, sFix, sOut, sStride);
+        bitmap = ppu_capture_draw(&sCapture, &sFrame, &sWork, 0, sOut, sStride);
     }
     if (bitmap)
         PortUnimplemented("bitmap display mode");

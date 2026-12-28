@@ -1,5 +1,7 @@
 // The wide view may not touch the game or delay the picture.
-//   node wide_state.js state [seed] [frames]     state after every frame: wide on, wide off, not drawn
+//   node wide_state.js state [seed] [frames]     state after every frame: wide on, wide off, and most frames not drawn. Without
+//                                                a picture the list of sprites for OAM is left out (see ppu_wide_game.c), so
+//                                                there that list may differ, and OAM until the next drawn frame. SPOIL=address: see wide.js
 //   node wide_state.js rollback [seed] [frames]  a console that rolls back all the time against one that
 //                                                never does: same state, same wide picture
 //   node wide_state.js latency [seed] [presses]  a button shows in the wide picture in the same frame as
@@ -13,10 +15,11 @@
 //   node wide_state.js empty [seed] [frames]     frames without any sprite, also drawn afterwards
 //   node wide_state.js switch [seed] [frames]    the wide view on and off at any time, also between frames that
 //                                                are not drawn and replays: always the picture drawn last
+//   node wide_state.js list [seed] [frames]      frames of random sprites with and without the list for OAM, see wide_list.c
 'use strict';
-const { Wide, players, doors, tourist } = require('./wide.js');
+const { Wide, players, doors, tourist, differs } = require('./wide.js');
 const [mode, seed = 1, count = 3000] = [process.argv[2], ...process.argv.slice(3).map(Number)];
-const NO_VIDEO = 1, REPLAY = 2;
+const NO_VIDEO = 1;
 const fail = (...a) => { console.log('FAIL', ...a); process.exit(1); };
 
 function image(c) { // of the last drawn frame, as bytes, and its description
@@ -30,18 +33,33 @@ async function state() {
     for (const x of c) x.start(15, seed % 4, seed);
     const next = players(seed), tour = tourist(seed, doors(c[0])), size = c[0].m._KatamStateSize();
     const p = c.map((x) => x.save()), bytes = (i) => Buffer.from(c[i].m.HEAPU8.buffer, p[i], size);
-    let wide = 0;
+    let wide = 0, drawn = 0, left = 0;
     for (let f = 1; f <= count; f++) {
-        const k = next();
+        const k = next(), skip = f % 7 ? NO_VIDEO : 0;
         tour(c);
-        c.forEach((x, i) => { x.frame(k, 0, i === 2 ? NO_VIDEO : 0); x.save(p[i]); });
+        c.forEach((x, i) => { x.frame(k, 0, i === 2 ? skip : 0); });
+        c.forEach((x, i) => x.save(p[i]));
         wide += c[0].picture().reason === 'ok';
         if (!bytes(0).equals(bytes(1))) fail('seed', seed, 'frame', f, 'the wide view changed the state');
-        if (!bytes(0).equals(bytes(2))) fail('seed', seed, 'frame', f, 'drawing changed the state');
+        if (!skip) drawn++;
+        if (!skip && !same(image(c[0]), image(c[2]))) fail('seed', seed, 'frame', f, 'the picture after frames without one');
+        const at = differs(bytes(0), bytes(2), !skip);
+        if (at >= 0) fail('seed', seed, 'frame', f, 'drawing changed the state at snapshot offset 0x' + at.toString(16));
+        if (skip && !bytes(0).equals(bytes(2))) left++;
     }
-    console.log(`ok state: seed ${seed}, ${count} frames, ${wide} of them wide, ${size} bytes equal after each`);
+    if (!left) fail('the list was made in every frame');
+    console.log(`ok state: seed ${seed}, ${count} frames, ${wide} of them wide, ${size} bytes equal after each; ${drawn} of the third game drawn, ${left} times without the list`);
 }
 
+async function list() {
+    const c = await Wide.open(1), info = c.m._malloc(32);
+    c.start(15, 0, seed);
+    for (let i = 0; i < 60; i++) c.frame([0, 0, 0, 0], 0, 0);
+    const f = c.m._WideTestList(seed, count, info), [pictures, tiles, full, menus, many, sprites] = c.m.HEAP32.subarray(info >> 2, (info >> 2) + 6);
+    if (f) fail('seed', seed, 'frame', f, 'differs without the list');
+    if (pictures < 1000 || !tiles || !full || !menus || !many) fail('something was never tried:', pictures, tiles, full, menus, many);
+    console.log(`ok list: seed ${seed}, ${count} frames, ${sprites} sprites out of ${pictures} pictures, ${tiles} with new tiles, ${full} times all 128 places used, ${menus} menus, ${many} times more than the notes hold`);
+}
 async function rollback() {
     const a = await Wide.open(1), b = await Wide.open(1), next = players(seed), wrong = players(seed + 1000);
     const slot = seed % 4;
@@ -65,10 +83,12 @@ async function rollback() {
             // Play on with guesses, find out that they were wrong, go back, and play it again.
             a.frame(wrong(), 0, 0);
             a.load(ring[(f - back) % depth]);
-            for (let g = f - back; g < f; g++) { a.frame(keys[g], 0, NO_VIDEO | REPLAY); frames++; }
+            for (let g = f - back; g < f; g++) { a.frame(keys[g], 0, NO_VIDEO); frames++; }
         }
         if (f % 5 === 3) { // drawn after it was simulated
+            a.m._WideTestAlwaysList(1); // only here a picture is made of a frame that was simulated without one
             a.frame(keys[f], 0, NO_VIDEO);
+            a.m._WideTestAlwaysList(0);
             a.save(pa);
             a.m._WideTestRedraw();
             late++;
@@ -79,7 +99,7 @@ async function rollback() {
         b.frame(keys[f], 0, 0);
         b.save(pb);
         const x = image(a), y = image(b);
-        if (!Buffer.from(a.m.HEAPU8.buffer, pa, size).equals(Buffer.from(b.m.HEAPU8.buffer, pb, size)))
+        if (differs(Buffer.from(a.m.HEAPU8.buffer, pa, size), Buffer.from(b.m.HEAPU8.buffer, pb, size)) >= 0)
             fail('seed', seed, 'frame', f, 'state after a rollback of', back);
         if (!same(x, y)) fail('seed', seed, 'frame', f, 'picture after a rollback of', back, x.reason, y.reason);
         wide += x.reason === 'ok';
@@ -287,7 +307,7 @@ async function switching() {
             for (let i = from; i <= f; i++) {
                 a.save(ring[i % 4]);
                 if (!random(4)) set();
-                a.frame(keys[i], 0, REPLAY | (i === f && show ? 0 : NO_VIDEO));
+                a.frame(keys[i], 0, i === f && show ? 0 : NO_VIDEO);
                 if (i === f && show) drawn();
                 check('replayed');
                 replayed++;
@@ -297,4 +317,4 @@ async function switching() {
     console.log(`ok switch: seed ${seed}, ${count} frames, ${switches} switches, ${waited} frames not drawn, ${replayed} replayed; always the picture drawn last`);
 }
 
-({ state, rollback, latency, still, jump, empty, bottom, switch: switching })[mode]();
+({ state, list, rollback, latency, still, jump, empty, bottom, switch: switching })[mode]();

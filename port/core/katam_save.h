@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define KATAM_SAVE_SIZE 0x8000
+#define KATAM_SAVE_USED 4752 // the game never reads or writes what comes after
 
 typedef struct {
     bool used;       // holds progress. The game shows a file without any as 0 percent
@@ -20,6 +21,11 @@ typedef enum {
 // last: the file that the game's cursor and an online game begin with, 0 to 2; -1 if the image does not say.
 // The game never changes that number itself, so in a save of single play it is 0.
 KatamSaveKind katam_save_files(const uint8_t image[KATAM_SAVE_SIZE], KatamSaveFile out[3], int *last);
+
+// What a file has collected: opened chests and shards of the mirror. Both 0 if the file is not valid.
+#define KATAM_CHESTS 84 // the number that the game's own percentage counts with
+#define KATAM_SHARDS 8
+void katam_save_found(const uint8_t image[KATAM_SAVE_SIZE], int file, int *chests, int *shards);
 
 // Copies all progress of a file and makes dst_file the last one. Nothing else belongs to a file, and
 // nothing outside it depends on it. Every other byte of dst stays. A blank dst is formatted first, as the game does.

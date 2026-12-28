@@ -20,7 +20,10 @@ int ui_draw(const UiView *v, const MapInput *touch, float black); // both screen
 // Only the bottom one, for UI_PLAY. `again`: it showed something else before, or black is changing.
 // A new page takes some pictures to draw. Until then this draws nothing and returns UI_NOTHING.
 int ui_draw_bottom(const UiView *v, const MapInput *touch, bool again, float black);
-void ui_draw_bottom_prepare(const UiView *v); // the same page ahead of time, while something else is on the bottom screen
+// UI_OVER, each picture before the map is drawn. It draws a small part ahead of time, a larger one while something
+// waits to be seen. shown: ui_draw_over_show() has something to lay over the map.
+int ui_draw_over(const UiView *v, const MapInput *touch, bool *shown);
+void ui_draw_over_show(void);
 bool ui_draw_bottom_ready(void); // false: the page of the last ui_draw_bottom() is not complete, show what was there
 
 // On the top screen, after video_show_picture(). tag: NULL or "" = none.

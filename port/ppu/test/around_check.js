@@ -123,7 +123,7 @@ function step(r, a, b, down) {
         return most;
     };
     for (const r of small) {
-        const f = family(r), side = r.w * 8 < 416 ? Math.ceil((400 - r.w * 8) / 2 / 8) : 0, top = r.h * 8 < 288 ? Math.ceil((272 - r.h * 8) / 8) : 0;
+        const f = family(r), side = r.w * 8 < 416 ? Math.ceil((400 - r.w * 8) / 2 / 8) : 0, top = r.h * 8 < 288 ? Math.ceil((280 - r.h * 8) / 8) : 0;
         m.HEAPU16.set(r.cells.subarray(0, r.w * r.h), map >> 1);
         if (!m._AroundRoom(r.id, map, r.w, r.h)) { bad.push(`${r.id}: not in the table`); continue; }
         const inside = (x, y) => x >= 0 && x < r.w && y >= 0, own = (x, y) => r.cells[y * r.w + x];
@@ -151,7 +151,7 @@ function step(r, a, b, down) {
             if (f.across.has(n[0] + n[1]) && f.across.has(n[2] + n[3]) && f.down.has(n[0] + n[2]) && f.down.has(n[1] + n[3])) total.pairs++;
             else { total.other++; if (!ours) (note.other ??= []).push(`${x},${y}`); }
         }
-        // Where objects go behind something there must be ground, or a few pixels of the ground next to it.
+        // Where the table says ground there must be some, or a few pixels of the ground next to it.
         const solid = (x, y) => m._AroundSolid(x === r.bw - 1 ? x * 2 + 1 : x * 2, y * 2);
         for (let y = -6; y < r.bh - 2; y++) for (let x = -6; x < r.bw + 6; x++) {
             if (x >= 0 && x < r.bw && y >= 0 || !solid(x, y)) continue;

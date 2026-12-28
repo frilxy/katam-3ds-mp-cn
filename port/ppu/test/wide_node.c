@@ -11,6 +11,7 @@ static uint32_t sClassic[240 * 160 / 2], sWorld[400 * 240 / 2];
 static uint64_t sWideFrame[PPU_WIDE_FRAME_MAX / 8], sWideWork[PPU_WIDE_WORK_MAX / 8];
 static PpuWideScene sSceneCopy;
 static WidePicture sPicture;
+int PpuWideTestIsRoom(void);
 
 void WideTestInit(int on) { PpuWideInit(); PpuWideSet(on); }
 void WideTestSet(int on) { PpuWideSet(on); }
@@ -173,6 +174,9 @@ void DisplaySprite(struct Sprite *s) { if (!sNoSprites) WideDisplaySprite(s); }
 void sub_081564D8(struct Sprite *s) { if (!sNoSprites) Wide_sub_081564D8(s); }
 void WideTestNoSprites(int on) { sNoSprites = on; }
 int PpuWideTestNotes(void);
+// The list of sprites for OAM also in frames without a picture, for tests that draw such a frame afterwards.
+extern int gWideTestAlwaysList; // see ppu_wide_game.c
+void WideTestAlwaysList(int on) { gWideTestAlwaysList = on; }
 int WideTestSprites(void) { return PpuWideTestNotes(); } // in the list of the last frame
 
 // Only the background of the last wide frame. scale < 0: as it is; else that enlargement, with
@@ -208,16 +212,82 @@ extern int gWideTestGlideFrames;
 void WideTestGlide(int on, int frames) { gWideTestGlideFrames = frames; PpuGlideSet(on); }
 void WideTestGlideOffset(int kirby, int *at) { PpuGlideOffset(kirby, at, at + 1); }
 const void *WideTestRoomCells(void) { return PpuWideLastScene()->room.cell; }
-int PpuWideTestIsRoom(void);
 int WideTestIsRoom(void) { return PpuWideTestIsRoom(); }
 const void *WideTestScene(void) { return PpuWideLastScene(); }
 int WideTestSceneSize(void) { return sizeof(PpuWideScene); }
 const void *PpuWideTestNoteList(int *size, int *count, int *kept, uint32_t *frame);
 const void *WideTestNoteList(int *info) { return PpuWideTestNoteList(info, info + 1, info + 2, (uint32_t *)info + 3); }
-// Objects behind the walls. 0: nothing is cut, 1: as it should be, 2: what would be cut is left out.
-extern int gWideTestWalls;
-void WideTestWalls(int how) { gWideTestWalls = how; }
-bool PpuWideTestWall(int x, int y);
-int WideTestWall(int x, int y) { return PpuWideTestWall(x, y); } // has the wall a colour there?
+extern bool gWideTestNoPieces;
+void WideTestNoPieces(int on) { gWideTestNoPieces = on; } // the ground around small rooms is left out
+bool PpuWideTestGround(int x, int y);
+int WideTestGround(int x, int y) { return PpuWideTestGround(x, y); } // is there ground beyond the room's end?
+
+// Sprites over the ground around a room, against the rule of the GBA for its own tiles: one with the room layer's priority or a
+// smaller number is in front of it, any other behind it. The scene's sprites are laid out here once more, pixel by pixel.
+// Without colour effects, and without sprites that are turned or have 256 colours. info: pixels in front and behind, the place of
+// the first wrong one, sprites that reach there; the rows of the display do not count. Returns the number of wrong pixels, -1 without such a picture.
+static const uint16_t *Layers(uint16_t layers, uint32_t *out) {
+    sSceneCopy = *PpuWideLastScene();
+    sSceneCopy.io[0] = (uint16_t)((sSceneCopy.io[0] & ~0x1F00) | (sSceneCopy.io[0] & layers));
+    sSceneCopy.io[40] = 0;
+    ppu_wide_begin((PpuWideFrame *)sWideFrame, &sSceneCopy);
+    ppu_wide_work_begin((PpuWideWork *)sWideWork, (PpuWideFrame *)sWideFrame);
+    ppu_wide_lines((PpuWideWork *)sWideWork, (PpuWideFrame *)sWideFrame, 0, 240, (uint16_t *)out, 400);
+    return (const uint16_t *)out;
+}
+int WideTestFront(int *info) {
+    static const uint8_t size[12][2] = { { 8, 8 }, { 16, 16 }, { 32, 32 }, { 64, 64 }, { 16, 8 }, { 32, 8 }, { 32, 16 }, { 64, 32 },
+        { 8, 16 }, { 8, 32 }, { 16, 32 }, { 32, 64 } };
+    static uint32_t sAll[400 * 240 / 2], sNone[400 * 240 / 2];
+    static uint8_t first[240][400]; // priority + 1 of the sprite that shows, 8: not known
+    static uint16_t colour[240][400];
+    const PpuWideScene *s = PpuWideLastScene();
+    int wrong = 0, any = 0, room = s->io[7] & 3;
+    WidePicture p;
+    PpuWidePicture(&p);
+    info[0] = info[1] = info[2] = info[3] = 0;
+    if (p.reason != WIDE_OK || !PpuWideTestIsRoom() || (s->io[0] & 0x1800) != 0x1800) return -1;
+    memset(first, 0, sizeof first);
+    for (int i = 0; i < s->sprites; i++) {
+        const PpuWideSprite *o = &s->sprite[i];
+        int shape = o->a0 >> 14 << 2 | o->a1 >> 14, prio = o->a2 >> 10 & 3, over = 0;
+        bool odd = (o->a0 & 0x2100) != 0;
+        if (shape >= 12 || (!(o->a0 & 0x100) && (o->a0 & 0x200))) continue;
+        int w = size[shape][0], h = size[shape][1], bw = odd && o->a0 & 0x200 ? w * 2 : w, bh = odd && o->a0 & 0x200 ? h * 2 : h;
+        for (int y = 0; y < bh; y++)
+            for (int x = 0; x < bw; x++) {
+                int px = o->x + x, py = o->y + y;
+                if (px < 0 || py < 0 || px >= 400 || py >= 240) continue;
+                if (odd) { first[py][px] = 8; continue; }
+                int tx = o->a1 & 0x1000 ? w - 1 - x : x, ty = o->a1 & 0x2000 ? h - 1 - y : y;
+                uint32_t tile = ((o->a2 & 0x3FF) + (uint32_t)(ty / 8 * (w / 8) + tx / 8)) & 0x3FF;
+                if (tile >= o->tile_count) continue;
+                int c = o->tiles[tile * 32 + (uint32_t)(ty % 8 * 4 + tx % 8 / 2)] >> (tx & 1) * 4 & 15;
+                if (!c) continue;
+                over |= py >= 24 && py < 208 && PpuWideTestGround(px, py); // the display's own are above and below
+                if (first[py][px] && first[py][px] <= prio + 1) continue;
+                first[py][px] = (uint8_t)(prio + 1);
+                colour[py][px] = s->pal[256 + (o->a2 >> 12) * 16 + c] & 0x7FFF;
+            }
+        any += over;
+    }
+    info[3] = any;
+    const uint16_t *all = Layers(0x1800, sAll), *none = Layers(0x0800, sNone);
+    for (int y = 0; y < 240; y++)
+        for (int x = 0; x < 400; x++) {
+            const PpuWideTiles *t = &s->room;
+            if (!first[y][x] || first[y][x] == 8 || !PpuWideTestGround(x, y)) continue;
+            int rx = x + t->fine_x, ry = y + t->fine_y;
+            uint16_t e = t->cell[ry >> 3][rx >> 3];
+            int tx = e & 0x400 ? 7 - (rx & 7) : rx & 7, ty = e & 0x800 ? 7 - (ry & 7) : ry & 7;
+            uint32_t chars = (s->io[7] >> 2 & 3) * 0x4000u;
+            bool ground = s->io[7] & 0x80 ? s->vram[chars + (e & 0x3FFu) * 64 + (uint32_t)(ty * 8 + tx)] != 0
+                : (s->vram[chars + (e & 0x3FFu) * 32 + (uint32_t)(ty * 4 + tx / 2)] >> (tx & 1) * 4 & 15) != 0;
+            bool front = !ground || first[y][x] - 1 <= room;
+            if (ground && y >= 24 && y < 208) info[!front]++;
+            if (all[y * 400 + x] != (front ? colour[y][x] : none[y * 400 + x]) && !wrong++) info[2] = y << 16 | x;
+        }
+    return wrong;
+}
 void PpuWideTestForget(void);
 void WideTestForget(void) { PpuWideTestForget(); }

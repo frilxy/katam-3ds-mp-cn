@@ -7,6 +7,11 @@ const ROOT = path.resolve(__dirname, '../../..');
 const core = require(path.join(ROOT, 'port/core/tests/core.js'));
 const BUILD = path.join(ROOT, process.env.WIDE_BUILD || 'build/ppu/wide');
 const create = require(path.join(BUILD, 'katam-wide.js'));
+// Its function numbers are not those of build/core. The table is made when the first name is asked for.
+core.fnTable(() => {
+    const wasm = fs.readdirSync(BUILD).filter((f) => /^katam-(wide|screens)\.wasm$/.test(f)).map((f) => path.join(BUILD, f))[0], tool = path.join(ROOT, 'third_party/katam-port/tools/resolve_fnptr.py');
+    return require('child_process').execFileSync('python3', [tool, wasm, ...Array.from({ length: 4000 }, (_, i) => i + 1)], { encoding: 'latin1', maxBuffer: 1 << 26 });
+});
 const REASON = ['ok', 'off', 'room', 'screen', 'trouble'];
 
 const TOP = [0, 0, 0x02040000, 0x03008000, 0x04001000, 0x05001000, 0x06018000, 0x07001000, 0x09000000, 0x09020000];
@@ -32,7 +37,7 @@ function scan(c) {
         console.log(hits.size ? 'FAIL' : 'ok', 'memory:', calls, 'accesses,', hits.size, 'places outside');
         if (hits.size) process.exitCode = 1;
     });
-    const wasm = new WebAssembly.Module(fs.readFileSync(path.join(BUILD, 'katam-wide-scan.wasm')));
+    const wasm = new WebAssembly.Module(core.scanFile(path.join(BUILD, 'katam-wide-scan.wasm'), path.join(BUILD, 'katam-wide.wasm')));
     return { begin: () => { ready = true; }, options: { instantiateWasm: (imports, done) => {
         for (const { module, name } of WebAssembly.Module.imports(wasm)) {
             if (hooks[name]) imports[module][name] = hooks[name];
@@ -81,4 +86,23 @@ class Wide extends core.Core {
     }
     write(file, pixels, w, h, s = w) { fs.writeFileSync(file, Buffer.concat([Buffer.from(`P6\n${w} ${h}\n255\n`), this.rgb(pixels, w, h, s)])); }
 }
-module.exports = { ...core, Wide, ROOT };
+// A frame without a picture leaves out the list of sprites for OAM ("The game displays a sprite" in ppu_wide_game.c): the list,
+// the places in it, and OAM itself until the next frame with a picture. wide_unread.js proves that nothing reads them.
+const LEFT_OUT = [[0x030031C0, 0x400], [0x030035F0, 0x80]], OAM = [0x07000000, 0x400];
+function offset(at) { // in a snapshot
+    let o = 0;
+    for (const [base, size] of Object.values(core.REGION)) { if (at >= base && at < base + size) return o + at - base; o += size; }
+}
+// Whether two snapshots (Buffers) are equal but for that: the place of the first difference, or -1. drawn: the last frame had a picture, so OAM counts.
+// SPOIL=address: a control for any test, this byte of the second one is wrong.
+function differs(a, b, drawn = true) {
+    const spoil = Number(process.env.SPOIL || 0), skip = (drawn ? LEFT_OUT : [...LEFT_OUT, OAM]).map(([at, n]) => [offset(at), n]);
+    if (spoil) (b = Buffer.from(b))[offset(spoil)] ^= 1;
+    let from = 0;
+    for (const [at, n] of [...skip, [a.length, 0]]) {
+        if (a.compare(b, from, at, from, at)) { while (a[from] === b[from]) from++; return from; }
+        from = at + n;
+    }
+    return -1;
+}
+module.exports = { ...core, Wide, ROOT, LEFT_OUT, OAM, offset, differs };

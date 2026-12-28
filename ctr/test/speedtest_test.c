@@ -72,9 +72,9 @@ void app_run_frame(const uint16_t keys[APP_PLAYERS], uint8_t cpu, uint32_t flags
 static uint16_t picture[APP_FB_W * APP_FB_H], wide_picture[APP_WIDE_W * APP_WIDE_H];
 static void wide_set(bool on) { f.given_up = f.given_up && on && f.wide, f.wide = on; }
 static void get_picture(AppPicture *p) {
-    if (f.was_wide && f.middle_scenes >> f.scene & 1) *p = (AppPicture){wide_picture, MIDDLE_W, APP_FB_H, MIDDLE_W, 14, 0, APP_WIDE_OK};
-    else *p = f.was_wide ? (AppPicture){wide_picture, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, 80, 40, APP_WIDE_OK}
-                    : (AppPicture){picture, APP_FB_W, APP_FB_H, APP_FB_W, 0, 0, f.wide ? APP_WIDE_ROOM : APP_WIDE_OFF};
+    if (f.was_wide && f.middle_scenes >> f.scene & 1) *p = (AppPicture){wide_picture, MIDDLE_W, APP_FB_H, MIDDLE_W, 14, 0, APP_WIDE_OK, APP_BGR555, false};
+    else *p = f.was_wide ? (AppPicture){wide_picture, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, 80, 40, APP_WIDE_OK, APP_BGR555, false}
+                    : (AppPicture){picture, APP_FB_W, APP_FB_H, APP_FB_W, 0, 0, f.wide ? APP_WIDE_ROOM : APP_WIDE_OFF, APP_BGR555, false};
 }
 static void glide_set(bool on) { f.glide = on; }
 static void misplace(void) { CHECK(f.running); f.state ^= 0x5555; }
@@ -473,11 +473,14 @@ static void test_old(void) {
     f.frame = 10, f.replay = 1.5, f.save = 4.6, f.load = 6.5, f.save_lean = 2.3, f.load_lean = 3.2, f.wide_extra = 4;
     double secs = run_all();
     if (getenv("SHOW")) printf("%s%.0f s\n", log_text, secs);
-    CHECK(secs > 40 && secs < 120 && !renders && speedtest_line_count() < SPEED_LINES);
-    CHECK(shown("As an Old 3DS: 268 MHz, no L2 cache") && starts(0, "Classic view: not even 2 frames back fit") && starts(1, "Wide view: not even 2"));
-    CHECK(logged("AS AN OLD 3DS") && logged("rollbacks of 2, 4, 8 and 12 frames") && !logged("Old way") && !logged("For comparison") && !logged("PASS") && !logged("FAIL"));
+    CHECK(secs > 40 && secs < 130 && !renders && speedtest_line_count() < SPEED_LINES);
+    CHECK(shown("As an Old 3DS: 268 MHz, no L2 cache") && starts(0, "Classic view: up to 2 frames back fit") && starts(1, "Wide view: up to 2 "));
+    CHECK(logged("AS AN OLD 3DS") && logged("rollbacks of 2, 4, 8 and 12 frames") && !logged("Old way") && !logged("a snapshot after every frame") && !logged("PASS") && !logged("FAIL"));
     CHECK(logged("Rollback 2, classic") && logged("Rollback 4, wide") && logged("Rollback 8, classic") && logged("Rollback 12, wide"));
     CHECK(logged("Rollback 4, Rooms B, classic") && logged("Rollback 4, Rooms B, wide") && shown("Heavy rooms, 4: classic 0/3, wide 0/3"));
+    // Without a picture the new frame costs a replay and its sound: 3.2 + 4 * 1.5 + 2.3 + 1.6, and 3.2 + 6 * 1.5 + 2 * 2.3 + 1.6.
+    CHECK(logged("Rollback 2, classic, no picture 13.10 / 13.10 / 13.10 ms") && logged("Rollback 4, wide, no picture 18.40 /") && logged("Rollback 12, wide, no picture 35.00 /"));
+    CHECK(shown("Rollback 4, Rooms B, classic, no picture\t18.40 / 18.40 / 18.40") && logged("Rollback 4, Rooms B, wide, no picture 18.40 /"));
     CHECK(logged(" with 2 frames, ") && logged(" with 12\n") && logged(" clean-ups in its rollbacks of 2, 4, 8 and 12 frames: "));
     CHECK(logged("A real Old 3DS can only be slower"));
     reset();
@@ -490,8 +493,19 @@ static void test_old(void) {
     game.old = true;
     f.frame = 5, f.replay = 1, f.save = 9, f.load = 9, f.save_lean = 1, f.load_lean = 1.5, f.wide_extra = 3;
     run_all();
-    CHECK(starts(0, "Classic view: up to 4 frames back fit") && starts(1, "Wide view: up to 2 frames back fit"));
-    CHECK(shown("Heavy rooms, 4: classic 3/3, wide 0/3"));
+    // The pictures do not count: 8 is 1.5 + 10 + 3 + 1.1. With one, 4 would fit in the classic view and 2 in the wide one.
+    CHECK(starts(0, "Classic view: up to 8 frames back fit") && starts(1, "Wide view: up to 8 frames back fit"));
+    CHECK(shown("Heavy rooms, 4: classic 3/3, wide 3/3") && logged("\nFor comparison, with a picture:  4 frames back, wide: does not fit") && logged("\n 8 frames back, wide, no picture: fits, +"));
+    CHECK(logged("\n 4 frames back, Rooms B, wide, no picture: fits") && logged("\nFor comparison, with a picture:  4 frames back, Rooms B, wide: does not fit"));
+    // A New 3DS always draws.
+    reset();
+    run_all();
+    CHECK(!logged("no picture"));
+    // The state after a frame without a picture is compared too.
+    reset();
+    game.old = true, f.leaky = true;
+    run_all();
+    CHECK(starts(2, "WRONG: a replay ended"));
     reset();
     game.old = host.emulator = true;
     run_all();

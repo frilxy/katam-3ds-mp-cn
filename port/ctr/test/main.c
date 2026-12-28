@@ -130,6 +130,23 @@ static bool start(bool online, int slot, u32 seed)
     return false;
 }
 
+// The files and the reference have the GBA's colours.
+static const u16 *in_gba_colours(const AppPicture *p, const u16 *pixels)
+{
+    static u16 out[400 * 240];
+    for (int y = 0; y < p->height; y++)
+        for (int x = 0; x < p->width; x++) out[y * p->width + x] = app_bgr555(p, pixels[y * p->stride + x]) & 0x7FFF;
+    return out;
+}
+
+static const u16 *classic(void)
+{
+    AppPicture p;
+    app_picture(&p);
+    p.width = p.stride = 240, p.height = 160;
+    return in_gba_colours(&p, app_framebuffer());
+}
+
 static u32 wide_frames, drawn_frames;
 static void show(void)
 {
@@ -141,7 +158,7 @@ static void show(void)
     memset(fb, 0, 400 * 240 * 3);
     for (int x = 0; x < p.width; x++)
         for (int y = 0; y < p.height; y++) {
-            u16 c = p.pixels[y * p.stride + x];
+            u16 c = app_bgr555(&p, p.pixels[y * p.stride + x]);
             u8 *d = fb + ((x + (400 - p.width) / 2) * 240 + (239 - (240 - p.height) / 2 - y)) * 3;
             d[0] = (c >> 10 & 31) << 3, d[1] = (c >> 5 & 31) << 3, d[2] = (c & 31) << 3;
         }
@@ -187,11 +204,11 @@ static void compare(u32 n, const char *file)
         app_run_frame(k, 0, 0);
         trace_frame();
         watch_tags(frame == 0);
-        fprintf(trace, "p%lu %08lX\n", frame, fnv(app_framebuffer(), 240 * 160 * 2));
+        fprintf(trace, "p%lu %08lX\n", frame, fnv(classic(), 240 * 160 * 2));
         for (int i = 0; i < nshots; i++)
             if ((u32)shots[i] == frame) {
                 snprintf(name, sizeof name, DIR_ "shot-%lu.bin", frame);
-                write_file(name, app_framebuffer(), 240 * 160 * 2, NULL, 0);
+                write_file(name, classic(), 240 * 160 * 2, NULL, 0);
             }
         if (frame % 16 == 0) show();
         if (frame % 500 == 0) say("compare: at frame %lu", frame);
@@ -291,7 +308,7 @@ static void online(u32 n)
             else if (h[f] != v && !bad++) say("online: FIRST DIFFERENCE at frame %lu", f);
             if (f == 59 || f == n / 2 / 60 * 60 + 59 || f == n / 60 * 60 - 1) {
                 snprintf(name, sizeof name, DIR_ "online-%d-%lu.bin", slot, f);
-                write_file(name, app_framebuffer(), 240 * 160 * 2, NULL, 0);
+                write_file(name, classic(), 240 * 160 * 2, NULL, 0);
                 for (int s = 0; s < 4; s++) {
                     AppPlayerPos p;
                     bool there = app_player_pos(s, &p);
@@ -326,7 +343,7 @@ static u32 picture_sum(void)
     app_picture(&p);
     u32 h = 2166136261u ^ (u32)(p.width << 16 | p.height);
     for (int y = 0; y < p.height; y++)
-        for (int x = 0; x < p.width; x++) h = (h ^ (p.pixels[y * p.stride + x] & 0x7FFF)) * 16777619;
+        for (int x = 0; x < p.width; x++) h = (h ^ (app_bgr555(&p, p.pixels[y * p.stride + x]) & 0x7FFF)) * 16777619;
     return h;
 }
 
@@ -377,7 +394,7 @@ static void tour(int slot, u32 depth, u32 number, u32 most, bool pictures)
                 app_picture(&p);
                 say("pictures: tour %lu slot %d first differs at frame %lu: %08lX, expected %08lX, %dx%d", number, slot, f, got, sum, p.width, p.height);
                 snprintf(name, sizeof name, DIR_ "pic%lu-%d-frame.bin", number, slot);
-                write_file(name, p.pixels, (size_t)p.stride * p.height * 2, NULL, 0);
+                write_file(name, in_gba_colours(&p, p.pixels), (size_t)p.width * p.height * 2, NULL, 0);
             }
         } else if (depth) broken += checked_frame(now.keys, now.cpu, depth, slot) != 0;
         else {
@@ -520,7 +537,7 @@ static void screens(const char *part)
             app_picture(&p);
             say("screens: %s first picture differs at frame %lu: %08lX, expected %08lX, %dx%d", part, f, got, now.sum, p.width, p.height);
             snprintf(name, sizeof name, DIR_ "scr-%s-frame.bin", part);
-            write_file(name, p.pixels, (size_t)p.stride * p.height * 2, NULL, 0);
+            write_file(name, in_gba_colours(&p, p.pixels), (size_t)p.width * p.height * 2, NULL, 0);
         }
     }
     fclose(in);

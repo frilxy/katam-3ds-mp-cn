@@ -12,8 +12,9 @@
 #include "../source/menu.h"
 #include "../source/pacing.h"
 #include "../source/romread.h"
-#include "../source/savegames.h"
-#include "../source/saveinfo.h"
+#include "../source/savelist.h"
+#include "../source/dropped.h"
+#include "../source/waiting.h"
 #include "../source/savetrack.h"
 #include "../source/sha1.h"
 #include "../source/video_conv.h"
@@ -105,7 +106,7 @@ static void test_roms(void) {
         CHECK(rom_identify(r->size - 1, none, (const uint8_t *)r->code, &info) == ROM_WRONG_SIZE && info == r);
         if (!r->supported) {
             rom_message(ROM_UNSUPPORTED, r, msg, sizeof msg);
-            CHECK(strstr(msg, r->name) && strstr(msg, r->code));
+            CHECK(strstr(msg, r->name) != NULL);
         }
     }
     CHECK(supported >= 1);
@@ -631,6 +632,22 @@ static void test_pacing(void) {
         uint32_t d = late_delay_us(&l);
         CHECK(d <= LATE_MAX_US && (d == 0 || d + w + LATE_MARGIN_US <= PACE_VBLANK_US));
     }
+
+    LeftOut o = {0};
+    int row = 0, worst = 0, without = 0;
+    for (int i = 0; i < 100000; i++) {
+        int replays = i < 1000 ? 6 : i < 2000 ? 0 : (int)rnd(3); // always, never, now and then
+        leave_out_begin(&o);
+        CHECK(!o.now); // a refresh whose frame waits shows what it has
+        o.replays = replays;
+        bool out = leave_out(&o);
+        CHECK(out == o.now && (!out || replays)); // never without a rollback
+        CHECK(out || !replays || row == LEFT_OUT_MAX);
+        row = out ? row + 1 : 0, without += out;
+        if (row > worst) worst = row;
+        if (i == 999) CHECK(without >= 666 && without <= 667); // two of three
+    }
+    CHECK(worst == LEFT_OUT_MAX);
 }
 
 // Refreshes, late game frames, and an ndsp that takes 160 output samples at a
@@ -810,6 +827,12 @@ static void test_savetrack(void) {
     CHECK(offers == 5 && !savetrack_finish(&t, 5000, 5000, mem));
     savetrack_failed(&t, 5000);
     CHECK(savetrack_finish(&t, 5001, 5001, mem)); // leaving does not wait
+    // Stopped: neither a save that waits already nor a later one, and not on the way out.
+    CHECK(savetrack_poll(&t, 9000, 9000, 77, mem));
+    savetrack_stop(&t);
+    CHECK(!savetrack_poll(&t, 9001, 9001, 77, mem) && !savetrack_finish(&t, 9001, 9001, mem));
+    mem[3] ^= 0x55;
+    CHECK(!savetrack_poll(&t, 9002, 9002, 78, mem) && !savetrack_poll(&t, 9900, 9900, 78, mem) && !savetrack_finish(&t, 9900, 9900, mem));
 }
 
 // Online, the last frames before leaving are guesses. What was confirmed and is not on the card
@@ -1088,342 +1111,6 @@ static void test_over(void) {
     }
 }
 
-static void test_saveinfo(const char *dir) {
-    char text[SAVEINFO_TEXT];
-    SaveInfo a, b, c, none = {0};
-    int min;
-    CHECK(saveinfo_crc("123456789", 9) == 0xCBF43926 && saveinfo_crc("", 0) == 0);
-    const char *const tags[4] = {"Ann", NULL, "Ben", "Cleo"}, *const long_tags[4] = {"WWWWWWWWWWWW", "WWWWWWWWWWWW", "WWWWWWWWWWWW", "WWWWWWWWWWWW"};
-    char names[64];
-    saveinfo_names(names, sizeof names, tags, 4);
-    CHECK(!strcmp(names, "Ann, Ben and Cleo"));
-    saveinfo_names(names, sizeof names, tags, 1);
-    CHECK(!strcmp(names, "Ann"));
-    saveinfo_names(names, sizeof names, long_tags, 4);
-    CHECK(strlen(names) == 4 * 12 + 2 + 2 + 5);
-
-    // Text and back, with the longest history. Damage at any place is noticed or changes nothing else.
-    saveinfo_begin(&a, NULL, 0xFFFFFFFF, 1, names);
-    a.crc = 1, a.frame = UINT32_MAX, a.refused = 0xDEADBEEF;
-    for (uint32_t s = 2; s < 40; s++) {
-        saveinfo_begin(&b, &a, a.crc, s, names);
-        CHECK(b.befores == (s < 33 ? (int)s : 32) && b.before[0] == s - 1 && b.refused == 0xDEADBEEF);
-        b.crc = s, b.frame = UINT32_MAX, a = b;
-    }
-    size_t n = saveinfo_format(&a, text);
-    CHECK(n < SAVEINFO_TEXT);
-    saveinfo_parse(&b, text, n);
-    CHECK(b.ok && b.crc == a.crc && b.game == a.game && b.frame == a.frame && b.befores == 32 && !memcmp(b.before, a.before, sizeof a.before) && !strcmp(b.names, a.names));
-    for (size_t cut = 0; cut < n; cut++) {
-        saveinfo_parse(&b, text, cut);
-        CHECK(!b.ok && !b.befores);
-    }
-    for (int i = 0; i < 200000; i++) {
-        char bad[SAVEINFO_TEXT];
-        memcpy(bad, text, n);
-        for (uint32_t k = 1 + rnd(3); k--;) bad[rnd((uint32_t)n)] = (char)rnd(256);
-        saveinfo_parse(&b, bad, n);
-        CHECK(b.befores >= 0 && b.befores <= SAVEINFO_BEFORE && strlen(b.names) < sizeof b.names);
-    }
-
-    // The rules, in both directions.
-    saveinfo_begin(&a, NULL, 10, 100, "Ann and Ben"), a.crc = 11, a.frame = 5000;
-    b = a, b.crc = 12, b.frame = 5000 + 12 * 3600 + 5;
-    CHECK(saveinfo_compare(11, &a, 11, &none, &min) == SAVE_SAME);
-    CHECK(saveinfo_compare(11, &a, 12, &b, &min) == SAVE_SHARED_NEWER && min == 12);
-    CHECK(saveinfo_compare(12, &b, 11, &a, &min) == SAVE_OWN_NEWER && min == 12);
-    CHECK(saveinfo_compare(10, &none, 12, &b, &min) == SAVE_SHARED_NEWER && min == -1); // the leader left before the first save
-    saveinfo_begin(&c, &b, 12, 101, "Ben"), c.crc = 13, c.frame = 60; // the next session: the frames start again
-    CHECK(saveinfo_compare(12, &b, 13, &c, &min) == SAVE_SHARED_NEWER && min == -1 && saveinfo_compare(13, &c, 12, &b, &min) == SAVE_OWN_NEWER);
-    CHECK(saveinfo_compare(10, &none, 13, &c, &min) == SAVE_SHARED_NEWER);
-    CHECK(saveinfo_compare(11, &a, 13, &c, &min) == SAVE_UNKNOWN); // left in the middle: two continuations
-    CHECK(saveinfo_compare(12, &none, 11, &none, &min) == SAVE_UNKNOWN && saveinfo_compare(9, &none, 13, &c, &min) == SAVE_UNKNOWN);
-    a.game = b.game = 0;
-    CHECK(saveinfo_compare(11, &a, 12, &b, &min) == SAVE_UNKNOWN);
-    a.game = b.game = 100, b.frame = a.frame;
-    CHECK(saveinfo_compare(11, &a, 12, &b, &min) == SAVE_UNKNOWN);
-
-    // Continuing the shared game, with the power cut at every step: both games are always on the card.
-    char own[200], kept[200], path[220], buf[8];
-    snprintf(own, sizeof own, "%s/o.sav", dir), snprintf(kept, sizeof kept, "%s/o-kept-1.sav", dir);
-    static const char *const files[] = {"o.sav", "o.info", "o-kept-1.sav", "o-kept-1.info", "o-kept-2.sav", "o-kept-2.info"}, *const ends[] = {"", ".new", ".bak"};
-    int done = 0;
-    for (int cut = 0; cut < 32; cut++) {
-        for (int f = 0; f < 6; f++) for (int e = 0; e < 3; e++) snprintf(path, sizeof path, "%s/%s%s", dir, files[f], ends[e]), remove(path);
-        a.crc = saveinfo_crc("OWN!", 4), b.crc = saveinfo_crc("SHAR", 4);
-        CHECK(file_save(own, "OWN!", 4) && saveinfo_store(own, &a) && saveinfo_load(own, a.crc, &c) && c.frame == a.frame && !saveinfo_load(own, 5, &c) && !c.ok);
-        files_fault_after = cut;
-        bool ok = saveinfo_adopt(own, "OWN!", &a, "SHAR", &b, 4);
-        bool finished = cut == 0 || files_fault_after > 0;
-        files_fault_after = 0;
-        CHECK(file_load(own, buf, sizeof buf, &n) == FILE_OK && n == 4);
-        bool changed = !memcmp(buf, "SHAR", 4);
-        CHECK(changed || !memcmp(buf, "OWN!", 4));
-        CHECK(!ok || changed);
-        if (changed) CHECK(file_load(kept, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "OWN!", 4) && saveinfo_load(kept, a.crc, &c) && c.ok);
-        if (finished) {
-            CHECK(ok && saveinfo_load(own, b.crc, &c));
-            done++;
-        }
-    }
-    CHECK(done > 1);
-    CHECK(saveinfo_adopt(own, "SHAR", &b, "THRD", &none, 4) && file_load(kept, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "OWN!", 4)); // never replaced
-    snprintf(path, sizeof path, "%s/o-kept-2.sav", dir);
-    CHECK(file_load(path, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "SHAR", 4));
-    CHECK(!saveinfo_load(own, saveinfo_crc("THRD", 4), &c)); // the old .info does not fit any more
-
-    // A guest's saves: an older game that the session did not begin with is kept, once, wherever the power is cut.
-    done = 0;
-    for (int cut = 0; cut < 40; cut++) {
-        for (int f = 0; f < 6; f++) for (int e = 0; e < 3; e++) snprintf(path, sizeof path, "%s/%s%s", dir, files[f], ends[e]), remove(path);
-        CHECK(file_save(own, "OWN!", 4) && saveinfo_store(own, &a));
-        SaveSession one = {.base = 77, .game = 5, .names = "Ann and Ben"}, two = {.base = saveinfo_crc("NEW2", 4), .game = 6};
-        files_fault_after = cut;
-        bool ok = saveinfo_write(&one, own, "NEW1", 4, 100);
-        bool finished = cut == 0 || files_fault_after > 0;
-        files_fault_after = 0;
-        CHECK(file_load(own, buf, sizeof buf, &n) == FILE_OK && n == 4);
-        CHECK(!ok || !memcmp(buf, "NEW1", 4));
-        if (memcmp(buf, "OWN!", 4)) CHECK(file_load(kept, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "OWN!", 4) && saveinfo_load(kept, a.crc, &c));
-        done += finished;
-        CHECK(saveinfo_write(&one, own, "NEW2", 4, 200) && saveinfo_load(own, saveinfo_crc("NEW2", 4), &c)); // trying again
-        CHECK(c.game == 5 && c.frame == 200 && c.befores == 1 && c.before[0] == 77 && !strcmp(c.names, "Ann and Ben"));
-        CHECK(saveinfo_write(&two, own, "NEW3", 4, 50) && saveinfo_load(own, saveinfo_crc("NEW3", 4), &c) && c.game == 6 && c.befores == 2 && c.before[1] == 77);
-        CHECK(file_load(kept, buf, sizeof buf, &n) == FILE_OK && !memcmp(buf, "OWN!", 4));
-        if (finished) {
-            snprintf(path, sizeof path, "%s/o-kept-2.sav", dir);
-            CHECK(file_load(path, buf, sizeof buf, &n) == FILE_MISSING);
-        }
-    }
-    CHECK(done > 1);
-    CHECK(!saveinfo_adopt("/nonexistent-dir/o.sav", "OWN!", &a, "SHAR", &b, 4) && !saveinfo_store("no-ending", &a));
-    for (int f = 0; f < 6; f++) for (int e = 0; e < 3; e++) snprintf(path, sizeof path, "%s/%s%s", dir, files[f], ends[e]), remove(path);
-}
-
-// --- Saves of the game -------------------------------------------------------------------
-
-// Fills a file of an image with progress: so many rooms, both copies. 0: empty.
-static void put_file(uint8_t *im, int file, int rooms) {
-    enum { PART = 8 + 0x30C };
-    uint8_t *at = im + 24 + file * 2 * PART, *data = at + 8;
-    unsigned sum = 0;
-    memset(at, 0, PART);
-    for (int i = 0; i < rooms; i++) data[0xA0 + 2 * (8 + i) + 1] = 0x80;
-    for (int i = 0; i < 0x30C; i += 2) sum += data[i] | (unsigned)data[i + 1] << 8;
-    const unsigned head[4] = {sum & 0xFFFF, ~sum & 0xFFFF, (~sum + 1) & 0xFFFF, 0};
-    for (int i = 0; i < 4; i++) at[2 * i] = (uint8_t)head[i], at[2 * i + 1] = (uint8_t)(head[i] >> 8);
-    memcpy(at + PART, at, PART);
-}
-
-static void make_save(uint8_t *im, int a, int b, int c) {
-    memset(im, 0xFF, KATAM_SAVE_SIZE);
-    katam_save_repair(im);
-    put_file(im, 0, a), put_file(im, 1, b), put_file(im, 2, c);
-}
-
-static void spoil_file(uint8_t *im, int file) { im[24 + file * 2 * 788 + 300] ^= 0x55, im[24 + (file * 2 + 1) * 788 + 300] ^= 0x55; }
-
-static char save_dir[160];
-static void wipe_saves(void) {
-    DIR *d = opendir(save_dir);
-    char path[420];
-    for (struct dirent *e; d && (e = readdir(d)) != NULL;)
-        if (e->d_name[0] != '.') snprintf(path, sizeof path, "%s/%s", save_dir, e->d_name), remove(path);
-    if (d) closedir(d);
-}
-
-static int count_saves(const char *part) {
-    DIR *d = opendir(save_dir);
-    int n = 0;
-    for (struct dirent *e; d && (e = readdir(d)) != NULL;) n += strstr(e->d_name, part) != NULL && !strstr(e->d_name, ".new");
-    if (d) closedir(d);
-    return n;
-}
-
-static bool same_file(const char *path, const uint8_t *want) {
-    static uint8_t have[KATAM_SAVE_SIZE];
-    size_t n;
-    return file_load(path, have, sizeof have, &n) == FILE_OK && n == sizeof have && !memcmp(have, want, n);
-}
-
-static void test_savegames(const char *dir) {
-    static uint8_t own[KATAM_SAVE_SIZE], group[KATAM_SAVE_SIZE], single[KATAM_SAVE_SIZE], old[KATAM_SAVE_SIZE], out[KATAM_SAVE_SIZE], blank[KATAM_SAVE_SIZE];
-    char po[200], pg[200], ps[200], kept[SAVEINFO_PATH], path[220], news[160];
-    KatamSaveFile f[3];
-    int last;
-    snprintf(save_dir, sizeof save_dir, "%s/s", dir);
-    mkdir(save_dir, 0777);
-    snprintf(po, sizeof po, "%s/online.sav", save_dir), snprintf(pg, sizeof pg, "%s/online-guest.sav", save_dir), snprintf(ps, sizeof ps, "%s/single.sav", save_dir);
-    const SavePaths at = {po, pg, ps};
-    Saves s;
-    uint32_t refused;
-    make_save(own, 100, 0, 0), make_save(group, 150, 0, 0), make_save(single, 30, 200, 0);
-    CHECK(katam_save_finish_tutorial(own) && katam_save_finish_tutorial(group)); // as every online game begins
-    CHECK(katam_save_files(single, f, &last) == KATAM_SAVE_OK && f[0].used && f[1].percent == 27 && !f[2].used && f[2].valid);
-
-    // Nothing at all, then a console that only knows single play. Looking and hosting never change that save.
-    wipe_saves();
-    savegames_look(&at, &s);
-    CHECK(!s.own.there && !s.group.there && !s.single.there && s.last == -1 && !s.own.unreadable && !s.single.damaged);
-    CHECK(!savegames_host(&at, GAME_NEW, 0, out, &refused) && !refused && katam_save_files(out, f, &last) == KATAM_SAVE_OK && f[0].used && !f[0].percent && !f[1].used);
-    CHECK(file_save(ps, single, sizeof single));
-    savegames_look(&at, &s);
-    CHECK(s.single.there && s.last == -1);
-    CHECK(!savegames_host(&at, GAME_SINGLE, 1, out, &refused));
-    CHECK(katam_save_files(out, f, &last) == KATAM_SAVE_OK && last == 0 && f[0].percent == 27 && !f[1].used && !f[2].used); // the others get no other file
-    memcpy(blank, out, sizeof blank);
-    CHECK(katam_save_finish_tutorial(blank) && !memcmp(blank, out, sizeof blank)); // it is finished in the copy, and only there
-    CHECK(savegames_host(&at, GAME_SINGLE, 2, out, &refused) != NULL); // empty
-    CHECK(savegames_host(&at, GAME_OWN, 0, out, &refused) != NULL && savegames_host(&at, GAME_GROUP, 0, out, &refused) != NULL);
-    CHECK(same_file(ps, single) && count_saves("") == 3); // with . and ..
-
-    // Which online save was played last, by the sessions and not by a clock. Player 1 first, then as a guest.
-    SaveSession one = {.base = 1, .game = 7, .names = "Ann and Ben", .other = pg}, two = {.base = 2, .game = 8, .names = "Cleo and Ann", .other = po};
-    CHECK(saveinfo_write(&one, po, own, sizeof own, 100));
-    savegames_look(&at, &s);
-    CHECK(s.last == GAME_OWN && s.own.info.played == 1 && s.own.file[0].percent == 13);
-    CHECK(saveinfo_write(&two, pg, group, sizeof group, 50));
-    savegames_look(&at, &s);
-    CHECK(s.last == GAME_GROUP && s.group.info.played == 2 && s.order == SAVE_UNKNOWN && !s.refused);
-    SaveSession three = {.base = s.own.crc, .game = 9, .names = "Ann and Dan", .other = pg, .refused = s.group.crc};
-    own[0x7000] ^= 1;
-    CHECK(saveinfo_write(&three, po, own, sizeof own, 10));
-    savegames_look(&at, &s);
-    CHECK(s.last == GAME_OWN && s.own.info.played == 3 && s.refused);
-    // The power went between the save and its .info: that one is the last, also after the next look.
-    group[0x7000] ^= 1;
-    CHECK(file_save(pg, group, sizeof group));
-    savegames_look(&at, &s);
-    CHECK(s.last == GAME_GROUP && s.group.info.ok && s.group.info.played == 4 && !s.refused);
-    savegames_look(&at, &s);
-    CHECK(s.last == GAME_GROUP && s.group.info.played == 4);
-
-    // An own save from before that, and the group's game that began with it: it still counts as the one that goes on.
-    make_save(old, 100, 0, 0);
-    CHECK(file_save(po, old, sizeof old) && !savegames_host(&at, GAME_OWN, 0, out, &refused) && memcmp(out, old, sizeof out) != 0);
-    SaveSession on = {.base = saveinfo_crc(out, sizeof out), .game = 11, .names = "Ben and Ann", .other = po};
-    out[0x7000] ^= 1;
-    CHECK(saveinfo_write(&on, pg, out, sizeof out, 100));
-    savegames_look(&at, &s);
-    CHECK(s.order == SAVE_SHARED_NEWER && s.last == GAME_GROUP);
-    wipe_saves();
-    CHECK(file_save(ps, single, sizeof single) && file_save(po, own, sizeof own) && file_save(pg, group, sizeof group));
-    savegames_look(&at, &s);
-
-    // Going on with the group's game keeps the own one. Choosing the own one is remembered.
-    CHECK(!savegames_host(&at, GAME_OWN, 0, out, &refused) && refused == s.group.crc && !memcmp(out, own, sizeof own));
-    savegames_look(&at, &s);
-    CHECK(s.refused && count_saves("kept") == 0);
-    CHECK(!savegames_host(&at, GAME_GROUP, 0, out, &refused) && !refused && !memcmp(out, group, sizeof group) && same_file(po, group));
-    snprintf(path, sizeof path, "%s/online-kept-1.sav", save_dir);
-    CHECK(same_file(path, own));
-    CHECK(!savegames_host(&at, GAME_GROUP, 0, out, &refused) && count_saves("kept-2") == 0); // the same again keeps nothing new
-
-    // A damaged file in single play: kept first, then emptied, and the player is told which.
-    memcpy(old, single, sizeof old);
-    CHECK(savegames_repair(ps, old, news, sizeof news) && !memcmp(old, single, sizeof old) && count_saves("single-kept") == 0);
-    spoil_file(old, 1);
-    memcpy(out, old, sizeof out);
-    CHECK(savegames_repair(ps, old, news, sizeof news) && strstr(news, "File 2 of") && katam_save_files(old, f, &last) == KATAM_SAVE_OK && f[0].used && !f[1].used);
-    snprintf(path, sizeof path, "%s/single-kept-1.sav", save_dir);
-    CHECK(same_file(path, out));
-    CHECK(!savegames_repair("/nonexistent-dir/single.sav", out, news, sizeof news));
-
-    // The copy: into each file, with the power cut at every step. single.sav is always whole, the old one or the new
-    // one, and once it is the new one the old one is under its other name.
-    int done = 0;
-    for (int from = 0; from < 2; from++)
-        for (int file = 0; file < 3; file++)
-            for (int cut = 0; cut < 16; cut++) {
-                wipe_saves();
-                CHECK(file_save(po, own, sizeof own) && file_save(pg, group, sizeof group) && file_save(ps, single, sizeof single));
-                uint32_t crc = saveinfo_crc(from ? group : own, sizeof own);
-                files_fault_after = cut;
-                CopyResult res = savegames_copy(&at, from ? GAME_GROUP : GAME_OWN, crc, file, kept);
-                bool finished = cut == 0 || files_fault_after > 0;
-                files_fault_after = 0;
-                CHECK(finished == (res == COPY_DONE) || (res == COPY_DONE && !finished));
-                CHECK(file_load_exact(ps, out, sizeof out, NULL) == FILE_OK);
-                bool changed = memcmp(out, single, sizeof out) != 0;
-                CHECK(changed || res != COPY_DONE);
-                if (changed) {
-                    KatamSaveFile now[3], was[3];
-                    CHECK(katam_save_files(out, now, &last) == KATAM_SAVE_OK && last == file && now[file].percent == (from ? 20 : 13));
-                    katam_save_files(single, was, &last);
-                    for (int i = 0; i < 3; i++)
-                        if (i != file) CHECK(!memcmp(&now[i], &was[i], sizeof was[i]) && !memcmp(out + 24 + i * 1576, single + 24 + i * 1576, 1576));
-                    CHECK(!memcmp(out + 4752, single + 4752, sizeof out - 4752));
-                    snprintf(path, sizeof path, "%s/single-kept-1.sav", save_dir);
-                    CHECK(same_file(path, single));
-                }
-                if (res == COPY_DONE) CHECK(strstr(kept, "single-kept-1.sav") && count_saves("single-kept") == 1);
-                CHECK(same_file(po, own) && same_file(pg, group));
-                done += finished;
-            }
-    CHECK(done >= 12);
-
-    // What must change nothing: a damaged or replaced source, a damaged target, a card that is full at either step.
-    wipe_saves();
-    uint32_t crc = saveinfo_crc(own, sizeof own);
-    CHECK(file_save(po, own, sizeof own) && savegames_copy(&at, GAME_OWN, crc, 1, kept) == COPY_DONE && !kept[0]); // there was no save of single play
-    CHECK(file_load_exact(ps, out, sizeof out, NULL) == FILE_OK && katam_save_files(out, f, &last) == KATAM_SAVE_OK && !f[0].used && f[1].percent == 13 && !f[2].used);
-    CHECK(file_save(ps, single, sizeof single) && savegames_copy(&at, GAME_OWN, crc + 1, 1, kept) == COPY_NO_SOURCE);
-    memcpy(old, own, sizeof old), spoil_file(old, 0);
-    CHECK(file_save(po, old, sizeof old) && savegames_copy(&at, GAME_OWN, saveinfo_crc(old, sizeof old), 1, kept) == COPY_NO_SOURCE);
-    savegames_look(&at, &s);
-    CHECK(!s.own.there && s.own.damaged && s.last == -1 && same_file(ps, single) && count_saves("kept") == 0);
-    CHECK(file_save(po, own, sizeof own));
-    memset(old, 0x5A, sizeof old);
-    CHECK(file_save(ps, old, sizeof old) && savegames_copy(&at, GAME_OWN, crc, 1, kept) == COPY_DAMAGED && same_file(ps, old));
-    CHECK(file_save(ps, old, 100) && savegames_copy(&at, GAME_OWN, crc, 1, kept) == COPY_DAMAGED && count_saves("kept") == 0);
-    CHECK(file_save(ps, single, sizeof single));
-    struct rlimit before, full;
-    getrlimit(RLIMIT_FSIZE, &before);
-    full = before, full.rlim_cur = 1000;
-    setrlimit(RLIMIT_FSIZE, &full);
-    CopyResult r1 = savegames_copy(&at, GAME_OWN, crc, 1, kept);
-    setrlimit(RLIMIT_FSIZE, &before);
-    CHECK(r1 == COPY_NOT_KEPT && same_file(ps, single) && count_saves("kept") == 0);
-    // Only the second step fails, because single.sav.new cannot be made. An older kept save stays, this one goes.
-    CHECK(saveinfo_keep(ps, old, sizeof old, NULL, kept));
-    snprintf(path, sizeof path, "%s.new", ps);
-    CHECK(mkdir(path, 0777) == 0);
-    CHECK(savegames_copy(&at, GAME_OWN, crc, 1, kept) == COPY_NOT_WRITTEN && !kept[0] && same_file(ps, single) && count_saves("kept") == 1);
-    rmdir(path);
-    wipe_saves();
-
-    // A save from the network: what a console sends is taken as it is, whatever it was made from. If the game would have
-    // to repair it, or the tutorial is open, it is refused, and nothing on the card changes.
-    static uint8_t room[KATAM_SAVE_SIZE], sent[KATAM_SAVE_SIZE];
-    CHECK(file_save(po, own, sizeof own) && file_save(pg, group, sizeof group) && file_save(ps, single, sizeof single));
-    for (int from = 0; from < 4; from++) CHECK(!savegames_host(&at, (GameSource)from, from == GAME_SINGLE, sent, &refused) && savegames_ready(sent, sizeof sent, room));
-    CHECK(!savegames_ready(sent, sizeof sent - 1, room) && !savegames_ready(sent, 0, room));
-    CHECK(!savegames_ready(single, sizeof single, room)); // the tutorial
-    memset(old, 0xFF, sizeof old);
-    CHECK(!savegames_ready(old, sizeof old, room));
-    CHECK(!savegames_host(&at, GAME_OWN, 0, sent, &refused));
-    int no = 0;
-    for (int i = 0; i < 4752; i++) { // every byte the game uses
-        bool second = i < 24 ? i >= 12 : (i - 24) / 788 % 2;
-        memcpy(old, sent, sizeof old);
-        old[i] ^= (uint8_t)(1 + rnd(255));
-        memcpy(out, old, sizeof out);
-        bool ready = savegames_ready(old, sizeof old, room);
-        CHECK(ready == second && !memcmp(old, out, sizeof old)); // the game reads a second copy only if the first is bad
-        no += !ready;
-        spoil_file(old, i % 3);
-        CHECK(!savegames_ready(old, sizeof old, room));
-    }
-    CHECK(no == 4752 / 2 && same_file(ps, single) && same_file(pg, group));
-    wipe_saves();
-
-    // An online save of the wrong size is not overwritten, but set aside.
-    SaveSession four = {.base = 5, .game = 10, .names = "Ann"};
-    CHECK(file_save(pg, "short", 5) && saveinfo_write(&four, pg, group, sizeof group, 1) && same_file(pg, group) && count_saves("guest.sav.bad") == 1);
-    wipe_saves();
-    rmdir(save_dir);
-}
-
 static NifState poll_until(uint64_t *now, NifState want) {
     for (int i = 0; i < 1000 && nif_state() != want; i++) nif_poll(*now += 16);
     return nif_state();
@@ -1486,40 +1173,218 @@ static void test_stub_and_net(void) {
     nif_leave();
 }
 
+static void some_saves(SaveList *l, int count) { // the one played last has the highest number
+    memset(l, 0, sizeof *l);
+    l->count = count, l->next_id = count + 1, l->next_order = (uint32_t)count + 1;
+    for (int i = 0; i < count; i++) {
+        l->entry[i] = (SaveEntry){.id = count - i, .order = (uint32_t)(count - i), .percent = (uint8_t)(i * 7 % 101)};
+        snprintf(l->entry[i].name, sizeof l->entry[i].name, "Save %d", count - i);
+    }
+}
+
 // Screen and row, then the keys, and what is heard.
 static void test_menu_sound(void) {
     static const struct { Screen on; int row; unsigned keys; NifState net; bool can; int heard; } t[] = {
         {SCR_MAIN, 0, MK_DOWN, NIF_OFF, false, MENU_CURSOR}, {SCR_MAIN, 0, 0, NIF_OFF, false, -1},
-        {SCR_MAIN, 0, MK_A, NIF_OFF, false, MENU_START},     {SCR_MAIN, 1, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_MAIN, 0, MK_A, NIF_OFF, false, MENU_OK},        {SCR_MAIN, 1, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_MAIN, 2, MK_A, NIF_OFF, false, MENU_OK},        {SCR_MAIN, 0, MK_START, NIF_OFF, false, MENU_BACK},
         {SCR_MAIN, 0, MK_B, NIF_OFF, false, -1},             {SCR_SETTINGS, 1, MK_A, NIF_OFF, false, MENU_OK},
-        {SCR_SETTINGS, 5, MK_A, NIF_OFF, false, MENU_BACK},  {SCR_SETTINGS, 2, MK_B, NIF_OFF, false, MENU_BACK},
-        {SCR_SETTINGS, 4, MK_UP, NIF_OFF, false, MENU_CURSOR}, {SCR_LINK, 0, MK_A, NIF_OFF, false, MENU_OK},
-        {SCR_LINK, 1, MK_A, NIF_OFF, false, MENU_BACK},      {SCR_FORGET, 0, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_SETTINGS, 4, MK_A, NIF_OFF, false, MENU_BACK},  {SCR_SETTINGS, 2, MK_B, NIF_OFF, false, MENU_BACK},
+        {SCR_SETTINGS, 3, MK_UP, NIF_OFF, false, MENU_CURSOR}, {SCR_LINK, 0, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_LINK, 2, MK_A, NIF_OFF, false, MENU_BACK},      {SCR_FORGET, 0, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_FORGET, 0, MK_B, NIF_OFF, false, MENU_BACK},    {SCR_ONLINE, 0, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_MULTI, 0, MK_A, NIF_OFF, false, MENU_OK},       {SCR_MULTI, 2, MK_A, NIF_OFF, false, MENU_BACK},
+        {SCR_LOCAL, 0, MK_A, NIF_OFF, false, MENU_OK},       {SCR_LOCAL, 2, MK_A, NIF_OFF, false, MENU_BACK},
+        {SCR_NEAR, 0, MK_A, NIF_OFF, false, MENU_OK},        {SCR_NEAR, 1, MK_A, NIF_OFF, false, MENU_ERROR}, // greyed out
+        {SCR_NEAR, 2, MK_A, NIF_OFF, false, MENU_BACK},      {SCR_NEAR, 0, MK_B, NIF_OFF, false, MENU_BACK},
         {SCR_ONLINE, 1, MK_A, NIF_OFF, false, MENU_BACK},    {SCR_CONNECTING, 0, MK_B, NIF_CONNECTING, false, MENU_BACK},
         {SCR_CONNECTING, 0, 0, NIF_LOBBY, false, -1},        {SCR_CONNECTING, 0, 0, NIF_ERROR, false, -1}, // the message has its own
         {SCR_LOBBY, 0, MK_START, NIF_LOBBY, true, MENU_OK},  {SCR_LOBBY, 0, MK_START, NIF_LOBBY, false, MENU_ERROR},
-        {SCR_LOBBY, 0, 0, NIF_PLAYING, false, MENU_START},   {SCR_LOBBY, 0, MK_A, NIF_LOBBY, true, -1},
-        {SCR_LOBBY, 0, MK_DOWN, NIF_LOBBY, true, MENU_CURSOR}, {SCR_LOBBY, 0, MK_TAP, NIF_LOBBY, true, MENU_CURSOR},
-        {SCR_COPY, 2, MK_A, NIF_OFF, false, MENU_OK},        {SCR_COPY, 3, MK_A, NIF_OFF, false, MENU_BACK},
-        {SCR_COPY, 0, MK_B, NIF_OFF, false, MENU_BACK},
-        {SCR_COPY_SURE, 0, MK_A, NIF_OFF, false, MENU_BACK}, {SCR_COPY_SURE, 1, MK_A, NIF_OFF, false, MENU_OK},
-        {SCR_COPY_SURE, 1, MK_B, NIF_OFF, false, MENU_BACK}, {SCR_COPYING, 0, MK_A | MK_B, NIF_OFF, false, -1},
+        {SCR_LOBBY, 0, 0, NIF_PLAYING, false, MENU_START},   {SCR_LOBBY, 0, MK_A, NIF_LOBBY, true, MENU_OK},
+        {SCR_LOBBY, 0, MK_DOWN, NIF_LOBBY, true, -1},
+        {SCR_LOBBY, 0, MK_START, NIF_LOBBY, true, MENU_OK},
+        {SCR_SAVES, 1, MK_A, NIF_OFF, false, MENU_START},    {SCR_SAVES, 2, MK_A, NIF_OFF, false, MENU_ERROR}, // damaged
+        {SCR_SAVES, 0, MK_DOWN, NIF_OFF, false, MENU_CURSOR}, {SCR_SAVES, 0, MK_TAP, NIF_OFF, false, MENU_CURSOR},
+        {SCR_SAVES, 1, MK_X, NIF_OFF, false, MENU_OK},       {SCR_SAVES, 0, MK_X, NIF_OFF, false, -1},
+        {SCR_SAVES, 1, MK_B, NIF_OFF, false, MENU_BACK},     {SCR_SAVE_EDIT, 0, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_SAVE_EDIT, 1, MK_A, NIF_OFF, false, MENU_OK},   {SCR_SAVE_EDIT, 2, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_SAVE_EDIT, 3, MK_A, NIF_OFF, false, MENU_BACK}, {SCR_SAVE_EDIT, 0, MK_B, NIF_OFF, false, MENU_BACK},
         {SCR_MESSAGE, 0, MK_A, NIF_OFF, false, MENU_OK},     {SCR_MESSAGE, 0, MK_B, NIF_OFF, false, MENU_BACK}};
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
         Menu m;
         Config c;
         config_defaults(&c);
+        strcpy(c.tag, t[i].on == SCR_ONLINE ? "" : "Me");
         menu_init(&m);
         m.screen = t[i].on, m.cursor = t[i].row;
-        m.host = true, m.games = 2;
+        static SaveList l;
+        some_saves(&l, 2);
+        l.entry[1].damaged = true;
+        m.host = true, m.list = &l, m.save_id = m.save_edit = 2;
+        m.nears = 2, m.near[1].fit = NIF_NEAR_FULL;
         const Menu was = m;
         unsigned a = menu_update(&m, &c, t[i].keys, t[i].net, t[i].can, "Bad news.");
         int heard = menu_sound(&was, &m, &c, t[i].keys, a);
         if (heard != t[i].heard) printf("menu sound, line %zu: %d instead of %d\n", i, heard, t[i].heard);
         CHECK(heard == t[i].heard);
     }
+}
+
+static void test_menu_local(void) {
+    static const NifNear all[] = {{5, "Ann", 1, NIF_NEAR_ROM}, {6, "Ben", 2, NIF_NEAR_FITS}, {7, "Cleo", 4, NIF_NEAR_FULL}, {8, "Dora", 1, NIF_NEAR_FITS}};
+    const NifNear cleo_gone[] = {all[0], all[1], all[3]}, dora_gone[] = {all[0], all[1]};
+    Menu m;
+    Config c;
+    char text[256];
+#define DO(k, net) menu_update(&m, &c, k, net, true, "Bad news.")
+    config_defaults(&c);
+    menu_init(&m);
+    m.screen = SCR_MULTI;
+    CHECK(DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_LOCAL && DO(MK_B, NIF_OFF) == 0 && m.screen == SCR_MULTI && m.cursor == 1);
+    // Without a name both ways ask for it, and then go on.
+    CHECK(DO(MK_A, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == ACT_ASK_TAG && menu_text(&m, &c, TEXT_TAG, NULL) == 0 && m.screen == SCR_LOCAL);
+    CHECK(DO(MK_A, NIF_OFF) == ACT_ASK_TAG && menu_text(&m, &c, TEXT_TAG, "Me") == (ACT_SAVE_CONFIG | ACT_LOOK));
+    CHECK(m.screen == SCR_SAVES && DO(MK_B, NIF_OFF) == 0 && m.screen == SCR_LOCAL && m.cursor == 0 && DO(MK_A, NIF_OFF) == ACT_LOOK);
+    static SaveList l;
+    some_saves(&l, 3);
+    CHECK(DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_SAVES); // still looking
+    menu_saves(&m, &l);
+    CHECK(m.cursor == 1 && DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == ACT_CONNECT && m.save_id == 2 && !strcmp(menu_chosen(&m)->name, "Save 2"));
+    CHECK(m.way == NIF_LOCAL_HOST && m.screen == SCR_CONNECTING && DO(0, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
+    CHECK(DO(MK_B, NIF_LOBBY) == ACT_LEAVE && m.screen == SCR_LOCAL && m.cursor == 0);
+    m.cursor = 1, c.tag[0] = 0;
+    CHECK(DO(MK_A, NIF_OFF) == ACT_ASK_TAG && menu_text(&m, &c, TEXT_TAG, "Me") == ACT_SAVE_CONFIG && m.screen == SCR_NEAR && m.nears == -1 && menu_rows(&m, &c) == 1);
+    menu_near_text(&m, text, sizeof text);
+    CHECK(strstr(text, "Looking for games"));
+    menu_near(&m, all, 0);
+    CHECK(menu_rows(&m, &c) == 1 && m.cursor == 0);
+    menu_near(&m, all, 1); // only one that does not fit: the cursor stays on "Back"
+    CHECK(menu_rows(&m, &c) == 2 && m.cursor == 1);
+    menu_near(&m, all, 4);
+    CHECK(menu_rows(&m, &c) == 5 && m.cursor == 1); // on the first that fits
+    CHECK(DO(MK_DOWN, NIF_OFF) == 0 && m.cursor == 2 && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_NEAR);
+    menu_near_text(&m, text, sizeof text);
+    CHECK(strstr(text, "Cleo's game is full"));
+    menu_near(&m, all, 4);
+    CHECK(DO(MK_DOWN, NIF_OFF) == 0 && m.cursor == 3);
+    menu_near(&m, cleo_gone, 3);
+    CHECK(m.cursor == 2 && m.near[m.cursor].id == 8); // the cursor goes with its game
+    menu_near(&m, dora_gone, 2);
+    CHECK(m.cursor == 2); // it is gone: "Back", not another game
+    menu_near(&m, all, 4);
+    CHECK(m.cursor == 4);
+    CHECK(DO(MK_UP, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == ACT_CONNECT && m.way == NIF_LOCAL_JOIN && m.near_id == 8 && !strcmp(m.near_tag, "Dora"));
+    CHECK(DO(0, NIF_ERROR) == ACT_LEAVE && m.screen == SCR_MESSAGE && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_NEAR && m.nears == -1 && m.cursor == 0);
+    menu_near(&m, all, 4);
+    CHECK(m.cursor == 1 && DO(MK_A, NIF_OFF) == ACT_CONNECT && DO(0, NIF_PLAYING) == ACT_PLAY_ONLINE);
+    menu_game_over(&m, true, NULL);
+    CHECK(m.screen == SCR_NEAR && m.nears == -1 && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_LOCAL && m.cursor == 1); // the only row is "Back"
+    menu_near(&m, all, 4);
+    CHECK(m.screen == SCR_LOCAL && m.cursor == 1); // a late list changes nothing
+#undef DO
+}
+
+// The list of saves and the page about one.
+static void test_menu_saves(void) {
+    static SaveList l, n;
+    Menu m;
+    Config c;
+    char row[80];
+    config_defaults(&c);
+    menu_init(&m);
+#define DO(k, net) menu_update(&m, &c, k, net, true, "Bad news.")
+    some_saves(&l, 30);
+    CHECK(DO(MK_A, NIF_OFF) == ACT_LOOK && menu_rows(&m, &c) == 0 && DO(MK_A | MK_X | MK_UP, NIF_OFF) == 0 && m.screen == SCR_SAVES);
+    menu_saves(&m, &l);
+    CHECK(menu_rows(&m, &c) == 31 && m.cursor == 1 && !m.first && menu_save(&m, 1)->id == 30 && !menu_save(&m, 0) && !menu_save(&m, 31));
+    menu_row_text(&m, &c, 0, row, sizeof row);
+    CHECK(!strcmp(row, "New save"));
+    CHECK(DO(MK_UP, NIF_OFF) == 0 && DO(MK_UP, NIF_OFF) == 0 && m.cursor == 30 && m.first == 25); // round the end
+    for (int i = 0; i < 5; i++) CHECK(DO(MK_UP, NIF_OFF) == 0 && m.first == 25);
+    CHECK(DO(MK_UP, NIF_OFF) == 0 && m.cursor == 24 && m.first == 24 && DO(MK_START, NIF_OFF) == 0);
+    menu_scroll(&m, -100);
+    CHECK(!m.first && m.cursor == 5);
+    menu_scroll(&m, 3);
+    CHECK(m.first == 3 && m.cursor == 5);
+    menu_scroll(&m, 100);
+    CHECK(m.first == 25 && m.cursor == 25);
+    // Playing one, and back to the list, which is read again.
+    menu_row_text(&m, &c, 25, row, sizeof row);
+    CHECK(!strcmp(row, "Save 6") && DO(MK_A, NIF_OFF) == ACT_PLAY_SINGLE && m.screen == SCR_GAME && m.save_id == 6 && menu_chosen(&m)->id == 6);
+    CHECK(menu_game_over(&m, false, NULL) == ACT_LOOK && m.screen == SCR_SAVES && !m.list);
+    menu_saves(&m, &l);
+    CHECK(m.cursor == 1 && !m.first); // it comes first then
+    CHECK(DO(MK_UP, NIF_OFF) == 0 && DO(MK_X, NIF_OFF) == 0 && m.screen == SCR_SAVES && DO(MK_A, NIF_OFF) == ACT_PLAY_SINGLE && m.save_id == SAVE_NEW && !menu_chosen(&m));
+    CHECK(menu_game_over(&m, false, "Broken.") == 0 && m.screen == SCR_MESSAGE && DO(MK_A, NIF_OFF) == ACT_LOOK && m.screen == SCR_SAVES);
+    menu_saves(&m, &l);
+    // A new name.
+    m.cursor = 4;
+    CHECK(DO(MK_X, NIF_OFF) == 0 && m.screen == SCR_SAVE_EDIT && m.save_edit == 27 && m.cursor == 0 && menu_rows(&m, &c) == 4);
+    CHECK(DO(MK_A, NIF_OFF) == ACT_ASK_NAME && menu_text(&m, &c, TEXT_NAME, NULL) == 0 && m.screen == SCR_SAVE_EDIT);
+    CHECK(menu_text(&m, &c, TEXT_NAME, " a") == 0 && m.screen == SCR_MESSAGE && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_SAVE_EDIT && m.save_edit == 27);
+    CHECK(menu_text(&m, &c, TEXT_NAME, "Ann and me") == ACT_SAVE && m.save_do == SAVE_RENAME && !strcmp(m.save_name, "Ann and me"));
+    CHECK(DO(MK_A | MK_B | MK_DOWN, NIF_OFF) == 0 && m.screen == SCR_SAVE_EDIT && !m.cursor); // the card is at work
+    n = l;
+    menu_save_done(&m, &n, SAVE_DONE, 0);
+    CHECK(m.screen == SCR_SAVE_EDIT && !m.save_busy && m.list == &n);
+    // A copy: the star is on it.
+    n.count = 31, memmove(n.entry + 1, n.entry, 30 * sizeof *n.entry), n.entry[0].id = 31;
+    CHECK(DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == ACT_SAVE && m.save_do == SAVE_COPY);
+    menu_save_done(&m, &n, SAVE_DONE, 31);
+    CHECK(m.screen == SCR_SAVES && m.cursor == 1 && !m.first);
+    // Deleting needs a Yes, and the question begins on No.
+    m.cursor = 31, m.first = 26;
+    CHECK(DO(MK_X, NIF_OFF) == 0 && DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == 0 && m.ask_delete && m.ask_cursor == 1);
+    CHECK(DO(MK_A, NIF_OFF) == 0 && !m.ask_delete && m.screen == SCR_SAVE_EDIT && DO(MK_A, NIF_OFF) == 0 && DO(MK_B, NIF_OFF) == 0 && !m.ask_delete);
+    CHECK(DO(MK_A, NIF_OFF) == 0 && DO(MK_RIGHT, NIF_OFF) == 0 && DO(MK_UP, NIF_OFF) == 0 && m.ask_cursor && DO(MK_LEFT, NIF_OFF) == 0 && !m.ask_cursor && DO(MK_LEFT, NIF_OFF) == 0 && !m.ask_cursor && DO(MK_A | MK_B, NIF_OFF) == 0 && !m.ask_delete); // both at once: no
+    CHECK(DO(MK_A, NIF_OFF) == 0 && m.ask_cursor == 1 && DO(MK_LEFT, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == ACT_SAVE && m.save_do == SAVE_DELETE && m.save_edit == 1);
+    n.count = 30;
+    menu_save_done(&m, &n, SAVE_DONE, 0);
+    CHECK(m.screen == SCR_SAVES && m.cursor == 30 && m.first == 25);
+    CHECK(DO(MK_X, NIF_OFF) == 0 && DO(MK_B, NIF_OFF) == 0 && m.screen == SCR_SAVES && m.cursor == 30 && DO(MK_X, NIF_OFF) == 0);
+    m.cursor = 1;
+    CHECK(DO(MK_A, NIF_OFF) == ACT_SAVE);
+    menu_save_done(&m, &n, SAVE_NOT_WRITTEN, 0);
+    CHECK(m.screen == SCR_MESSAGE && m.message[0] && DO(MK_B, NIF_OFF) == 0 && m.screen == SCR_SAVES && m.cursor == 30);
+    // A damaged one can only be deleted.
+    n.entry[29].damaged = true;
+    CHECK(DO(MK_A, NIF_OFF) == 0 && DO(MK_X, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_SAVE_EDIT);
+    m.cursor = 1;
+    CHECK(DO(MK_A, NIF_OFF) == 0 && DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == 0 && m.ask_delete && DO(MK_B, NIF_OFF) == 0);
+    CHECK(DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_SAVES && DO(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN);
+    // No new save on a card that does not answer.
+    static const SaveList unreadable = {.unreadable = true};
+    CHECK(DO(MK_A, NIF_OFF) == ACT_LOOK);
+    menu_saves(&m, &unreadable);
+    CHECK(!m.cursor && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_SAVES);
+
+    // In a lobby, where the session goes on behind the list.
+    menu_init(&m);
+    m.screen = SCR_LOBBY, m.host = true;
+    CHECK(DO(MK_A, NIF_LOBBY) == ACT_LOOK && m.screen == SCR_SAVES && menu_in_lobby(&m));
+    menu_saves(&m, &l);
+    CHECK(DO(MK_DOWN, NIF_LOBBY) == 0 && DO(MK_A, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY && m.save_id == 29);
+    menu_row_text(&m, &c, 0, row, sizeof row);
+    CHECK(!strcmp(row, "Save 29") && DO(MK_START, NIF_LOBBY) == ACT_REQUEST_START);
+    CHECK(DO(MK_A, NIF_LOBBY) == ACT_LOOK);
+    menu_saves(&m, &l);
+    CHECK(m.cursor == 2 && DO(MK_X, NIF_LOBBY) == 0 && DO(0, NIF_LOBBY) == 0 && m.screen == SCR_SAVE_EDIT); // on the chosen one
+    m.cursor = 1;
+    CHECK(DO(MK_A, NIF_LOBBY) == ACT_SAVE);
+    n = l, n.count = 1;
+    menu_save_done(&m, &n, SAVE_NOT_READ, 0);
+    CHECK(m.screen == SCR_MESSAGE && menu_in_lobby(&m) && !m.save_id && DO(MK_A, NIF_LOBBY) == 0 && m.screen == SCR_SAVES); // the chosen one is gone
+    CHECK(DO(MK_B, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY && DO(MK_A, NIF_LOBBY) == ACT_LOOK);
+    CHECK(DO(0, NIF_ERROR) == ACT_LEAVE && m.screen == SCR_MESSAGE && !strcmp(m.message, "Bad news.") && !menu_in_lobby(&m));
+    menu_saves(&m, &l); // late answers change nothing
+    menu_save_done(&m, &l, SAVE_NOT_READ, 0);
+    CHECK(m.screen == SCR_MESSAGE && !strcmp(m.message, "Bad news.") && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
+    char date[24];
+    menu_date(1798329600, date, sizeof date);
+    CHECK(!strcmp(date, "27 Dec 2026"));
+    menu_date(0, date, sizeof date);
+    CHECK(!date[0]);
+#undef DO
 }
 
 static void test_menu(void) {
@@ -1530,14 +1395,13 @@ static void test_menu(void) {
     menu_init(&m);
 #define UP(k, net) menu_update(&m, &c, k, net, true, "Bad news.")
     CHECK(UP(MK_START, NIF_OFF) == ACT_EXIT);
-    CHECK(UP(MK_A, NIF_OFF) == ACT_PLAY_SINGLE && m.screen == SCR_GAME && UP(MK_A, NIF_OFF) == 0);
-    menu_game_over(&m, false, NULL);
-    CHECK(m.screen == SCR_MAIN);
-    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_LOOK && m.screen == SCR_SAVES && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN && m.cursor == 0);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MULTI && menu_rows(&m, &c) == 3);
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
     menu_row_text(&m, &c, 0, row, sizeof row);
     CHECK(!strcmp(row, "Enter address") && menu_rows(&m, &c) == 2); // no address to edit yet
     menu_row_text(&m, &c, 1, row, sizeof row);
-    CHECK(!strcmp(row, "Back") && UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN && m.cursor == 1);
+    CHECK(!strcmp(row, "Back") && UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MULTI && m.cursor == 0);
     CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_ASK_SERVER);
     CHECK(menu_text(&m, &c, TEXT_SERVER, "nope") == 0 && m.screen == SCR_MESSAGE);
     CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_ONLINE && m.cursor == 0);
@@ -1550,35 +1414,43 @@ static void test_menu(void) {
     CHECK(menu_text(&m, &c, TEXT_SERVER, "nope") == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE && m.cursor == 1);
     CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_SERVER && menu_text(&m, &c, TEXT_SERVER, "9.8.7.6") == ACT_SAVE_CONFIG && m.cursor == 0);
     CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_TAG); // first time: a tag is needed
-    CHECK(menu_text(&m, &c, TEXT_TAG, "Me") == (ACT_SAVE_CONFIG | ACT_CONNECT | ACT_LOOK) && m.screen == SCR_CONNECTING);
+    CHECK(menu_text(&m, &c, TEXT_TAG, "Me") == (ACT_SAVE_CONFIG | ACT_CONNECT) && m.screen == SCR_CONNECTING);
     CHECK(UP(0, NIF_CONNECTING) == 0 && UP(MK_START, NIF_CONNECTING) == 0);
     CHECK(UP(0, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
     CHECK(menu_update(&m, &c, MK_START, NIF_LOBBY, false, "") == 0);
-    CHECK(UP(MK_START, NIF_LOBBY) == 0); // the saves are not known yet
-    Saves none = {.last = -1};
+    CHECK(UP(MK_START | MK_A, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY && menu_rows(&m, &c) == 0); // a guest
     m.host = true;
+    CHECK(!m.save_id && UP(MK_START, NIF_LOBBY) == ACT_LOOK && m.screen == SCR_SAVES); // nothing is chosen by itself
+    static SaveList none = {.next_id = 1, .next_order = 1};
     menu_saves(&m, &none);
-    CHECK(m.games == 1 && m.game[0].from == GAME_NEW && UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START && UP(MK_START, NIF_STARTING) == 0);
+    CHECK(menu_rows(&m, &c) == 1 && !m.cursor && UP(MK_X, NIF_LOBBY) == 0 && UP(MK_A, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY && m.save_id == SAVE_NEW);
+    menu_row_text(&m, &c, 0, row, sizeof row);
+    CHECK(!strcmp(row, "New save") && menu_update(&m, &c, MK_START, NIF_LOBBY, false, "") == 0);
+    CHECK(UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START && UP(MK_START, NIF_STARTING) == 0);
     CHECK(UP(0, NIF_PLAYING) == ACT_PLAY_ONLINE && m.screen == SCR_GAME);
     menu_game_over(&m, true, "Lost.");
     CHECK(m.screen == SCR_MESSAGE && !strcmp(m.message, "Lost.") && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
-    CHECK(UP(MK_A, NIF_OFF) == (ACT_CONNECT | ACT_LOOK) && UP(0, NIF_ERROR) == ACT_LEAVE && !strcmp(m.message, "Bad news."));
-    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == (ACT_CONNECT | ACT_LOOK) && UP(MK_B, NIF_LOBBY) == ACT_LEAVE);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_CONNECT && UP(0, NIF_ERROR) == ACT_LEAVE && !strcmp(m.message, "Bad news."));
+    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_CONNECT && UP(MK_B, NIF_LOBBY) == ACT_LEAVE);
     CHECK(m.screen == SCR_ONLINE);
 
-    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN && m.cursor == 1); // on the row it came from
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MULTI && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN && m.cursor == 1); // on the row it came from
 
     menu_init(&m);
-    m.screen = SCR_SETTINGS, m.cursor = 4;
-    menu_row_text(&m, &c, 4, row, sizeof row);
-    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 6);
-    CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 4);
-    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN); // "Back" is still the last
     m.screen = SCR_SETTINGS, m.cursor = 3;
-    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link && menu_rows(&m, &c) == 2);
+    menu_row_text(&m, &c, 3, row, sizeof row);
+    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 5);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 3);
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN); // "Back" is still the last
+    m.screen = SCR_SETTINGS, m.cursor = 2;
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link && menu_rows(&m, &c) == 3);
     menu_row_text(&m, &c, 1, row, sizeof row);
-    CHECK(!strcmp(row, "Back")); // nothing to forget while it is off
-    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && c.mac_link && menu_rows(&m, &c) == 3);
+    CHECK(!strcmp(row, "Wireless test")); // nothing to forget while it is off
+    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_WIRELESS_TEST && m.screen == SCR_LINK && UP(MK_UP, NIF_OFF) == 0);
+    CHECK(UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && c.mac_link && menu_rows(&m, &c) == 4);
+    m.cursor = 2;
+    CHECK(UP(MK_A, NIF_OFF) == ACT_WIRELESS_TEST);
+    m.cursor = 0;
     CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_FORGET);
     CHECK(UP(MK_START | MK_UP, NIF_OFF) == 0 && m.screen == SCR_FORGET);
     CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_LINK);
@@ -1587,102 +1459,17 @@ static void test_menu(void) {
     CHECK(UP(MK_UP, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == (ACT_SAVE_CONFIG | ACT_LINK) && !c.mac_link && m.cursor < menu_rows(&m, &c));
     CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN);
 
-    // Which game the lobby starts with.
-    Saves have = {.last = GAME_OWN, .own = {.there = true, .file = {{true, true, 34}}}, .single = {.there = true, .file = {{true, true, 12}, {true, false, 0}, {true, true, 43}}}};
-    strcpy(have.own.info.names, "Ann and Ben");
-    char text[256];
-    menu_init(&m);
-    m.screen = SCR_LOBBY;
-    CHECK(UP(MK_START | MK_DOWN, NIF_LOBBY) == 0 && menu_rows(&m, &c) == 0); // a guest
-    m.host = true;
-    menu_saves(&m, &have);
-    CHECK(m.games == 4 && m.game_now == 0 && m.game[1].from == GAME_SINGLE && m.game[1].file == 0 && m.game[2].file == 2 && m.game[3].from == GAME_NEW); // no damaged one
-    menu_row_text(&m, &c, 2, row, sizeof row);
-    menu_game_text(&m, text, sizeof text);
-    CHECK(!strcmp(row, "My file 3") && !strcmp(text, "Played with Ann and Ben."));
-    CHECK(UP(MK_UP, NIF_LOBBY) == 0 && m.game_now == 3 && UP(MK_DOWN, NIF_LOBBY) == 0 && m.game_now == 0 && m.cursor == 0);
-    have.own.there = false, have.last = -1;
-    menu_saves(&m, &have);
-    CHECK(m.games == 3 && m.game_now == 1 && m.game[1].file == 2); // the one that got furthest
-    have.own.there = have.group.there = true, have.last = GAME_GROUP, have.order = SAVE_SHARED_NEWER;
-    menu_saves(&m, &have);
-    CHECK(m.games == 4 && m.game_now == 0 && m.game[0].from == GAME_GROUP);
-    menu_row_text(&m, &c, 0, row, sizeof row);
-    CHECK(!strcmp(row, "Multiplayer"));
-    have.order = SAVE_UNKNOWN; // now the player has to say it, on the same page
-    menu_saves(&m, &have);
-    menu_row_text(&m, &c, 1, row, sizeof row);
-    CHECK(m.games == 5 && m.game_now == -1 && !strcmp(row, "You joined") && UP(MK_START, NIF_LOBBY) == 0);
-    CHECK(UP(MK_DOWN, NIF_LOBBY) == 0 && m.game_now == 0 && UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START);
-    have.refused = true;
-    menu_saves(&m, &have);
-    CHECK(m.games == 5 && m.game_now == 0 && m.game[0].from == GAME_OWN);
-    m.game_failed = true; // nothing is chosen in place of a game that could not be started
-    menu_saves(&m, &have);
-    CHECK(m.game_now == -1 && UP(MK_START, NIF_LOBBY) == 0 && UP(MK_DOWN, NIF_LOBBY) == 0 && UP(MK_START, NIF_LOBBY) == ACT_REQUEST_START);
-    m.game_failed = false;
-    have.own = have.group = (SaveLook){.unreadable = true}, have.last = -1;
-    menu_saves(&m, &have);
-    menu_game_text(&m, text, sizeof text);
-    CHECK(m.game_now == -1 && strstr(text, "could not be read"));
-
-    // Copying to a file of the single player save: two pages, the second one starts on "Cancel".
-    have = (Saves){.last = GAME_GROUP, .group = {.there = true, .file = {{true, true, 34}}}, .single = {.there = true, .file = {{true, true, 12}, {true, true, 43}, {true, false, 0}}}};
-    menu_init(&m);
-    m.cursor = 2;
-    CHECK(UP(MK_A, NIF_OFF) == ACT_LOOK && m.screen == SCR_SETTINGS && UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_DOWN, NIF_OFF) == 0 && m.cursor == 2);
-    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_SETTINGS); // still looking
-    menu_saves(&m, &have);
-    CHECK(m.screen == SCR_COPY && m.cursor == 0 && menu_rows(&m, &c) == 4); // no empty one: the first
-    menu_row_text(&m, &c, 2, row, sizeof row);
-    CHECK(!strcmp(row, "File 3"));
-    menu_row_text(&m, &c, 3, row, sizeof row);
-    CHECK(!strcmp(row, "Back") && UP(MK_UP, NIF_OFF) == 0 && m.cursor == 3 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 2);
-    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 2);
-    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY && m.cursor == 0);
-    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY_SURE && m.cursor == 0 && m.copy_file == 1);
-    menu_copy_text(&m, text, sizeof text);
-    menu_row_text(&m, &c, 1, row, sizeof row);
-    CHECK(strstr(text, "file 2 (43%) will be replaced") && strstr(text, "game (34%)") && !strcmp(row, "Replace file 2"));
-    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY && m.cursor == 1); // "Cancel"
-    CHECK(UP(MK_A, NIF_OFF) == 0 && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_COPY && UP(MK_A, NIF_OFF) == 0);
-    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_COPY && m.screen == SCR_COPYING);
-    CHECK(UP(MK_A | MK_B | MK_START | MK_UP, NIF_OFF) == 0 && m.screen == SCR_COPYING); // nothing until it is done
-    menu_copied(&m, COPY_DONE, "sdmc:/3ds/katam/single-kept-1.sav");
-    CHECK(m.screen == SCR_MESSAGE && m.done && strstr(m.message, "\nsingle-kept-1.sav"));
-    CHECK(UP(MK_A, NIF_OFF) == ACT_LOOK && m.screen == SCR_SETTINGS && m.cursor == 2 && !m.saves_known);
-    have.single.file[1] = (KatamSaveFile){0};
-    menu_saves(&m, &have);
-    CHECK(m.screen == SCR_SETTINGS && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY && m.cursor == 1); // the empty one
-    CHECK(UP(MK_A, NIF_OFF) == 0);
-    menu_copy_text(&m, text, sizeof text);
-    menu_row_text(&m, &c, 1, row, sizeof row);
-    CHECK(strstr(text, "nothing will be overwritten") && !strcmp(row, "Copy to file 2"));
-    have.single.file[2] = (KatamSaveFile){.used = true}; // damaged
-    for (int k = 0; k < 6; k++) { // "Cancel" is chosen for used, empty and damaged files, also if it was the other one the last time
-        menu_saves(&m, &have);
-        m.screen = SCR_COPY, m.cursor = k % 3;
-        CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_COPY_SURE && m.copy_file == k % 3 && m.cursor == 0);
-        CHECK(UP(MK_DOWN, NIF_OFF) == 0 && m.cursor == 1 && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_COPY);
-    }
-    for (int k = 0; k <= COPY_NOT_WRITTEN; k++) {
-        menu_copied(&m, (CopyResult)k, "");
-        CHECK(m.message[0] && m.done == (k == COPY_DONE));
-    }
-    for (int k = 0; k < 5; k++) { // nothing to copy, or nowhere to put it
-        Saves bad = have;
-        if (k < 3) bad.last = -1, bad.group = (SaveLook){.unreadable = k == 1, .damaged = k == 2};
-        else bad.single = (SaveLook){.unreadable = k == 3, .damaged = k == 4};
-        menu_init(&m);
-        m.screen = SCR_SETTINGS, m.cursor = 2;
-        menu_saves(&m, &bad);
-        CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MESSAGE && !m.done && UP(MK_B, NIF_OFF) == ACT_LOOK && m.cursor == 2);
-    }
-
+    static SaveList l[2];
+    bool looking = false, saving = false;
+    int now = 0;
     bool session = false; // random use: the session never outlives its screens
     for (int i = 0; i < 1000000; i++) {
-        unsigned act = menu_update(&m, &c, rnd(3) ? 1u << rnd(5) : rnd(32),
+        unsigned act = menu_update(&m, &c, rnd(3) ? 1u << rnd(9) : rnd(512),
                                    session ? (NifState)rnd(NIF_ERROR + 1) : NIF_OFF, rnd(2), "Oh no.");
+        if (act & ACT_ASK_NAME) {
+            static const char *const names[] = {NULL, "", "Ann and me", " x", "12345678901234567", "1234567890123456"};
+            act |= menu_text(&m, &c, TEXT_NAME, names[rnd(6)]);
+        }
         if (act & (ACT_ASK_SERVER | ACT_ASK_TAG)) {
             static const char *const texts[] = {NULL, "", "1.2.3.4", "x", " x", "1.2.3.4:99", "a b", "1234567890123"};
             CHECK(!session);
@@ -1696,25 +1483,25 @@ static void test_menu(void) {
         if (act & ACT_PLAY_ONLINE) CHECK(session);
         if (m.screen == SCR_GAME) {
             CHECK(act & (ACT_PLAY_SINGLE | ACT_PLAY_ONLINE));
-            menu_game_over(&m, session, rnd(2) ? "Over." : NULL);
+            CHECK((act & ACT_PLAY_ONLINE) || m.save_id == SAVE_NEW || (m.save_id > 0 && !m.save.damaged));
+            act |= menu_game_over(&m, session, rnd(2) ? "Over." : NULL);
             session = false;
         }
-        CHECK(!(act & ACT_REQUEST_START) || (session && m.host && m.game_now >= 0 && m.game_now < m.games));
-        CHECK(!(act & ACT_COPY) || (m.saves.last >= 0 && m.copy_file >= 0 && m.copy_file < 3 && m.screen == SCR_COPYING));
-        if (m.screen == SCR_COPYING && rnd(4) == 0) menu_copied(&m, (CopyResult)rnd(COPY_NOT_WRITTEN + 1), "a/b.sav");
-        CHECK(session == (m.screen == SCR_CONNECTING || m.screen == SCR_LOBBY));
-        if (!m.saves_known && rnd(4) == 0) { // the answer to ACT_LOOK
-            Saves any = {.order = (SaveOrder)rnd(4), .refused = rnd(2)};
-            SaveLook *const looks[3] = {&any.own, &any.group, &any.single};
-            for (int l = 0; l < 3; l++) {
-                looks[l]->there = rnd(2), looks[l]->unreadable = !looks[l]->there && rnd(2), looks[l]->damaged = !looks[l]->there && rnd(2);
-                for (int f = 0; f < 3; f++) looks[l]->file[f] = (KatamSaveFile){rnd(2), rnd(2), (uint8_t)rnd(101)};
-            }
-            any.last = any.own.there ? GAME_OWN : any.group.there ? GAME_GROUP : -1;
-            menu_saves(&m, &any);
-        }
+        CHECK(!(act & ACT_REQUEST_START) || (session && m.host && m.save_id && m.screen == SCR_LOBBY));
+        CHECK(!(act & ACT_SAVE) || (m.save_busy && m.screen == SCR_SAVE_EDIT && menu_save_by(&m, m.save_edit)));
+        CHECK(!(act & ACT_SAVE) || m.save_do == SAVE_DELETE || !menu_save_by(&m, m.save_edit)->damaged);
+        CHECK(session == menu_in_lobby(&m));
+        CHECK(!(act & ACT_LOOK) || m.screen == SCR_SAVES);
+        looking |= (act & ACT_LOOK) != 0;
+        CHECK(!(act & ACT_SAVE) || !saving);
+        saving |= (act & ACT_SAVE) != 0;
+        CHECK(m.list || m.screen != SCR_SAVES || looking);
+        if (looking && rnd(4) == 0) looking = false, now = !now, some_saves(&l[now], rnd(20)), l[now].entry[2].damaged = l[now].count > 2, menu_saves(&m, &l[now]);
+        if (saving && !looking && rnd(4) == 0) saving = false, now = !now, some_saves(&l[now], rnd(20)), menu_save_done(&m, &l[now], (SaveResult)rnd(4), 1 + rnd(20));
+        if (rnd(9) == 0) menu_scroll(&m, rnd(9) - 4);
+        CHECK(m.first >= 0 && (m.screen != SCR_SAVES || (m.cursor >= m.first && m.cursor < m.first + MENU_LIST_ROWS)));
+        CHECK(!m.ask_delete || m.screen == SCR_SAVE_EDIT || menu_in_lobby(&m) == session);
         m.host = rnd(3) != 0;
-        CHECK(m.game_now >= -1 && (m.game_now <= 0 || m.game_now < MENU_GAMES));
         CHECK(m.cursor >= 0 && (m.cursor == 0 || m.cursor < menu_rows(&m, &c)));
         CHECK(!(act & ACT_FORGET) || c.mac_link);
         CHECK(m.screen != SCR_MESSAGE || m.message[0]);
@@ -1747,6 +1534,86 @@ static int tile_file(const char *in, const char *out) {
     return fclose(f) || fclose(g);
 }
 
+static void test_waiting(void) {
+    // Stutters: gaps up to a second say nothing, however many there are.
+    Waiting w = {0};
+    uint64_t ms = 5000;
+    uint32_t frame = 100;
+    for (int i = 0; i < 400; i++) {
+        ms += i % 7 ? 16 : 60 + i * 2, frame++;
+        CHECK(waiting_step(&w, ms, frame, 2, 100) == WAITING_NO);
+    }
+    // One standstill of 8 s, then the game runs on.
+    int said = 0, changes = 0, was = WAITING_NO;
+    uint64_t from = ms, came = 0, went = 0;
+    for (int i = 0; i < 900; i++) {
+        ms += 16;
+        if (ms - from > 8000) frame++;
+        int now = waiting_step(&w, ms, frame, 2, 90);
+        CHECK(now == WAITING_NO || now == 2);
+        if (now != was) changes++, *(now == 2 ? &came : &went) = ms - from;
+        was = now, said += now == 2;
+    }
+    CHECK(changes == 2 && came >= 1000 && came < 1020 && went > 8000 && went < 8500 && said > 400);
+    // While it shows, single frames or short bursts do not make it blink. A new reason has to last.
+    from = ms;
+    for (; ms - from < 1100; ms += 16) was = waiting_step(&w, ms, frame, 1, 90);
+    CHECK(was == 1);
+    for (int i = 0; i < 40; i++) {
+        frame += i % 3;
+        for (int k = 0; k < 20; k++) {
+            ms += 16;
+            CHECK(waiting_step(&w, ms, frame, i % 2 && k < 15 ? 3 : 1, 90) == 1);
+        }
+    }
+    for (int i = 0; i < 40; i++) ms += 16, was = waiting_step(&w, ms, frame, 1, 1000 + i * 16);
+    CHECK(was == WAITING_OWN);
+    for (int i = 0; i < 40; i++) ms += 16, was = waiting_step(&w, ms, frame, 1, 20);
+    CHECK(was == 1); // the own connection is back, but Ben is still missing
+    for (int i = 0; i < 30; i++) ms += 16, frame++, was = waiting_step(&w, ms, frame, 1, 20);
+    CHECK(was == WAITING_NO);
+    w = (Waiting){0}; // nobody to wait for and all is heard: nothing true to say
+    for (int i = 0; i < 200; i++) {
+        ms += 16;
+        CHECK(waiting_step(&w, ms, frame, -1, 20) == WAITING_NO);
+    }
+}
+
+static void test_dropped(void) {
+    static NifLobby l; // Ann here, Ben, Cleo; nobody in the last slot
+    static const char *const tag[3] = {"Ann", "Ben", "Cleo"};
+    Dropped d;
+    char s[160] = "";
+    for (int i = 0; i < 3; i++) l.player[i].present = true, snprintf(l.player[i].tag, sizeof l.player[i].tag, "%s", tag[i]);
+    dropped_begin(&d);
+    CHECK(people_here(&l, 8) == 7 && !dropped_news(&d, &l, 8, s, sizeof s)); // an empty slot is no news
+    CHECK(people_here(&l, 0) == 7); // before the first frame
+    l.player[1].gone = NIF_LOST;
+    CHECK(people_here(&l, 8 | 2) == 5 && dropped_news(&d, &l, 8 | 2, s, sizeof s));
+    CHECK(!strcmp(s, "Ben dropped out."));
+    CHECK(!dropped_news(&d, &l, 8 | 2, s, sizeof s)); // told once
+    l.player[2].gone = NIF_LEFT;
+    CHECK(dropped_news(&d, &l, 8 | 4 | 2, s, sizeof s) && !strcmp(s, "Cleo left."));
+    CHECK(people_here(&l, 14) == 1 && l.player[1].present); // the names stay for the save
+    dropped_begin(&d);
+    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ben dropped out.\nCleo left."));
+    // The names: free places from the start, and who is gone from the frame the mask says, whatever anybody is called.
+    for (int mask = 0; mask < 16; mask++)
+        for (int i = 0; i < 4; i++) CHECK(!strcmp(name_here(&l, (uint8_t)mask, i), i == 3 || mask >> i & 1 ? "CPU" : tag[i]));
+    strcpy(l.player[1].tag, "CPU"), dropped_begin(&d);
+    CHECK(people_here(&l, 8) == 7 && !dropped_news(&d, &l, 8, s, sizeof s) && dropped_news(&d, &l, 8 | 2, s, sizeof s) && !strcmp(s, "CPU dropped out."));
+    for (int i = 0; i < 4; i++) l.player[i].present = true, l.player[i].gone = NIF_LOST, strcpy(l.player[i].tag, "WWWWWWWWWWWW");
+    dropped_begin(&d);
+    CHECK(dropped_news(&d, &l, 6, s, sizeof s) && !strcmp(s, "WWWWWWWWWWWW dropped out.\nWWWWWWWWWWWW dropped out."));
+    dropped_begin(&d);
+    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "WWWWWWWWWWWW, WWWWWWWWWWWW\nand WWWWWWWWWWWW dropped out."));
+    for (int i = 0; i < 3; i++) strcpy(l.player[i + 1].tag, tag[i]), l.player[i + 1].gone = NIF_LEFT;
+    dropped_begin(&d);
+    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ann, Ben\nand Cleo left."));
+    l.player[2].gone = NIF_LOST, dropped_begin(&d);
+    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ann, Ben\nand Cleo are gone."));
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "--tile")) return tile_file(argv[2], argv[3]);
     if (argc != 2) return 2;
@@ -1770,10 +1637,12 @@ int main(int argc, char **argv) {
     RUN(test_savetrack_past)();
     RUN(test_files)(argv[1]);
     RUN(test_over)();
-    RUN(test_saveinfo)(argv[1]);
-    RUN(test_savegames)(argv[1]);
     RUN(test_stub_and_net)();
+    RUN(test_dropped)();
+    RUN(test_waiting)();
+    RUN(test_menu_saves)();
     RUN(test_menu)();
+    RUN(test_menu_local)();
     RUN(test_menu_sound)();
     test_link_question();
     printf("all passed, %lu checks\n", checks);

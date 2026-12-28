@@ -83,6 +83,7 @@ struct globals {
     uint32_t paused;                /* bit 0 the app, bit 1 HOME or sleep */
     uint32_t resumed;               /* +1 each time one of them ends */
     uint32_t beat, frame;           /* newest frame begun */
+    uint32_t app_free_kb;           /* from diag_free_memory */
     uint32_t misuse;                /* calls lost because no slot was free */
     /* sums from threads other than the frame thread */
     uint32_t ext_dirty, ext_time[DIAG_T_COUNT];

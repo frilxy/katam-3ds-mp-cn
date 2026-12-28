@@ -55,7 +55,7 @@ class World:
         host.setdefault("forwards", {self.port: self.server.port})
         self.host = Router(self.net, HOST, **host)
         self.public = (HOST, self.port)
-        self.homes = 0
+        self.homes = self.strays = 0
         self.clients, self.socks, self.targets, self.from_wan = [], [], [], []
 
     def close(self):
@@ -100,7 +100,13 @@ class World:
                     data, sender = s.recvfrom(2048)
                 except OSError:
                     continue
-                assert sender == self.targets[i], "a packet from an address never contacted"
+                # The system can give a socket a port that another program still sends to.
+                if sender[1] not in self.net.names and sender[1] != self.server.port:
+                    self.strays += 1
+                    continue
+                assert sender == self.targets[i], (
+                    "a packet from an address never contacted: %s, not %s; type %d, %d bytes"
+                    % (sender, self.targets[i], data[5] if len(data) > 5 else -1, len(data)))
                 self.clients[i].receive(data)
             for i, c in enumerate(self.clients):
                 if now >= frame[i]:
@@ -142,7 +148,7 @@ class World:
         gone = [p for p in (bye, silent) if p is not None]
         live = self.live()
         if gone:
-            self.run(lambda: all(set(c.cpu) >= {g.slot for g in gone} for c in live), 12,
+            self.run(lambda: all(set(c.cpu) >= {g.slot for g in gone} for c in live), 18,
                      "noticing who left")
             self.play(130)
         self.server.process.send_signal(signal.SIGINT)
@@ -449,7 +455,7 @@ def no_forwarding():
                              universal_newlines=True)
     result = w.cannot_join()
     text = check.communicate(timeout=10)[0]
-    assert check.returncode == 1 and "did not answer" in text and "not forwarded" in text, text
+    assert check.returncode == 1 and "no answer" in text and "doesn't forward" in text, text
     # The packets did reach the host's router, and stopped there.
     assert w.host.count["unsolicited"] > 40 and w.host.count["forwarded"] == 0
     assert w.host.faces == {}, "the router passed something on"
@@ -504,7 +510,7 @@ def open_port_behind_carrier_nat():
                   server_args=("--open-port", "--test-router", router.argument()))
         Router(w.net, "100.64.0.9", behind=w.host, forwards=forwards)
         end = time.monotonic() + 15
-        while "CANNOT" not in w.server.text():
+        while "CAN'T connect" not in w.server.text():
             assert time.monotonic() < end, w.server.text()
             time.sleep(0.02)
         assert forwards and "shares one public address" in w.server.text()
@@ -550,7 +556,7 @@ def server_killed():
     w.begin()
     w.play()
     w.server.process.kill()
-    w.run(lambda: all(c.failed for c in w.clients), 8, "noticing")
+    w.run(lambda: all(c.failed for c in w.clients), 18, "noticing")
     assert {c.failed for c in w.clients} == {"timed out"}
     return w, "both players timed out"
 
@@ -601,7 +607,7 @@ def c_mapping_changes():
         time.sleep(1.5)
         homes[1].remap("198.51.100.77")
         text = bots_agree(result.result())
-    assert len(w.host.faces) >= 4 and "timed out" not in w.server.text()
+    assert len(w.host.faces) >= 4 and "nothing heard" not in w.server.text()
     return w, text
 
 
@@ -617,7 +623,7 @@ def c_leaving():
         assert quits.result()[0][1] == 0 and dies.result()[0][1] == 0
     for output, _ in stay.result():
         assert output.count("is CPU from frame") >= 2, output
-    assert "timed out" in w.server.text()
+    assert "nothing heard" in w.server.text()
     return w, text
 
 

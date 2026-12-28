@@ -7,6 +7,7 @@
 #include "diag.h"
 #include "input.h"
 #include "sound.h"
+#include "uds_link.h"
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +48,7 @@ static void on_apt(APT_HookType type, void *arg) { // called inside aptMainLoop(
     }
     nif_leave(); // the network still works at this point: wait until the goodbye is out
     link_stop_within(100); // run() does the rest after waking up
+    uds_link_cut(type == APTHOOK_ONEXIT); // nothing if local wireless is off
 }
 
 #ifdef AUTOTEST
@@ -84,10 +86,10 @@ const char *network_up(unsigned user) {
             ACU_GetWifiStatus(&wifi);
             acExit();
         }
-        if (!wifi) return "The console is not connected to the internet. Check that wireless is on and set up.";
+        if (!wifi) return "No internet. Check your Wi-Fi.";
         if (!soc_mem) soc_mem = memalign(0x1000, SOC_MEM);
-        if (!soc_mem) return "Not enough memory for the network.";
-        if (R_FAILED(socInit(soc_mem, SOC_MEM))) return "The console's network service did not start. Restart the console.";
+        if (!soc_mem) return "Not enough memory. Restart the console.";
+        if (R_FAILED(socInit(soc_mem, SOC_MEM))) return "Can't use the Wi-Fi. Restart the console.";
         // Keep StreetPass and SpotPass off the radio meanwhile. Only a help, so
         // failure does not matter.
         if (R_SUCCEEDED(ndmuInit())) {
@@ -135,7 +137,21 @@ bool ask_server(char *out, size_t size, const char *current) {
     swkbdInit(&kb, SWKBD_TYPE_NUMPAD, 2, (int)size - 1);
     swkbdSetNumpadKeys(&kb, '.', ':');
     swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
-    return ask(&kb, out, size, current, "Server address, like 203.0.113.5");
+    return ask(&kb, out, size, current, "Address, like 203.0.113.5");
+}
+
+static SwkbdCallbackResult check_save_name(void *user, const char **message, const char *typed, size_t len) {
+    (void)user, (void)len;
+    return savelist_name_ok(typed, message) ? SWKBD_CALLBACK_OK : SWKBD_CALLBACK_CONTINUE;
+}
+
+bool ask_save_name(char *out, size_t size, const char *current) {
+    SwkbdState kb;
+    swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, SAVE_NAME_MAX);
+    swkbdSetFeatures(&kb, SWKBD_DEFAULT_QWERTY);
+    swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, SWKBD_FILTER_CALLBACK, 0);
+    swkbdSetFilterCallback(&kb, check_save_name, NULL);
+    return ask(&kb, out, size, current, "Save name");
 }
 
 bool ask_nametag(char *out, size_t size, const char *current) {
@@ -144,7 +160,7 @@ bool ask_nametag(char *out, size_t size, const char *current) {
     swkbdSetFeatures(&kb, SWKBD_DEFAULT_QWERTY);
     swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, SWKBD_FILTER_CALLBACK, 0);
     swkbdSetFilterCallback(&kb, check_tag, NULL);
-    return ask(&kb, out, size, current, "Nametag, 1 to 12 letters");
+    return ask(&kb, out, size, current, "Your name");
 }
 
 // --- SD writes --------------------------------------------------------------
@@ -155,13 +171,12 @@ static bool busy, quit; // atomic
 static const char *job_path, *failed; // failed: atomic
 static void *job_data;
 static size_t job_len, job_cap;
-static SaveSession *job_session; // NULL: an ordinary file
-static uint32_t job_frame;
+static SaveEntry job_save; // id 0: an ordinary file. Else job_path is the folder of the saves
 static void (*job_work)(void *); // NULL: a file to write
 static void *job_arg;
 
 static bool write_job(void) {
-    return job_session ? saveinfo_write(job_session, job_path, job_data, job_len, job_frame) : file_save(job_path, job_data, job_len);
+    return job_save.id ? savelist_write(job_path, &job_save, job_data) : file_save(job_path, job_data, job_len);
 }
 
 static void writer(void *arg) {
@@ -185,8 +200,9 @@ static void writer(void *arg) {
             if (!ok) __atomic_store_n(&failed, job_path, __ATOMIC_RELEASE);
             __atomic_store_n(&busy, false, __ATOMIC_RELEASE);
         }
-        if (__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) return;
+        if (__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) break;
     }
+    diag_thread_done();
 }
 
 bool writer_init(void) {
@@ -200,9 +216,7 @@ bool writer_init(void) {
     return thread != NULL;
 }
 
-bool writer_submit(const char *path, const void *data, size_t len) { return writer_submit_save(path, data, len, NULL, 0); }
-
-bool writer_submit_save(const char *path, const void *data, size_t len, SaveSession *s, uint32_t frame) {
+static bool submit(const char *path, const void *data, size_t len, const SaveEntry *e) {
     if (!thread || __atomic_load_n(&busy, __ATOMIC_ACQUIRE) || __atomic_load_n(&failed, __ATOMIC_ACQUIRE)) return false;
     if (len > job_cap) {
         void *p = realloc(job_data, len);
@@ -212,14 +226,17 @@ bool writer_submit_save(const char *path, const void *data, size_t len, SaveSess
     }
     memcpy(job_data, data, len);
     job_path = path;
-    job_session = s;
-    job_frame = frame;
+    job_save = e ? *e : (SaveEntry){0};
     job_len = len;
     job_work = NULL;
     __atomic_store_n(&busy, true, __ATOMIC_RELEASE);
     LightEvent_Signal(&wake);
     return true;
 }
+
+bool writer_submit(const char *path, const void *data, size_t len) { return submit(path, data, len, NULL); }
+
+bool writer_submit_save(const char *dir, const SaveEntry *e, const void *data) { return submit(dir, data, KATAM_SAVE_SIZE, e); }
 
 bool writer_run(void (*work)(void *), void *arg) {
     if (!thread) { // no memory for it at the start

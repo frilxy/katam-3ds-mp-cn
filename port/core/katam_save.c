@@ -22,7 +22,7 @@ enum {
     STORY_HUB = 300,       // the tutorial and the first cutscene are over
     STORY_WON = 9999,
 };
-_Static_assert(USED_AREA == 4752, "layout");
+_Static_assert(USED_AREA == KATAM_SAVE_USED, "layout");
 
 static unsigned get16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
 static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -106,6 +106,16 @@ KatamSaveKind katam_save_files(const uint8_t image[KATAM_SAVE_SIZE], KatamSaveFi
         out[i].percent = file ? (uint8_t)percent(file + CHECK) : 0;
     }
     return what;
+}
+
+void katam_save_found(const uint8_t image[KATAM_SAVE_SIZE], int file, int *chests, int *shards)
+{
+    const uint8_t *part = file < 0 || file > 2 ? NULL : pick(image + file_at(file), FILE_PART);
+
+    *chests = part ? bits(part + CHECK + CHESTS, 16) : 0;
+    *shards = part ? bits(part + CHECK + SHARDS, 1) : 0;
+    if (*chests > KATAM_CHESTS)
+        *chests = KATAM_CHESTS;
 }
 
 static void write_head(uint8_t *image, unsigned unused, int last)

@@ -1,20 +1,29 @@
+0 title
 35 route natural.txt
 50 A
-51 wait game
-7300 shot game played
-7310 hold ZL+ZR+START+SELECT
-7314 hold -
-7330 touch 175 225
-7370 touch 82 210
-7380 wait main
-7400 route route2.txt
-7420 A
-7421 wait game
-8700 stats
-8702 hold ZL+ZR+START+SELECT
-8706 hold -
-8720 touch 175 225
-8750 touch 82 210
-8760 wait main
-8800 shot main end
-8810 START
+51 wait saves
+59 A
+60 wait game
+7309 shot game played
+7319 hold ZL+ZR+START+SELECT
+7323 hold -
+7339 touch 175 225
+7379 touch 95 145
+7389 wait saves
+7399 B
+7400 wait main
+7420 route route2.txt
+7440 A
+7441 wait saves
+7449 A
+7450 wait game
+8729 stats
+8731 hold ZL+ZR+START+SELECT
+8735 hold -
+8749 touch 175 225
+8779 touch 95 145
+8789 wait saves
+8799 B
+8800 wait main
+8840 shot main end
+8850 START

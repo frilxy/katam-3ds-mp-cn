@@ -1,21 +1,27 @@
 0 ending 919 6 3
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
-50 START
-60 wait game
-1300 shot game 40_last_fight
-2600 shot game 41_won
-5000 shot game 42_after
-8000 shot game 43_credits
-11000 shot game 44_last
-12800 wait message
-12820 shot message 45_over
-12830 A
-12840 wait online
-12850 shot online 46_menu
-12860 B
-12870 wait main
-12880 START
+50 A
+51 wait saves
+59 A
+60 wait lobby
+75 START
+85 wait game
+1325 shot game 40_last_fight
+2625 shot game 41_won
+5025 shot game 42_after
+8025 shot game 43_credits
+11025 shot game 44_last
+12825 wait message
+12845 shot message 45_over
+12855 A
+12865 wait online
+12875 shot online 46_menu
+12885 B
+12892 B
+12895 wait main
+12905 START

@@ -5,7 +5,6 @@
 #ifdef AUTOTEST
 #include "../menu.h"
 #endif
-#include <fcntl.h>
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -126,7 +125,7 @@ void old3ds_begin(void) {
     mkdir("sdmc:/3ds/katam", 0777);
     remove(BEFORE);
     rename(LOG, BEFORE);
-    old3ds_log("The test on an Old 3DS. Milliseconds since the start; a step that has begun and is not done is where it stopped.");
+    old3ds_log("On an Old 3DS. Milliseconds since the start; a step that has begun and is not done is where it stopped.");
     say_console();
     aptHook(&cookie, on_apt, NULL);
 }
@@ -141,7 +140,7 @@ void old3ds_end(const char *how) {
 void old3ds_plain_page(const char *code, const char *text, const char *file) {
     old3ds_log("PAGE %s: %s", code, text);
     consoleInit(GFX_TOP, NULL);
-    printf("\n\n  The test cannot go on.\n\n  Code %s\n\n  %s\n\n  Please send the file from the SD card:\n\n  /3ds/katam/%s\n\n  START: quit\n", code, text, file);
+    printf("\n\n  The game can't go on.\n\n  Code %s\n\n  %s\n\n  Details are in this file on the SD card:\n\n  /3ds/katam/%s\n\n  START: Quit\n", code, text, file);
     for (;;) { // no aptMainLoop(): the caller may not be the main thread. Whoever comes here can only quit
         gspWaitForVBlank();
         input_scan();
@@ -163,36 +162,6 @@ bool old3ds_pretend(const char *code) {
     return !strcmp(s, code);
 }
 #endif
-
-// --- SD card ----------------------------------------------------------------------
-
-static void read_in(const char *path, u8 *to, size_t piece) {
-    size_t all = 0;
-    double worst = 0;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        old3ds_log("SD card: %s cannot be opened", path);
-        return;
-    }
-    u64 start = svcGetSystemTick();
-    while (all < 4u << 20 && ms_since(start) < 3000) {
-        u64 a = svcGetSystemTick();
-        ssize_t n = read(fd, to + all, piece);
-        if (n <= 0) break;
-        double ms = ms_since(a);
-        if (ms > worst) worst = ms;
-        all += (size_t)n;
-    }
-    double ms = ms_since(start);
-    close(fd);
-    old3ds_log("SD card, pieces of %u KB: %u KB in %.0f ms, %.2f MB a second; slowest piece %.0f ms", (unsigned)(piece >> 10), (unsigned)(all >> 10), ms,
-               ms > 0 ? (double)all / 1048.576 / ms : 0, worst);
-}
-
-void old3ds_card_speed(const char *path, void *to) {
-    read_in(path, to, 64 << 10);
-    read_in(path, to, 1 << 20);
-}
 
 // --- Play ---------------------------------------------------------------------------
 

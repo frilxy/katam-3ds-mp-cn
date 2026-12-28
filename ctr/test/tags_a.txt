@@ -1,36 +1,42 @@
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
 44 shot lobby 30_lobby
 50 route online_a.txt
-70 START
-80 wait game
-1200 shot game 31_online_wide
-1210 X
-1240 shot game 32_online_big
-1250 X
-1280 shot game 33_online_small
-1290 X
-1400 hold ZL+ZR+START+SELECT
-1404 hold -
-1440 shot game 34_log
-1445 touch 140 225
-1470 shot game 35_leave_from_log
-1475 touch 238 210
-1500 touch 140 225
-1530 shot game 36_still_asking
-1535 touch 238 210
-1560 hold ZL+ZR+START+SELECT
-1564 hold -
-1600 shot game 37_map_again
-3600 stats
-3610 hold ZL+ZR+START+SELECT
-3614 hold -
-3640 touch 140 225
-3680 touch 82 210
-3690 wait online
-3770 B
-3780 wait main
-3790 START
+70 A
+71 wait saves
+79 A
+80 wait lobby
+95 START
+105 wait game
+1225 shot game 31_online_wide
+1235 picture classic_1.5x
+1265 shot game 32_online_big
+1275 picture classic_1x
+1305 shot game 33_online_small
+1315 picture wide
+1425 hold ZL+ZR+START+SELECT
+1429 hold -
+1465 shot game 34_log
+1470 touch 140 225
+1495 shot game 35_leave_from_log
+1500 touch 215 145
+1525 touch 140 225
+1555 shot game 36_still_asking
+1560 touch 215 145
+1585 hold ZL+ZR+START+SELECT
+1589 hold -
+1625 shot game 37_map_again
+3625 stats
+3635 hold ZL+ZR+START+SELECT
+3639 hold -
+3665 touch 140 225
+3705 touch 95 145
+3715 wait online
+3795 B
+3802 B
+3805 wait main
+3815 START

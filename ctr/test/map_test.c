@@ -306,6 +306,47 @@ static void drag(int x, int y, int dx, int dy, int steps) {
     for (int i = 0; i <= steps; i++) frame(&(MapInput){true, (int16_t)(x + dx * i), (int16_t)(y + dy * i)}, &one);
 }
 
+static bool door(int x0, int y0, int x1, int y1) { // down at one place, up at another
+    bool early = false;
+    for (int i = 0; i < 4; i++) frame(&(MapInput){true, (int16_t)x0, (int16_t)y0}, &one), early |= map_leave_tapped();
+    for (int i = 0; i < 4; i++) frame(&(MapInput){true, (int16_t)x1, (int16_t)y1}, &one), early |= map_leave_tapped();
+    CHECK(!early); // on release only
+    int said = 0; // a finger that is lost for a moment has not lifted, so this takes a few frames
+    for (int i = 0; i < 8; i++) frame(NULL, &one), said += map_leave_tapped();
+    CHECK(said < 2);
+    return said;
+}
+
+static void test_door(void) {
+    for (int view = 0; view < 4; view++) { // near, far, the world, and without bars
+        use(1);
+        m.far = view == 1;
+        if (view == 2) m.wanted = (View){VIEW_WORLD, 0}, m.alone = 1000;
+        if (view == 3) memset(ram, 0, RAM), map_reset();
+        frames(view == 3 ? 140 : 40, &one);
+        CHECK(m.shown.kind == (view == 2 ? VIEW_WORLD : view == 3 ? VIEW_IDLE : VIEW_AREA));
+        const int mx = LIST_W + BTN_W / 2, my = BTN_Y + BAR_H / 2;
+        for (int y = BTN_Y - 6; y < 240; y++) // the zone: from the list to WORLD, and as high as the bar
+            for (int x = LIST_W - 3; x < WORLD_X; x += 1 + (x > LIST_W + 2 && x < WORLD_X - 4) * 5)
+                CHECK(door(x, y, x, y) == (x >= LIST_W && y >= BTN_Y));
+        if (view == 2) m.wanted = (View){VIEW_WORLD, 0}, m.alone = 1000, frames(40, &one); // a tap above the bar opened an area
+        const View was = m.shown;
+        const bool far = m.far;
+        CHECK(door(mx, my, mx + 9, my - 9));
+        CHECK(!door(mx, my, mx, 120) && !door(mx, my, WORLD_X + 9, my) && !door(mx, my, LIST_W - 9, my)); // slid off
+        frames(40, &one);
+        CHECK(m.shown.kind == was.kind && m.far == far); // and none of that pressed a neighbour
+        CHECK(!door(mx, 120, mx, my) && !door(LIST_W - 9, my, mx, my)); // slid on, also with the map in hand
+        CHECK(!door(WORLD_X, my, WORLD_X, my) && !door(WORLD_X + 9, my, mx, my)); // WORLD does its own work
+        CHECK(!door(292, 10, 292, 10) && !door(245, 10, 245, 10)); // the R sign, the title
+    }
+    use(1);
+    m.wanted = (View){VIEW_WORLD, 0}, m.alone = 1000; // in the white between two views
+    frame(NULL, &one), frame(NULL, &one);
+    CHECK(door(LIST_W + 20, BTN_Y + 20, LIST_W + 20, BTN_Y + 20));
+    frames(40, &one);
+}
+
 static void test_touch(void) {
     use(1);
     Point home = {m.cam_x >> 8, m.cam_y >> 8};
@@ -386,7 +427,7 @@ static void test_touch(void) {
     CHECK(m.shown.area == 9);
     tap(230, 239, &one);
     CHECK(m.shown.kind == VIEW_WORLD);
-    for (int at = LIST_W; at < LIST_W + 2 * BTN_W; at += 2 * BTN_W - 1) { // AREA is as wide as two buttons there
+    for (int at = WORLD_X; at < WORLD_X + 2 * BTN_W; at += 2 * BTN_W - 1) { // AREA is as wide as two buttons there
         if (m.shown.kind != VIEW_WORLD) tap(230, 208, &one);
         CHECK(m.shown.kind == VIEW_WORLD);
         tap(at, 220, &one);
@@ -672,6 +713,7 @@ static int head_of(const MapQuad *q) {
 static bool in_box(Box in, Box of) { return in.x >= of.x && in.y >= of.y && in.x + in.w <= of.x + of.w && in.y + in.h <= of.y + of.h; }
 
 static unsigned looks; // pictures looked at
+static unsigned signs_seen, signs_cut; // signs on the map; those whose place is only partly in the window
 static int crowded, covered; // names on the map that had to lie on something
 
 static void look_over(void) {
@@ -692,6 +734,18 @@ static void look_over(void) {
         if (h >= 0) CHECK(!cuts(q, cell_head(h)));
         if (tag >= 0) CHECK(!cuts(q, cell_tag(tag)));
         if (tag >= 0) CHECK(b.x >= 0 && b.x + b.w <= 320);
+        bool is_sign = false;
+        for (int i = 0; i < 11; i++) {
+            Box c = i < 10 && i ? cell_badge(i) : cell_label(0);
+            if (part_of(q, cell_label(i))) c = cell_label(i);
+            if (!part_of(q, c)) continue;
+            CHECK(!cuts(q, c));
+            is_sign = true;
+        }
+        if (is_sign && !over) {
+            CHECK(in_box(b, (Box){0, WIN_Y, 320, WIN_H}));
+            signs_seen++;
+        }
         if (!over) { // the bars come later and hide what is left of the map there
             CHECK(maps < 200);
             if (h >= 0 && m.shown.kind == VIEW_AREA) CHECK(in_box(b, (Box){0, WIN_Y, 320, WIN_H}));
@@ -712,6 +766,12 @@ static void look_over(void) {
         CHECK(bars < 80);
         bar[bars].b = b, bar[bars].head = h, bar[bars++].tag = tag;
     }
+    for (int i = 0; i < m.labels && m.shown.kind == VIEW_AREA && mapped(m.shown.area); i++) {
+        Box l = label_box(i);
+        Point p = to_screen(l.x, l.y);
+        l.x = p.x, l.y = p.y;
+        signs_cut += overlap(l, (Box){0, WIN_Y, 320, WIN_H}) && !in_box(l, (Box){0, WIN_Y, 320, WIN_H});
+    }
     for (int i = 0; i < bars; i++)
         for (int k = 0; k < i; k++) CHECK(!overlap((Box){bar[i].b.x - 1, bar[i].b.y - 1, bar[i].b.w + 2, bar[i].b.h + 2}, bar[k].b)); // at least a pixel between
     CHECK(on_button == 1);
@@ -719,16 +779,18 @@ static void look_over(void) {
         int heads = 0;
         for (int i = 0; i < bars; i++) {
             if (bar[i].head < 0) continue;
-            Box c = {bar[i].head % 2 * LIST_COL, BTN_Y + bar[i].head / 2 * LIST_ROW, LIST_COL, LIST_ROW};
+            Box c = {bar[i].head % 2 ? list_layout().second : 0, BTN_Y + bar[i].head / 2 * LIST_ROW, 0, LIST_ROW};
             CHECK(in_box(bar[i].b, (Box){c.x + 2, c.y + 2, 16, 16}));
             heads++;
         }
-        CHECK(heads == 4);
+        int bare = 0; // names without a head, only if no head fits
+        for (int i = 0; i < 4; i++) bare += m.tag_w[i] != 0;
+        CHECK(heads == (list_layout().heads ? 4 : 4 - bare));
     }
     for (int i = 0; i < maps; i++)
         for (int k = 0; k < maps; k++) {
             int a = map[i].head, b = map[k].head;
-            if (a > b && b >= 0 && m.people & (m.people - 1) && known.kirby[a].area == known.kirby[b].area && (m.shown.kind == VIEW_WORLD || known.kirby[a].index == known.kirby[b].index))
+            if (a > b && b >= 0 && together() && known.kirby[a].area == known.kirby[b].area && (m.shown.kind == VIEW_WORLD || known.kirby[a].index == known.kirby[b].index))
                 CHECK(!overlap(map[i].b, map[k].b)); // players in one place
             if (map[i].tag < 0 || i == k || !overlap(map[i].b, map[k].b)) continue;
             if (map[k].head >= 0) covered++;
@@ -764,7 +826,7 @@ static void test_looks(void) {
     CHECK(feet >= 27);
     // Any people, places and scales, also together in one room and at the edges of the map.
     for (int k = 0; k < 1500; k++) {
-        static const char *const names[] = {"I", "WWWWWWWWWWWW", "Mr. Yellow_9", "gjpqy-Lime"};
+        static const char *const names[] = {"I", "WWWWWWWWWWWW", "Mr. Yellow_9", "gjpqy-Lime", "CPU", "CPU"};
         int home = (int)rnd(ROOMS);
         for (unsigned s = 0; s < 4; s++) {
             int near = (int)rnd(3);
@@ -773,7 +835,7 @@ static void test_looks(void) {
             ram[0x20EE0 + 0x1A8 * s + 0x103] = (uint8_t)rnd(27);
         }
         MapPlayers pl = {.people = (uint8_t)(1u << rnd(4) | rnd(16)), .local = (uint8_t)rnd(4)};
-        for (int s = 0; s < 4; s++) pl.tag[s] = names[rnd(4)];
+        for (int s = 0; s < 4; s++) pl.tag[s] = names[rnd(6)];
         m.far = rnd(2);
         frames(60, &pl);
         look_over();
@@ -786,6 +848,7 @@ static void test_looks(void) {
         look_over();
     }
     CHECK(!covered && !crowded);
+    CHECK(signs_seen > 1000 && signs_cut > 100);
     // Words on the buttons: at least 5 pixels of blue at both sides, inside the white edge.
     for (int b = 0; b < BTN_FIND; b++) {
         Box c = cell_button(b), ink = {99, 99, -1, -1};
@@ -801,7 +864,52 @@ static void test_looks(void) {
         ink.w += 1 - ink.x, ink.h += 1 - ink.y;
         CHECK(ink.w > 10 && ink.x >= 7 && ink.x + ink.w <= c.w - 7 && middle(ink, (Box){0, 0, c.w, c.h}));
     }
-    printf("looks: %u pictures, nothing cut off, off centre or in the way\n", looks);
+    printf("looks: %u pictures, %u signs, %u of them at an edge; nothing cut off, off centre or in the way\n", looks, signs_seen, signs_cut);
+}
+
+// Whom the CPU plays has the name CPU, and nothing but the name changes when a player drops out.
+static void test_cpu(void) {
+    for (int k = 0; k < 12; k++) {
+        MapPlayers two = {.people = 3, .local = (uint8_t)(k & 1), .tag = {"Ann", "Benjamin", "CPU", "CPU"}};
+        MapQuad before[4][8];
+        int heads[4] = {0};
+        use(3);
+        const int at = area_first[3];
+        for (unsigned s = 0; s < 4; s++) set_room(s, rooms[k % 3 == 0 ? at : k % 3 == 1 ? at + (int)s : at + (int)s / 2].id), see(at + (int)s);
+        m.far = k & 2;
+        frames(80, &two);
+        if (k > 5) m.wanted = (View){VIEW_WORLD, 0}, m.alone = 1000, frames(36, &two);
+        for (int s = 0; s < 4; s++) CHECK(m.tag_w[s] && !strcmp(m.tag[s], two.tag[s]));
+        for (int turn = 0; turn < 2; turn++) {
+            for (int step = 0; step < (turn ? 30 : 1); step++) {
+                if (turn) frame(NULL, &two);
+                int named[4] = {0}, head_n[4] = {0};
+                for (int i = 0; i < list.count; i++) {
+                    const MapQuad *q = &list.quads[i];
+                    if (q->tex != MAP_TEX_ATLAS || q->w > 200) continue;
+                    for (int s = 0; s < 4; s++) {
+                        const Box c = cell_tag(s), h = cell_head(s);
+                        named[s] += part_of(q, c) && q->y >= BTN_Y && q->x < LIST_W;
+                        if (!part_of(q, h) || q->y + HEAD_Y >= BTN_Y || head_n[s] >= 8) continue; // the feet: not in the list
+                        if (turn) CHECK(q->x == before[s][head_n[s]].x && abs(q->y - before[s][head_n[s]].y) < 2); // it may bob
+                        else before[s][head_n[s]] = *q;
+                        head_n[s]++;
+                    }
+                }
+                for (int s = 0; s < 4; s++) {
+                    CHECK(named[s] == 1); // a name on every picture, never the sign of the area
+                    if (turn) CHECK(head_n[s] == heads[s] || (s == !two.local && !head_n[s])); // only players wait at the edge with an arrow
+                    else heads[s] = head_n[s];
+                }
+            }
+            two.people = (uint8_t)(1 << two.local), two.tag[!two.local] = "CPU";
+        }
+        CHECK(!strcmp(m.tag[!two.local], "CPU"));
+    }
+    MapPlayers alone = one;
+    use(3), frames(80, &alone);
+    for (int s = 0; s < 4; s++) CHECK(!m.tag_w[s]); // one player: no names
+    CHECK(!together());
 }
 
 // --- Cost, counted on this computer ------------------------------------------------------------------
@@ -939,6 +1047,26 @@ static void make_pictures(void) {
         snprintf(name, sizeof name, "crowd_%02d", k);
         picture(name);
     }
+    static const char *const called[3][4] = {{"Ann", "Benjamin", "Mr. Yellow", "Lime"}, {"Mr. Yellow_9", "WWWWWWWWWWWW", "Ann", "gjpqy-Lime"}, {"WWWWWWWWWWWW", "WWWWWWWWWWWW", "Mr. Yellow_9", "Ann"}};
+    for (int k = 0; k < 3; k++) { // the three layouts of the list
+        MapPlayers pl = {.people = 15};
+        for (int i = 0; i < 4; i++) pl.tag[i] = called[k][i];
+        use(3);
+        set_room(1, 0x323);
+        frames(80, &pl);
+        snprintf(name, sizeof name, "names_%d", k + 1);
+        picture(name);
+    }
+    static const char *const cpus[3][4] = {{"Ann", "Ben", "CPU", "CPU"}, {"Ann", "CPU", "CPU", "CPU"}, {"WWWWWWWWWWWW", "WWWWWWWWWWWW", "Mr. Yellow_9", "CPU"}};
+    for (int k = 0; k < 6; k++) {
+        MapPlayers pl = {.people = (uint8_t[]){3, 1, 7}[k / 2]};
+        for (int i = 0; i < 4; i++) pl.tag[i] = cpus[k / 2][i];
+        use(3);
+        frames(80, &pl);
+        if (k % 2) tap(230, 220, &pl), frames(80, &pl);
+        snprintf(name, sizeof name, "cpu_%d%s", k / 2 + 1, k % 2 ? "_world" : "");
+        picture(name);
+    }
     m.far = false;
     use(1);
     frames(80, &one);
@@ -981,6 +1109,8 @@ int main(int argc, char **argv) {
 #ifndef COST_ONLY
     test_original();
     test_rooms();
+    test_door();
+    test_cpu();
     test_touch();
     test_scenes();
     test_looks();

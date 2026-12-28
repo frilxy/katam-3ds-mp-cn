@@ -19,7 +19,7 @@ static const void *Draw(const PpuCapture *c, int entered) {
     for (int i = 0; i < 128; i++) sScene.affine[i / 4][i % 4] = (int16_t)c->oam[i * 4 + 3];
     sScene.sprites = 0;
     sScene.arena_used = 0;
-    sScreen = (PpuWideScreen){.c = c, .entered = entered, .scene = &sScene, .pixels = (uint16_t *)sPixels, .left = 80, .top = 40};
+    sScreen = (PpuWideScreen){.c = c, .entered = entered, .scene = &sScene, .pixels = (uint16_t *)sPixels, .stride = PPU_WIDE_W, .left = 80, .top = 40};
     PpuWideScreenDraw(&sScreen);
     return sPixels;
 }

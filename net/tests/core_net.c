@@ -1,9 +1,9 @@
-/* The real client, session and rollback code and the test relay as one
+/* The real client, session and rollback code and the relay of host.c as one
  * WebAssembly module, for core_net.js. Up to four players live in it; the game
  * itself, the clock and the links are JavaScript's. */
 #include <emscripten.h>
 #include "../session.h"
-#include "relay.h"
+#include "../host.h"
 #include <stdio.h>
 
 EM_JS(void, h_save, (int who, int slot), { Module.host.save(who, slot); });
@@ -19,7 +19,8 @@ EM_JS(void, h_trace, (int who, int type, uint32_t frame, int slot, int value), {
 
 static kn_session S[KN_SLOTS];
 static uint8_t save_buf[KN_SLOTS][KN_SAVE_MAX], io[KN_SAVE_MAX];
-static relay R;
+static kn_host R;
+static uint8_t relay_save[KN_SAVE_MAX];
 
 #define WHO ((int)(intptr_t)user)
 static void g_save(void *user, int slot) { h_save(WHO, slot); }
@@ -44,9 +45,9 @@ static void r_send(void *user, uint64_t addr, const uint8_t *d, size_t n) { (voi
 uint8_t *net_io(void) { return io; }
 int net_slots(int who) { return kn_rb_slots_needed(&S[who].rb.cfg); }
 
-int net_join(int who, uint32_t nonce, uint32_t now)
+int net_join(int who, uint32_t nonce, uint32_t now, int limit)
 {
-    kn_session_config sc = { .game = { g_save, g_load, g_advance, g_checksum, (void *)(intptr_t)who }, .start = g_start,
+    kn_session_config sc = { .game = { g_save, g_load, g_advance, g_checksum, (void *)(intptr_t)who }, .start = g_start, .max_rollback = (uint8_t)limit,
                              .trace = g_trace, .trace_user = (void *)(intptr_t)who };
     kn_client_config cc = { .save_buf = save_buf[who], .send = c_send, .send_user = (void *)(intptr_t)who };
     snprintf(cc.tag, sizeof cc.tag, "P%d", who + 1);
@@ -87,10 +88,14 @@ int net_get(int who, int what)
     }
 }
 
-void relay_begin(uint32_t seed) { relay_init(&R, seed, r_send, NULL); }
-void relay_in(int from, int len, uint32_t now) { relay_recv(&R, (uint64_t)from, io, (size_t)len, now); }
-void relay_tick(uint32_t now) { relay_update(&R, now); }
+void relay_begin(uint32_t seed)
+{
+    kn_host_config c = { .send = r_send, .save_buf = relay_save, .seed = seed };
+    kn_host_init(&R, &c);
+}
+void relay_in(int from, int len, uint32_t now) { kn_host_recv(&R, (uint64_t)from, io, (size_t)len, now); }
+void relay_tick(uint32_t now) { kn_host_update(&R, now); }
 int relay_get(int what)
 {
-    return (int)(what == 0 ? R.desyncs : what == 1 ? R.checks_compared : R.bad_packets + R.gaps + R.contradictions + R.overruns);
+    return (int)(what == 0 ? R.stats.desyncs : what == 1 ? R.stats.checks_compared : R.stats.bad_packets + R.stats.gaps + R.stats.contradictions + R.stats.overruns);
 }

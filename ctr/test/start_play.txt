@@ -1,11 +1,15 @@
 0 trace 1500
 3 A
-4 wait game
-120 shot game first
-200 hold ZL+ZR+START+SELECT
-204 hold -
-220 touch 175 225
-260 touch 82 210
-270 wait main
-330 shot main back
-340 START
+4 wait saves
+12 A
+13 wait game
+129 shot game first
+209 hold ZL+ZR+START+SELECT
+213 hold -
+229 touch 175 225
+269 touch 95 145
+279 wait saves
+289 B
+290 wait main
+350 shot main back
+360 START

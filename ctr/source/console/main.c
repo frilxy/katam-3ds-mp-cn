@@ -11,7 +11,9 @@
 #include "../pacing.h"
 #include "../roms.h"
 #include "../savetrack.h"
-#include "../sha1.h"
+#include "../ui/ui_pause.h"
+#include "../dropped.h"
+#include "../waiting.h"
 #include "build_id.h"
 #include "diag.h"
 #include "gamemem.h"
@@ -25,16 +27,16 @@
 #include "screens.h"
 #include "sound.h"
 #include "speedtest_ctr.h"
+#include "uds_link.h"
+#include "uds_test.h"
 #include "ui_draw.h"
 #include "video.h"
-#include <errno.h>
-#include <fcntl.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 u32 __stacksize__ = 0x40000;
 
@@ -48,14 +50,18 @@ _Static_assert(KEY_A == 1 && KEY_B == 2 && KEY_SELECT == 4 && KEY_START == 8 && 
 #define ROM_PATH DIR "/katam.gba"
 #define CONFIG_PATH DIR "/config.txt"
 #define DIAG_DIR DIR "/diag"
-#define SAVE_SINGLE DIR "/single.sav"
-#define SAVE_ONLINE DIR "/online.sav" // progress in games this console started
-#define SAVE_GUEST DIR "/online-guest.sav" // and in those somebody else started
-static const SavePaths saves_at = {.own = SAVE_ONLINE, .group = SAVE_GUEST, .single = SAVE_SINGLE};
+// Single player goes from the list straight to START GAME, and back from there to the list. 0: by way of the original's
+// title screen and its page with three files.
+#define SKIP_FILE_SELECT 1
+#define SAVE_DIR DIR "/saves"
+static const OldSaves old_saves = {.single = DIR "/single.sav", .hosted = DIR "/online.sav", .joined = DIR "/online-guest.sav"};
 
 static Config cfg;
 static Menu menu;
-static bool old_model; // an Old 3DS: only for a test, see old_start(). Everything it changes asks for this
+static bool old_model; // an Old 3DS
+static bool as_old;    // this game runs on a New 3DS as slowly as on an Old one, see old_wanted()
+#define OLD_ROLLBACK 4 // frames that an Old 3DS can roll back
+static bool slow(void) { return old_model || as_old; }
 static uint8_t *rom;
 static size_t rom_size;
 static uint8_t rom_sha1[20];
@@ -64,24 +70,31 @@ static const char *sound_notice, *last_run; // shown while in the menus
 static char notice_text[160];
 static u64 notice_until, link_retry_at;
 
-static void notice(const char *s) {
+static bool notice_trouble;   // it is about a problem
+static uint8_t notice_dropped; // it is about these players
+
+static void tell(const char *s) {
     snprintf(notice_text, sizeof notice_text, "%s", s);
     notice_until = platform_ms() + 6000;
+    notice_trouble = false, notice_dropped = 0;
 }
+static void notice(const char *s) { tell(s), notice_trouble = true; }
 
-static const char save_trouble[] = "NOT SAVED: the SD card is full, locked or missing. Trying again.";
+static const char save_trouble[] = "Can't save.\nIs the SD card full, locked or missing?";
+static const char no_longer_same[] = "Out of sync, saving is off.\nLeave and start again.";
+static char unsaved[60]; // why nothing is saved, for the rest of this game. "": it is
 static bool save_lost; // since a save could not be written, until one was
 
 static const char *current_notice(void) {
     if (platform_ms() < notice_until) return notice_text;
-    if (menu.screen == SCR_GAME) return save_lost ? save_trouble : NULL;
+    if (menu.screen == SCR_GAME) return save_lost ? save_trouble : unsaved[0] ? unsaved : NULL;
     return last_run && menu.screen == SCR_MAIN ? last_run : sound_notice;
 }
 
 // Settings are written when the writer is free, so that changing one in play never waits.
 static bool config_waiting;
 
-static void save_config(void) { config_waiting = !old_model; } // there the settings are those of the test
+static void save_config(void) { config_waiting = true; }
 
 static void config_step(void) {
     if (!config_waiting) return;
@@ -108,14 +121,14 @@ static void work_begin(void (*run)(void), void (*then)(void)) {
     __atomic_store_n(&work.done, false, __ATOMIC_RELEASE);
 }
 
-static bool look_due, copy_due; // waiting for their turn
-static void saves_look(void), saves_shown(void), copy_run(void), copy_told(void);
+static bool look_due, change_due; // waiting for their turn
+static void saves_look(void), saves_shown(void), change_run(void), change_told(void);
 
-static bool work_busy(void) { return work.run != NULL || look_due || copy_due; }
+static bool work_busy(void) { return work.run != NULL || look_due || change_due; }
 
 // For every picture, so that the work goes on wherever the main thread is waiting.
 static void work_poll(void) {
-    if (!work.run && copy_due) copy_due = false, work_begin(copy_run, copy_told);
+    if (!work.run && change_due) change_due = false, work_begin(change_run, change_told);
     if (!work.run && look_due) look_due = false, work_begin(saves_look, saves_shown);
     if (!work.run) return;
     if (!work.taken) work.taken = writer_run(work_thread, NULL);
@@ -136,7 +149,7 @@ static void work_finish(void) {
 static float ms_since(u64 tick) { return (float)(svcGetSystemTick() - tick) * 1000.0f / (float)SYSCLOCK_ARM11; }
 
 // Whatever holds up the main thread for longer than this belongs into the log. Returns the time for the next one.
-static u64 slow(const char *what, u64 from) {
+static u64 took_long(const char *what, u64 from) {
     float ms = ms_since(from);
     if (ms > 5) diag_event(DIAG_E_NOTE, (s32)(ms * 1000), menu.screen, what);
     return svcGetSystemTick();
@@ -149,7 +162,6 @@ static u64 step_from;
 
 static void start_step(const char *what) {
     u64 now = platform_ms();
-    if (old_model) old3ds_log("%s: %lu", what, (u32)(now - step_from));
     if (steps < 12) step[steps].what = what, step[steps++].ms = (u32)(now - step_from);
     step_from = now;
 }
@@ -214,8 +226,24 @@ static bool memory_there;      // and it is not made a second time
 static bool music_due;         // the menu music begins as soon as the ROM has it
 
 static bool memory_map(void) { // on the thread that reads the ROM
+    old3ds_log("begin  memory map with Luma3DS");
     no_memory = gamemem_init();
+    if (old3ds_pretend("E3")) {
+        static char text[256];
+        memory_message("svcMapProcessMemoryEx refused EWRAM at 02000000, result D8E007F6 (pretended)", text, sizeof text);
+        no_memory = text;
+    }
+    old3ds_log("done   memory map: %s", no_memory ? gamemem_error() : *gamemem_warning() ? gamemem_warning() : "good");
     return !no_memory;
+}
+
+// For the pages of the few errors that an Old 3DS is most likely to have. NULL on a New one.
+static const char *old_code(const char *code) {
+    static char help[60];
+    if (!old_model) return NULL;
+    old3ds_log("PAGE %s", code);
+    snprintf(help, sizeof help, "Code %s. Details in old3ds.txt", code);
+    return help;
 }
 
 static void simple_look(void) { ui_draw_simple(), have_look = true; }
@@ -286,10 +314,10 @@ static void rom_poll(void) {
 static bool rom_problem(void) {
     if (no_memory) {
         diag_event(DIAG_E_ASSERT, 0, 0, "memory map failed");
-        page("The game cannot run", no_memory, NULL, "Quit", KEY_START, NULL, 0);
+        page("Startup problem", no_memory, NULL, "Quit", KEY_START, old_code("E3"), 0);
         return false;
     }
-    u32 k = page("ROM problem", rom_body, "Try again", "Quit", KEY_START, app_is_stub ? "Y: go on without it" : NULL,
+    u32 k = page("ROM problem", rom_body, "Try again", "Quit", KEY_START, app_is_stub ? "Y: go on without it" : old_code("E4"),
                  app_is_stub ? KEY_Y : 0);
     if (k & KEY_Y) rom_at = ROM_READY;
     else if (k & KEY_A) have_look = false, rom_begin();
@@ -300,13 +328,18 @@ static bool rom_problem(void) {
 
 static bool link_ending; // it was told to stop
 
+static bool local_wireless(void) { // it is on, or about to be
+    if (uds_link_state() != UDS_OFF || menu.screen == SCR_NEAR) return true;
+    return (menu.screen == SCR_CONNECTING || menu.screen == SCR_LOBBY) && menu.way != NIF_INTERNET;
+}
+
 static void link_apply(void) {
     link_retry_at = platform_ms() + 5000;
-    if (link_ending || cfg.mac_link == (link_state() != LINK_OFF)) return;
+    if (link_ending || local_wireless() || cfg.mac_link == (link_state() != LINK_OFF)) return; // local wireless has the hardware for itself
     u64 t = svcGetSystemTick();
     if (!cfg.mac_link) link_ending = true;
     else if (!network_up(NET_FOR_LINK)) link_start();
-    slow("debug link: us to start it", t);
+    took_long("debug link: us to start it", t);
 }
 
 // Its thread may be in the middle of something, or in a call that needs long after sleep. Nobody waits for
@@ -315,7 +348,15 @@ static void link_step(void) {
     if (!link_ending || !link_stop_within(0)) return;
     link_ending = false;
     network_down(NET_FOR_LINK);
-    link_retry_at = 0; // on again, if it was only for HOME or sleep
+    link_retry_at = 0; // on again, if it was only for HOME, sleep or local wireless
+}
+
+static bool link_out_of_the_way(uint32_t ms) { // for local wireless
+    if (!network_used(NET_FOR_LINK)) return true;
+    link_ending = true;
+    if (!link_stop_within(ms)) return false;
+    link_step();
+    return true;
 }
 
 // --- Playing ----------------------------------------------------------------
@@ -324,7 +365,6 @@ typedef struct {
     bool again;      // the bottom screen showed something else
     bool ignore;     // this touch began on another view
     bool half, skip; // draw it only every second frame; not this one
-    u64 hint_until;
     // this second
     uint32_t frames, slow_seconds;
     u64 since;
@@ -332,19 +372,25 @@ typedef struct {
 } MapView;
 
 static struct {
-    bool online, asking; // asking: "really leave?" is shown
-    u64 asked_at; // until the page is there
-    int asked_pictures;
+    bool online, asking; // asking: "Leave the current game?" is shown
+    int answer;    // the one with the star, 0 = Yes. Only a paused game has it
+    u32 swallowed; // buttons that answered and are still down: not for the game
     bool log_view; // on the bottom screen: the log instead of the map. Every game begins with the map
-    const char *save_path;
+    SaveEntry save; // the save that is played. id 0: it is on another console, and nothing is written here
+    bool unborn;    // a new save that is not on the card yet
+    int leader;     // online: the slot of the player who has it
     SaveTrack track;
     uint8_t *saved, *copy, *past; // past: online only
     NifLobby lobby;
+    Dropped dropped; // who was named to the player
+    Waiting waiting;
+    int waits; // as UiOver.waiting
     NifStats net;
     Pacer pacer;
     LateStart late;
     uint32_t frames, work_us;
     bool worked; // the last refresh ran a frame, so work_us is new
+    LeftOut left_out; // the picture of a frame that came after a rollback
     bool other_view; // the bottom screen showed something else than draw_play_bottom()
     int tapped;      // button of draw_play_bottom(), -1 = none
     u64 reported_until;
@@ -359,7 +405,6 @@ static struct {
     bool memory_said;
     uint32_t sound_skips, sound_overflows, sound_dry; // as last logged
     u64 sound_said;
-    u64 size_until; // the name of the picture size is shown
     bool lobby_gone, shaded; // shaded: the last picture was not at full brightness
     // for the numbers above the log
     float cpu_ms, late_ms, fps;
@@ -374,13 +419,16 @@ static uint32_t frame_now(void) { return g.online ? g.net.frame : g.frames; }
 static uint32_t frame_confirmed(void) { return g.online ? g.net.confirmed : g.frames; }
 
 // What the netcode calls. The timers here split an online frame into its parts
-// without the netcode having to know about diagnostics.
+// without the netcode having to know about diagnostics. A picture that is left out (pacing.h) is left out here:
+// the frame itself, its sound and the player's buttons in it are the same.
 static void run_timed(const uint16_t keys[APP_PLAYERS], uint8_t cpu_mask, uint32_t flags) {
     const uint32_t replay = APP_NO_VIDEO | APP_NO_AUDIO;
     enum diag_timer t = (flags & replay) == replay ? DIAG_T_REPLAY : DIAG_T_SIM;
 #ifdef AUTOTEST
     autotest_frame();
 #endif
+    if (t == DIAG_T_REPLAY) g.left_out.replays++;
+    else if (!(flags & APP_NO_VIDEO) && slow() && leave_out(&g.left_out)) flags |= APP_NO_VIDEO;
     diag_timer_start(t);
     app_run_frame(keys, cpu_mask, flags);
     diag_timer_stop(t);
@@ -441,10 +489,21 @@ static void restart_timing(void) {
     g.worked = false;
 }
 
+// Local wireless and the internet cannot use the hardware together: the one ends before the other begins.
+static bool near_on; // looking for games nearby
+
+static void near_end(void) {
+    near_on = false;
+    nif_scan_stop();
+    if (!net_closing) net_closing_since = platform_ms();
+    net_closing = true;
+}
+
 // After HOME, sleep or the keyboard. Also right before a session begins: what was earlier is no reason to end it.
 static void came_back(void) {
     if (!platform_resumed()) return;
     net_drop();
+    if (near_on) near_end(); // begins again if it is still wanted
     link_ending = network_used(NET_FOR_LINK); // sockets do not survive sleep
     if (menu.screen == SCR_GAME) restart_timing(), g.map.again = true;
     else video_forget_refreshes();
@@ -462,26 +521,86 @@ static void net_poll(void) {
     }
 }
 
-// The save of the single player game, read while the menu fades out. ok = false: there is a file but it cannot
-// be read or kept, so playing on would overwrite it. A damaged save is kept before the game's repair empties a file.
-static struct { uint8_t *data; bool ok, found; char news[160]; } single;
-static void single_load(void) {
-    size_t size = app_sram_size();
-    bool aside;
-    if (!single.data) return;
-    FileResult res = file_load_exact(SAVE_SINGLE, single.data, size, &aside);
-    diag_event(DIAG_E_SAVE, res, (s32)size, "loaded: result, bytes");
-    if (res == FILE_IO_ERROR || (res == FILE_BAD_SIZE && !file_set_aside(SAVE_SINGLE))) return;
-    single.found = res == FILE_OK;
-    if (aside || res == FILE_BAD_SIZE)
-        snprintf(single.news, sizeof single.news, "The save file had the wrong size. It was kept with .bad added to its name, and %s.",
-                 aside ? "the save before it is used" : "a new one will be made");
-    single.ok = !single.found || size != KATAM_SAVE_SIZE || savegames_repair(SAVE_SINGLE, single.data, single.news, sizeof single.news);
+// The saves. The writer's thread reads them into the list that the menu does not have.
+static SaveList lists[2], *looked = &lists[0], *looking = &lists[1];
+static bool saves_known; // looked is what the card has. Nobody else writes there
+static u32 look_ms;
+static void saves_look(void) {
+    u64 since = platform_ms();
+    savelist_look(SAVE_DIR, &old_saves, looking);
+    look_ms = (u32)(platform_ms() - since);
 }
-static void single_begin(void) {
-    memset(&single, 0, sizeof single);
-    single.data = malloc(app_sram_size());
-    work_begin(single_load, NULL);
+static void saves_swap(void) {
+    SaveList *l = looked;
+    looked = looking, looking = l;
+    diag_event(DIAG_E_NOTE, looked->count, looked->unreadable | looked->incomplete << 1, "saves: how many; 1 = card not readable, 2 = card full");
+    diag_event(DIAG_E_NOTE, (s32)look_ms, 0, "saves: ms to read the list");
+    saves_known = !looked->unreadable && !looked->incomplete;
+}
+static void saves_shown(void) {
+    saves_swap();
+    if (!look_due) menu_saves(&menu, looked); // else they are looked at once more
+}
+// The menu wants the list: at once if it is known, else as soon as it has been read.
+static void saves_wanted(void) {
+    if (saves_known && !work_busy()) menu_saves(&menu, looked);
+    else if (work.run != saves_look) look_due = true;
+}
+// Read before anybody asks, right after the first picture of the menu, while the rest of the ROM is still being read.
+static void saves_ahead(void) {
+    static bool done;
+    if (!done && !work_busy()) done = true, look_due = !saves_known;
+}
+
+static struct { SaveDo what; int id; char name[SAVE_NAME_MAX + 1]; SaveEntry made; SaveResult result; } change;
+static void change_run(void) {
+    if (change.what == SAVE_RENAME) change.result = savelist_rename(SAVE_DIR, change.id, change.name);
+    else if (change.what == SAVE_COPY) change.result = savelist_copy(SAVE_DIR, looked, change.id, &change.made);
+    else change.result = savelist_delete(SAVE_DIR, change.id) ? SAVE_DONE : SAVE_NOT_WRITTEN;
+    saves_look();
+}
+static void change_told(void) {
+    diag_event(DIAG_E_NOTE, change.what, change.result, "save changed: 0 = name, 1 = copy, 2 = deleted; result, 0 = done");
+    saves_swap();
+    if (!look_due) menu_save_done(&menu, looked, change.result, change.made.id);
+}
+static void change_begin(void) {
+    memset(&change, 0, sizeof change);
+    change.what = menu.save_do, change.id = menu.save_edit;
+    snprintf(change.name, sizeof change.name, "%s", menu.save_name);
+    change_due = true;
+}
+
+// The save that a game begins with, read while the picture fades out or the lobby waits.
+static struct {
+    uint8_t *data; // of KATAM_SAVE_SIZE
+    int chosen;    // Menu.save_id
+    bool online, stale; // stale: the lobby it was for was left
+    SaveEntry save;
+    const char *trouble;
+} begin;
+
+static void begin_read(void) {
+    SaveResult r = SAVE_DONE;
+    if (!begin.data) {
+        begin.trouble = "Not enough memory. Restart the console.";
+        return;
+    }
+    memset(begin.data, 0xFF, KATAM_SAVE_SIZE);
+    if (begin.chosen != SAVE_NEW) r = savelist_load(SAVE_DIR, begin.chosen, begin.data);
+    if (r == SAVE_DONE && begin.online && !save_for_session(begin.data)) r = SAVE_IS_DAMAGED;
+    begin.trouble = r == SAVE_DONE ? NULL : r == SAVE_IS_DAMAGED ? "This save is damaged." : r == SAVE_NOT_READ
+                  ? "Can't read the save. Check the SD card." : "That didn't work. Is the SD card full?";
+}
+
+static void begin_save(bool online, void (*then)(void)) {
+    memset(&begin, 0, sizeof begin);
+    begin.online = online, begin.chosen = menu.save_id;
+    if (begin.chosen == SAVE_NEW) savelist_new(looked, &begin.save);
+    else begin.save = menu.save;
+    begin.save.order = looked->next_order;
+    begin.data = malloc(KATAM_SAVE_SIZE);
+    work_begin(begin_read, then);
 }
 
 // The map's cost comes every second and would push everything else out of the log view.
@@ -606,7 +725,7 @@ static void diag_start(void) {
     const struct diag_config c = {.dir = DIAG_DIR, .build_hash = build,
                                   .supplier = &supplier, .dev_link = 1, .settings = settings, .on_event = show_event};
     diag_wait = !diag_init(&c);
-    if (!diag_wait) notice("Problem reports are off: not enough memory.");
+    if (!diag_wait) notice("No problem reports: not enough memory.");
     diag_pause(1); // until a game runs
 }
 
@@ -615,14 +734,14 @@ static void diag_news(void) {
     int ready = diag_wait ? diag_ready() : 0;
     if (!ready) return;
     diag_wait = false;
-    if (ready < 0) notice("Problem reports are off: the SD card is locked or full.");
+    if (ready < 0) notice("No problem reports: the SD card is full or locked.");
     else if (diag_last_run_failed())
-        last_run = "The last run did not end properly. A report about it was saved on the SD card, in /3ds/katam/diag.";
+        last_run = "The game didn't close properly last time. There's a report in /3ds/katam/diag on the SD card.";
 }
 
 static void diag_play(const AppInit *in) {
-    char settings[64];
-    snprintf(settings, sizeof settings, "picture=%s\nlate_input=%d\n", picture_key[cfg.picture], cfg.late_input);
+    char settings[80];
+    snprintf(settings, sizeof settings, "picture=%s\nlate_input=%d\none_file=%d\n", picture_key[cfg.picture], cfg.late_input, in->one_file);
     const struct diag_session s = {.rom_sha1 = rom_sha1, .save = app_sram(), .save_size = (uint32_t)app_sram_size(), .seed = in->seed,
                                    .player_mask = in->player_mask, .local_slot = in->local_slot, .online = in->online,
                                    .regions = gKatamHashRegionNames, .region_count = KatamStateHash ? HASH_PARTS : 0, .settings = settings};
@@ -653,21 +772,18 @@ static void end_session(void) {
 extern void PpuGlideSet(bool on) __attribute__((weak));
 extern void PpuGlideOffset(int kirby, int *dx, int *dy) __attribute__((weak));
 
-static SaveSession save_session; // online; the writer is idle whenever a game starts
-static uint32_t host_refused; // for the next one that this console starts
-
-static void name_session(const NifStart *st) {
+static void name_players(void) {
     const char *tag[APP_PLAYERS];
     for (int i = 0; i < APP_PLAYERS; i++) tag[i] = g.lobby.player[i].present ? g.lobby.player[i].tag : NULL;
-    save_session = (SaveSession){.base = saveinfo_crc(st->save, st->save_len), .game = nif_game_id ? nif_game_id() : 0};
-    bool own = !strcmp(g.save_path, SAVE_ONLINE);
-    save_session.other = own ? SAVE_GUEST : SAVE_ONLINE;
-    save_session.refused = own ? host_refused : 0;
-    saveinfo_names(save_session.names, sizeof save_session.names, tag, APP_PLAYERS);
+    save_names(g.save.who, sizeof g.save.who, tag, APP_PLAYERS);
+}
+
+static void game_over(bool online, const char *why) {
+    if (menu_game_over(&menu, online, why) & ACT_LOOK) saves_wanted();
 }
 
 static void play_start(bool online) {
-    char err[160] = "Not enough memory.";
+    char err[160] = "Not enough memory. Restart the console.";
     size_t size = app_sram_size();
     u64 t = svcGetSystemTick();
     menu_music_stop(); // it uses the memory of the game
@@ -678,54 +794,61 @@ static void play_start(bool online) {
     scroll_reset(&g.scroll);
     log_draw_reset();
     g.saved = malloc(size);
-    g.copy = online ? malloc(size) : single.data;
+    g.copy = online ? malloc(size) : begin.data;
+    unsaved[0] = 0;
     AppInit in = {.rom = rom, .rom_size = rom_size, .online = online, .player_mask = 1};
     g.past = online ? malloc(SAVEPAST_COUNT * size) : NULL;
     bool ok = g.saved && g.copy && (g.past || !online);
     if (ok && online) {
         NifStart st;
         ok = nif_start_info(&st);
-        if (!ok) snprintf(err, sizeof err, "%s", nif_last_error()[0] ? nif_last_error() : "The online game ended before it began.");
+        if (!ok) snprintf(err, sizeof err, "%s", nif_last_error()[0] ? nif_last_error() : "The game ended before it started.");
         nif_lobby(&g.lobby);
+        dropped_begin(&g.dropped);
+        g.waiting = (Waiting){0}, g.waits = 0;
         if (ok && st.save_len != size) {
-            snprintf(err, sizeof err, "The shared save has the wrong size.");
+            snprintf(err, sizeof err, "The host's save is damaged. Pick a different one.");
             ok = false;
         }
         if (ok) {
             in.sram = st.save, in.sram_size = size, in.seed = st.seed;
             in.player_mask = st.player_mask, in.local_slot = (uint8_t)st.local_slot;
-            g.save_path = st.local_slot == g.lobby.leader_slot ? SAVE_ONLINE : SAVE_GUEST;
-            name_session(&st);
+            g.leader = g.lobby.leader_slot;
+            if (g.leader == st.local_slot) g.save = begin.save, name_players();
         }
     } else if (ok) {
-        g.save_path = SAVE_SINGLE;
-        ok = single.ok;
-        if (!ok) snprintf(err, sizeof err, "The save file could not be read. Nothing was changed. Check the SD card.");
-        if (single.found) in.sram = g.copy, in.sram_size = size;
-        if (single.news[0]) notice(single.news);
+        ok = !begin.trouble;
+        if (!ok) snprintf(err, sizeof err, "%s", begin.trouble), saves_known = false;
+        g.save = begin.save, g.save.who[0] = 0;
+        g.unborn = begin.chosen == SAVE_NEW;
+        if (!g.unborn) in.sram = g.copy, in.sram_size = size;
+        in.one_file = SKIP_FILE_SELECT;
+#ifdef AUTOTEST
+        if (autotest_title) in.one_file = false;
+#endif
     }
-    t = slow("start: us before the game", t);
+    t = took_long("start: us before the game", t);
     if (old_model) old3ds_step("the game starts");
     ok = ok && app_init(&in, err, sizeof err);
-    t = slow("start: us for the game", t);
+    t = took_long("start: us for the game", t);
     diag_event(DIAG_E_NOTE, online ? in.player_mask : 0, (s32)in.seed, ok ? "game start: people, seed" : "game start failed");
     if (old_model) old3ds_done(), old3ds_log("%s", ok ? "the game runs" : err), old3ds_play_begin();
     if (!ok) {
         free(g.saved);
         free(g.copy);
         free(g.past);
-        single.data = NULL;
+        begin.data = NULL;
         if (online) end_session();
-        menu_game_over(&menu, online, err);
+        game_over(online, err);
         fade_begin(&menu_fade, false);
         menu_music_start(rom, rom_size);
         return;
     }
-    single.data = NULL; // it is g.copy now
+    if (!online) begin.data = NULL; // it is g.copy now
     savetrack_init(&g.track, g.saved, g.copy, size, app_sram());
     if (online) savetrack_online(&g.track, g.past, sram_version(), app_sram());
     map_draw_reset();
-    g.map = (MapView){.again = true, .ignore = true, .hint_until = platform_ms() + 4000, .since = svcGetSystemTick()};
+    g.map = (MapView){.again = true, .ignore = true, .since = svcGetSystemTick()};
     fade_out_from(&g.lobby_fade, &menu_fade);
     playing = true;
     last_run = NULL;
@@ -735,8 +858,9 @@ static void play_start(bool online) {
     g.fps_since = svcGetSystemTick();
     app_wide_set(cfg.picture == PICTURE_WIDE);
     if (PpuGlideSet) PpuGlideSet(online);
+    if (online) pause_init(), g.swallowed = input_held(); // START, which began the game, would open the help page in it
     video_forget_picture();
-    slow("start: us after the game", t);
+    took_long("start: us after the game", t);
     restart_timing();
 }
 
@@ -749,7 +873,7 @@ static void check_writes(void) {
         return;
     }
     if (!strcmp(path, CONFIG_PATH)) {
-        notice("The settings could not be saved. Check that the SD card is not full or locked.");
+        notice("Can't save the settings.\nIs the SD card full or locked?");
     } else if (playing) {
         savetrack_failed(&g.track, frame_now());
         save_lost = true;
@@ -758,7 +882,13 @@ static void check_writes(void) {
 }
 
 static bool submit_save(void) {
-    return writer_submit_save(g.save_path, g.copy, g.track.size, g.online ? &save_session : NULL, g.track.copy_frame);
+    if (!g.save.id) return true;
+    // The game prepares a blank cartridge as soon as it sees one. That alone is no save to put into the list.
+    if (g.unborn && !save_has_game(g.copy)) return true;
+    g.save.when = time(NULL);
+    if (!writer_submit_save(SAVE_DIR, &g.save, g.copy)) return false;
+    g.unborn = false;
+    return true;
 }
 
 // After a fade: black, with three dots if the SD card needs long.
@@ -781,8 +911,8 @@ static void write_or_ask(void) {
         if (!writer_failed() && taken) return;
         if (g.online) net_close_now(); // nobody polls while a page is up
         menu_sound_play(MENU_ERROR);
-        if (!(page("Not saved", "Your progress could not be written to the SD card. It may be full or locked.\n\n"
-                   "Take the card out only after closing the game.", "Try again", "Do not save", KEY_B, NULL, 0) & KEY_A)) return;
+        if (!(page("Not saved", "Can't save. The SD card may be full or locked.\n\n"
+                   "Close the game before you take it out.", "Try again", "Leave anyway", KEY_B, NULL, 0) & KEY_A)) return;
     }
 }
 
@@ -814,24 +944,29 @@ static void play_stop(const char *why) {
 #ifdef AUTOTEST
     SoundStats a = sound_stats();
     autotest_play_over(frame_now(), a.gaps, a.skips, a.overflows, g.cpu_misses, g.gpu_misses);
+    char left[60];
+    snprintf(left, sizeof left, "pictures left out: %lu, most in a row %lu", g.left_out.all, g.left_out.most);
+    autotest_note(left);
 #endif
+    if (g.online && slow()) diag_event(DIAG_E_NOTE, (s32)g.left_out.all, (s32)g.left_out.most, "pictures left out after rollbacks: in all, most in a row");
     diag_pause(1);
     left_at = platform_ms();
     if (g.online) end_session();
     play_fade_out();
     sound_stop();
     black_until_written();
+    if (g.save.id) saves_known = false; // the game has changed one
     u64 t = svcGetSystemTick();
     check_writes();
     bool unwritten = savetrack_finish(&g.track, frame_now(), frame_confirmed(), app_sram());
     diag_session_end(why ? "ended" : "left the game");
-    t = slow("end: us to close the log", t);
+    t = took_long("end: us to close the log", t);
     playing = false;
     if (PpuGlideSet) PpuGlideSet(false);
     app_exit();
     map_draw_reset();
-    slow("end: us for the game", t);
-    if (unwritten) write_or_ask();
+    took_long("end: us for the game", t);
+    if (unwritten && g.save.id) write_or_ask();
     save_lost = false;
     free(g.saved);
     free(g.copy);
@@ -839,7 +974,7 @@ static void play_stop(const char *why) {
     g.saved = g.copy = g.past = NULL;
     fade_begin(&menu_fade, false);
     menu_music_start(rom, rom_size);
-    menu_game_over(&menu, g.online, why);
+    game_over(g.online, why);
 }
 
 static bool touched(float x, float y, float w, float h) {
@@ -861,7 +996,9 @@ static const char *report_label(void) {
 }
 
 // Two lines of numbers above the log.
-static uint32_t free_kb(void) { return (osGetMemRegionFree(MEMREGION_APPLICATION) + (u32)mallinfo().fordblks) / 1024; }
+static uint32_t free_kb(void) { // of the heap: also what malloc() has not claimed yet
+    return (envGetHeapSize() - (u32)mallinfo().uordblks) / 1024;
+}
 
 static const char *log_header(void) {
     static char s[200];
@@ -870,8 +1007,8 @@ static const char *log_header(void) {
     int n = snprintf(s, sizeof s, "%.1f fps  cpu %.1f gpu %.1f late %.1f ms  missed %lu/%lu  free %lu.%lu MB\n", g.fps, g.cpu_ms, video_gpu_ms(),
                      g.late_ms, g.cpu_misses, g.gpu_misses, kb / 1024, kb % 1024 * 10 / 1024);
     if (g.online)
-        n += snprintf(s + n, sizeof s - (size_t)n, "ping %d  rollback %d/%d  stalls %lu  behind %lu  %+d ppm  ", g.net.ping_ms, g.net.rollback_last,
-                      g.net.rollback_max, g.net.stalls, g.net.frame - g.net.confirmed, g.net.speed_ppm);
+        n += snprintf(s + n, sizeof s - (size_t)n, "ping %d  rollback %d/%d  stalls %lu  left out %lu  behind %lu  %+d ppm  ", g.net.ping_ms, g.net.rollback_last,
+                      g.net.rollback_max, g.net.stalls, g.left_out.all, g.net.frame - g.net.confirmed, g.net.speed_ppm);
     snprintf(s + n, sizeof s - (size_t)n, "sound %.0f ms, gaps %lu", a.level_ms, a.gaps);
     return s;
 }
@@ -881,8 +1018,7 @@ static void draw_nametags(PicturePlace place) {
     TagHead head[APP_PLAYERS] = {0};
     for (int i = 0; i < APP_PLAYERS; i++) {
         AppPlayerPos p;
-        if (!g.lobby.player[i].present) continue;
-        tag[i] = g.lobby.player[i].tag;
+        tag[i] = name_here(&g.lobby, g.net.cpu_mask, i);
         if (!app_player_pos(i, &p)) continue;
         int dx = 0, dy = 0;
         if (PpuGlideOffset) PpuGlideOffset(i, &dx, &dy);
@@ -891,16 +1027,28 @@ static void draw_nametags(PicturePlace place) {
     ui_draw_tags(tag, head, place);
 }
 
-// The players and two buttons, or "really leave?". black > 0: the picture is fading.
+static UiOver over_now(void) {
+    const char *say = current_notice();
+    const bool own = say == notice_text; // else it is about a save that failed
+    return (UiOver){.lobby = g.online ? &g.lobby : NULL, .cpu_mask = g.net.cpu_mask, .hosting = g.online && menu.way == NIF_LOCAL_HOST, .saving = g.save.id != 0 && !g.track.stopped,
+                    .ask = g.asking, .cursor = g.asking && !g.online ? g.answer : -1, .notice = say,
+                    .trouble = !own || notice_trouble, .dropped = own ? notice_dropped : 0, .waiting = g.online ? g.waits : 0};
+}
+
+static void ask_to_leave(void) {
+    menu_sound_play(MENU_OK);
+    g.asking = true, g.answer = 1;
+}
+
+// Without a map: the players and two buttons, or the question. black > 0: the picture is fading.
 static void draw_play_bottom(const MapInput *touch, float black) {
     static UiView v;
     static bool faded;
     if (g.asking) {
-        ui_leave(&v, g.online ? &g.lobby : NULL);
+        const UiOver o = over_now();
+        ui_leave(&v, &o);
     } else {
-        char hints[80];
-        snprintf(hints, sizeof hints, "X: picture (%s)\n%s+START+SELECT: log", picture_name[cfg.picture], old_model ? "L+R" : "ZL+ZR");
-        ui_players(&v, g.online ? &g.lobby : NULL, g.net.cpu_mask, g.net.ping_ms, report_label(), hints, current_notice());
+        ui_players(&v, g.online ? &g.lobby : NULL, g.net.cpu_mask, g.net.ping_ms, report_label(), NULL, current_notice());
     }
     int tapped = ui_draw_bottom(&v, touch, g.other_view || black > 0 || faded, black);
     faded = black > 0;
@@ -928,36 +1076,34 @@ static void map_measure(float us) {
 // Runs after the frame is complete, so the map never sees a replayed one.
 static void draw_map(void) {
     MapView *m = &g.map;
-    m->skip = m->half && !m->skip && !m->again;
+    m->skip = m->half && !m->skip && !m->again && !g.asking;
     if (m->skip) return;
     touchPosition t = {0};
     bool down = input_held() & KEY_TOUCH;
     if (down) input_touch(&t);
     else m->ignore = false;
-    MapInput in = {down && !m->ignore, (int16_t)t.px, (int16_t)t.py};
+    const MapInput in = {down && !m->ignore, (int16_t)t.px, (int16_t)t.py}, none = {0};
     MapPlayers who = {.people = 1};
     if (g.online) {
-        who.people = 0;
+        who.people = people_here(&g.lobby, g.net.cpu_mask);
         who.local = (uint8_t)g.lobby.local_slot;
-        for (int i = 0; i < APP_PLAYERS; i++) {
-            if (!g.lobby.player[i].present || g.net.cpu_mask >> i & 1) continue;
-            who.people |= (uint8_t)(1 << i);
-            who.tag[i] = g.lobby.player[i].tag;
-        }
+        for (int i = 0; i < APP_PLAYERS; i++) who.tag[i] = name_here(&g.lobby, g.net.cpu_mask, i);
     }
-    const char *say = current_notice();
-    bool hint = !say && platform_ms() < m->hint_until;
+    static UiView v;
+    const UiOver o = over_now();
+    bool over;
+    ui_over(&v, &o);
     u64 start = svcGetSystemTick();
-    map_draw(&in, &who, m->again || say || hint);
+    int tapped = ui_draw_over(&v, &in, &over);
+    map_draw(g.asking ? &none : &in, &who, m->again || over);
     map_measure(ms_since(start) * 1000.0f);
-    if (say) draw_notice(138, say);
-    if (hint) {
-        box(20, 88, 280, 64, C2D_Color32(0, 0, 0, 225));
-        text_center(160, 96, 0.5f, WHITE, old_model ? "L + R + START + SELECT" : "ZL + ZR + START + SELECT");
-        text_center(160, 116, 0.5f, WHITE, "shows the log, with Report problem");
-        text_center(160, 131, 0.5f, WHITE, "and Leave game");
+    if (over) {
+        if (g.asking) box(0, 0, 320, 240, C2D_Color32(0, 0, 0, 90));
+        ui_draw_over_show();
     }
-    m->again = say || hint; // to take the text away again
+    m->again = over; // to take it away again
+    if (g.asking && tapped != UI_NOTHING) g.tapped = tapped == UI_BUTTON ? 0 : 1; // beside the question means No
+    if (map_leave_tapped() && !g.asking) ask_to_leave();
 }
 
 static void report(void) {
@@ -968,7 +1114,7 @@ static void report(void) {
 static bool log_touch(void) {
     touchPosition t;
     if (touched(LOG_REPORT_X, LOG_BOTTOM, LOG_REPORT_W, 32)) menu_sound_play(MENU_OK), report();
-    if (touched(LOG_LEAVE_X, LOG_BOTTOM, LOG_LEAVE_W, 32)) menu_sound_play(MENU_OK), g.asking = g.map.ignore = true, g.asked_at = platform_ms(), g.asked_pictures = 0; // the finger is over the new buttons
+    if (touched(LOG_LEAVE_X, LOG_BOTTOM, LOG_LEAVE_W, 32)) ask_to_leave(), g.map.ignore = true; // the finger is over the new buttons
     if (touched(LOG_LIVE_X, LOG_BOTTOM, LOG_LIVE_W, 32)) scroll_reset(&g.scroll);
     if (!(input_held() & KEY_TOUCH)) {
         g.drag_y = -1;
@@ -991,18 +1137,28 @@ static uint16_t read_buttons(void) {
         g.map.ignore = true;
         g.header_age = 0;
     }
-    return keys_to_gba(seen);
+    g.swallowed &= input_held();
+    return keys_to_gba(seen & ~g.swallowed);
+}
+
+// The question by buttons, while the game is paused. Online it goes on and they are the Kirby's.
+static void answer_keys(void) {
+    const u32 down = input_down();
+    if (down & (KEY_LEFT | KEY_RIGHT) && g.answer != !(down & KEY_LEFT)) g.answer = !g.answer, menu_sound_play(MENU_CURSOR);
+    if (down & (KEY_A | KEY_B)) g.tapped = down & KEY_B ? 1 : g.answer, g.swallowed = down & (KEY_A | KEY_B);
 }
 
 // Buttons for the shell itself. True if the player leaves.
 static bool shell_buttons(void) {
-    u32 down = input_down();
-    if (down & KEY_X) {
-        cfg.picture = picture_next(cfg.picture);
+#ifdef AUTOTEST
+    if (autotest_picture >= 0) { // a script changes the picture during a game, a player only in the settings
+        cfg.picture = (PictureSize)autotest_picture;
+        autotest_picture = -1;
         app_wide_set(cfg.picture == PICTURE_WIDE); // from the next frame on
-        g.size_until = platform_ms() + 1200;
-        save_config();
+        // Rooms entered from now on go by the new picture (single play), so a replay has to change with it. The text is what tools/diag.py looks for.
+        diag_event(DIAG_E_NOTE, (s32)frame_now(), cfg.picture == PICTURE_WIDE, "picture changed: before this frame, 1 = wide");
     }
+#endif
     if (g.log_view && !g.asking) return log_touch();
     return false;
 }
@@ -1015,7 +1171,7 @@ static bool bottom_buttons(void) {
     if (!g.asking) {
         menu_sound_play(MENU_OK);
         if (b == 0) report();
-        else g.asking = true;
+        else ask_to_leave();
     } else if (b == 0) {
         menu_sound_play(MENU_OK);
         return true;
@@ -1041,6 +1197,12 @@ static bool simulate(uint32_t flags) {
         bool ran = nif_advance(own, flags, &net_game);
         nif_stats(&g.net);
         savetrack_look(&g.track, g.net.frame, g.net.confirmed);
+        if (g.net.desyncs && !g.track.stopped) { // the consoles play different games: none of them is the group's any more
+            savetrack_stop(&g.track);
+            snprintf(unsaved, sizeof unsaved, "%s", no_longer_same);
+            save_lost = false;
+            g.header_age = 0;
+        }
         over_look(&g.over, g.net.frame);
         pacer_set_speed(&g.pacer, g.net.speed_ppm);
         sound_set_speed(g.pacer.ppm);
@@ -1064,11 +1226,18 @@ static bool simulate(uint32_t flags) {
     return true;
 }
 
+// Into the picture itself: the name is as large as the game's letters and fades with them.
+static void draw_who_paused(const AppPicture *p) {
+    AppPause who;
+    if (app_pause && app_pause(&who) && people_here(&g.lobby, g.net.cpu_mask) >> who.who & 1) pause_draw(p, &who, g.lobby.player[who.who].tag);
+}
+
 static void draw_play(bool fresh) {
     diag_timer_start(DIAG_T_DRAW);
     if (fresh) {
         AppPicture p;
         app_picture(&p);
+        if (g.online) draw_who_paused(&p);
         video_upload_picture(&p);
         if (chosen_at) diag_event(DIAG_E_NOTE, (s32)(platform_ms() - chosen_at), 0, "from the choice to the first game picture: ms");
         chosen_at = 0;
@@ -1087,14 +1256,9 @@ static void draw_play(bool fresh) {
     video_top(C2D_Color32(0, 0, 0, 255));
     PicturePlace place = video_show_picture(cfg.picture);
     if (g.online) draw_nametags(place);
-    if (platform_ms() < g.size_until) {
-        const char *name = picture_name[cfg.picture];
-        float w = text_width(0.45f, name) + 12;
-        box(398 - w, 2, w, 17, C2D_Color32(0, 0, 0, 200));
-        text(404 - w, 3, 0.45f, WHITE, name);
-    }
     draw_shade(400, black);
-    bool page = g.asking || (!g.log_view && !have_map);
+    const bool map = have_map && (g.asking || !g.log_view);
+    bool page = !have_map && (g.asking || !g.log_view);
     if (page) {
         MapInput t = finger();
         if (!t.down) g.map.ignore = false;
@@ -1103,14 +1267,12 @@ static void draw_play(bool fresh) {
         g.map.again = true;
         page = ui_draw_bottom_ready();
         if (!page) g.map.ignore = true;
-        g.asked_pictures++;
-        if (page && g.asked_at) {
-            diag_event(DIAG_E_NOTE, (s32)(platform_ms() - g.asked_at), g.asked_pictures, "leave page: ms until it was there, pictures");
-            diag_event(DIAG_E_NOTE, (s32)ui_draw_times().worst_play_us, 0, "bottom page in play: us of the longest part");
-            g.asked_at = 0;
-        }
     }
     if (page) { // on the screen already
+    } else if (map) {
+        draw_map();
+        draw_shade(320, black);
+        g.other_view = true;
     } else if (g.log_view && black > 0) { // the log is drawn in parts, so it only starts afterwards
         video_bottom(C2D_Color32(0, 0, 0, 255));
         log_draw_reset();
@@ -1120,30 +1282,44 @@ static void draw_play(bool fresh) {
         if (due) g.header_age = 30;
         log_draw(&g.scroll, due ? current_notice() ? current_notice() : log_header() : NULL, report_label());
         g.map.again = g.other_view = true;
-        if (!g.asking) { // the next page, so that it is there at once
-            static UiView v;
-            ui_leave(&v, g.online ? &g.lobby : NULL);
-            ui_draw_bottom_prepare(&v);
-        }
-    } else if (have_map) {
-        draw_map();
-        draw_shade(320, black);
-        g.other_view = true;
     }
     diag_timer_stop(DIAG_T_DRAW);
+}
+
+// Who still plays, and how far away they are. Only for what is shown.
+static void people_step(void) {
+    NifLobby l;
+    char said[160];
+    nif_lobby(&l);
+    if (l.local_slot < 0) return; // the session has just ended: the names are still needed
+    g.lobby = l;
+    const int waits = waiting_step(&g.waiting, platform_ms(), g.net.frame, g.net.waits_for, g.net.silent_ms);
+    g.waits = waits == WAITING_OWN ? -1 : waits + 1;
+    if (!unsaved[0] && g.leader >= 0 && g.leader != l.local_slot && !(people_here(&l, g.net.cpu_mask) >> g.leader & 1)) {
+        snprintf(unsaved, sizeof unsaved, "No saving without %s.", l.player[g.leader].tag);
+        g.header_age = 0;
+    }
+    if (!dropped_news(&g.dropped, &g.lobby, g.net.cpu_mask, said, sizeof said)) return;
+    tell(said), notice_dropped = g.dropped.last;
+    g.header_age = 0; // the log says it at once, too
+    diag_event(DIAG_E_NOTE, people_here(&g.lobby, g.net.cpu_mask), (s32)g.net.frame, "a player dropped out: who still plays, frame");
+#ifdef AUTOTEST
+    autotest_note(said);
+#endif
 }
 
 // One refresh. False when the game has ended and the menu takes over.
 static bool play_refresh(void) {
     diag_timer_start(DIAG_T_IDLE);
     u32 refreshes = video_wait_refresh();
+    diag_free_memory(linearSpaceFree() / 1024);
     diag_timer_stop(DIAG_T_IDLE);
 
     if (g.online && nif_state() != NIF_PLAYING) {
         char why[160];
         snprintf(why, sizeof why, "%s",
-                 platform_cut_off() ? "The console was suspended, so you left the online game." : nif_last_error());
-        play_stop(why[0] ? why : "The online game has ended.");
+                 platform_cut_off() ? "You dropped out because the game was suspended." : nif_last_error());
+        play_stop(why[0] ? why : "The game has ended.");
         return false;
     }
     bool paused = g.asking && !g.online;
@@ -1177,6 +1353,7 @@ static bool play_refresh(void) {
 
     u64 start = svcGetSystemTick();
     bool fresh = false, leave = false;
+    leave_out_begin(&g.left_out);
     for (int i = 0; i < n; i++) {
         if (simulate(i + 1 < n ? APP_NO_VIDEO : 0)) {
             g.fps_frames++;
@@ -1184,17 +1361,21 @@ static bool play_refresh(void) {
         }
         leave = shell_buttons() || leave;
     }
+    if (g.online) people_step();
     if (paused) {
         read_buttons();
+        answer_keys();
         leave = shell_buttons();
     }
-    draw_play(fresh);
+    const bool shown = !fresh || !g.left_out.now;
+    if (shown) draw_play(fresh); // else nothing is drawn at all, and both screens keep what they show
     diag_timer_start(DIAG_T_PRESENT);
     video_end();
     diag_timer_stop(DIAG_T_PRESENT);
     g.cpu_ms = ms_since(start);
     g.late_ms = (float)wait / 1000.0f;
-    g.work_us = (uint32_t)((g.cpu_ms + video_gpu_ms()) * 1000.0f);
+    const float gpu_ms = shown ? video_gpu_ms() : 0;
+    g.work_us = (uint32_t)((g.cpu_ms + gpu_ms) * 1000.0f);
     g.worked = !paused;
 
     SoundStats a = sound_stats();
@@ -1203,7 +1384,7 @@ static bool play_refresh(void) {
     if (load < 0) load = old_model && old3ds_pretend("load");
     for (u64 until = svcGetSystemTick() + SYSCLOCK_ARM11 / 1000 * 25; load && svcGetSystemTick() < until;) {}
 #endif
-    if (old_model && !paused) old3ds_play((unsigned)n, refreshes, fresh, g.cpu_ms, video_gpu_ms(), a.gaps, picture_name[cfg.picture]);
+    if (old_model && !paused) old3ds_play((unsigned)n, refreshes, fresh && shown, g.cpu_ms, gpu_ms, a.gaps, picture_name[cfg.picture]);
     diag_count(DIAG_C_AUDIO_FILL, (s32)a.level);
     diag_count(DIAG_C_AUDIO_UNDERRUN, (s32)(a.gaps - g.sound_gaps));
     g.sound_gaps = a.gaps;
@@ -1231,13 +1412,14 @@ static bool play_refresh(void) {
         submit_save())
         savetrack_written(&g.track);
     if (aptCheckHomePressRejected()) {
-        notice("HOME is off during an online game. Use the Leave game button first.");
+        tell("No HOME Menu in multiplayer.\nTouch the door on the map to leave.");
         g.header_age = 0;
     }
     leave = bottom_buttons() || leave;
     bool end = g.over.from && g.net.confirmed >= g.over.from; // the same on every console
+    if (!g.online && app_session_over && app_session_over()) leave = true; // back to the list of saves
     went_well = end;
-    if (leave || end) play_stop(leave ? NULL : "The End! Thanks for playing together.");
+    if (leave || end) play_stop(leave ? NULL : "The End! Thanks for playing.");
     return !leave && !end;
 }
 
@@ -1260,85 +1442,98 @@ static void speed_test(void) {
     video_forget_refreshes();
 }
 
+static void wireless_test(void) {
+    static const uint8_t build[16] = BUILD_ID;
+    while (!writer_idle() && wait_picture()) show_view(&last_view, &no_touch, 0);
+    if (net_closing) net_close_now();
+    menu_music_stop();
+    uds_test_page(build);
+    for (int i = 0; i < uds_test_line_count(); i++) {
+        const char *line = strdup(uds_test_line(i)); // as above
+        if (line) diag_event(DIAG_E_NOTE, i, 0, line);
+    }
+    if (uds_test_line_count()) diag_report("wireless test");
+    menu_music_start(rom, rom_size);
+    video_forget_refreshes();
+}
+
+// A test without an Old 3DS: with the debug link on, hold L while choosing the game, as for the speed test. It has the
+// clock, no L2 cache, the rollback limit and the pictures left out, but the memory and the free cores of a New one.
+static void old_wanted(void) { as_old = !old_model && cfg.mac_link && input_held() & KEY_L; }
+
+static void speed_step(void) { // for each round of run()
+    static bool now;
+    if (menu.screen != SCR_GAME && menu.screen != SCR_CONNECTING && menu.screen != SCR_LOBBY) as_old = false;
+    if (now == as_old) return;
+    now = as_old;
+    osSetSpeedupEnable(!now); // stays so after HOME and sleep
+    diag_event(DIAG_E_NOTE, now, 0, "as slow as an Old 3DS: 1 = from now on");
+    if (now) tell("Running as slow as an Old 3DS.");
+}
+
+static void near_step(void) { // for each picture of the menus
+    static const uint8_t build[16] = BUILD_ID;
+    if (near_on && menu.screen != SCR_NEAR && menu.screen != SCR_CONNECTING) near_end();
+    if (menu.screen != SCR_NEAR) return;
+    NifNear games[NIF_NEAR_MAX];
+    if (!near_on && !net_closing && rom_at == ROM_READY && link_out_of_the_way(0)) {
+        const char *why = nif_scan_start(rom_sha1, build);
+        near_on = !why;
+        if (why) menu_message(&menu, SCR_LOCAL, why);
+    }
+    menu_near(&menu, games, near_on ? nif_scan_list(games) : -1);
+}
+
 static void connect_now(void) {
-    NifConnect c = {.build_id = BUILD_ID};
-    NetAddr a;
-    const char *why = NULL;
-    if (netaddr_parse(cfg.server, &a, &why)) why = network_up(NET_FOR_SESSION);
-    if (why) {
-        menu_message(&menu, SCR_ONLINE, why);
-        return;
+    static NifWay last;
+    NifConnect c = {.build_id = BUILD_ID, .way = menu.way};
+    if (near_on) near_on = false, nif_scan_stop();
+    if (net_closing && (last != NIF_INTERNET || c.way != NIF_INTERNET)) net_close_now();
+    last = c.way;
+    if (c.way != NIF_INTERNET) {
+        link_out_of_the_way(3000);
+    } else {
+        NetAddr a;
+        const char *why = NULL;
+        if (netaddr_parse(cfg.server, &a, &why)) why = network_up(NET_FOR_SESSION);
+        if (why) {
+            menu_message(&menu, SCR_ONLINE, why);
+            return;
+        }
+        memcpy(c.ip, a.ip, sizeof c.ip);
+        c.port = a.port;
     }
     net_closing = false;
-    memcpy(c.ip, a.ip, sizeof c.ip);
-    c.port = a.port;
+    c.near_id = menu.near_id;
     snprintf(c.tag, sizeof c.tag, "%s", cfg.tag);
     memcpy(c.rom_sha1, rom_sha1, sizeof c.rom_sha1);
+    c.max_rollback = slow() ? OLD_ROLLBACK : 0;
     platform_set_online(true, false);
     nif_connect(&c, platform_ms()); // a failure shows up as NIF_ERROR
 }
 
 static void join(void) {
     if (!rom_wait(false)) { // the server compares the ROM hash
-        menu_game_over(&menu, true, NULL);
+        game_over(true, NULL);
         return;
     }
     came_back();
     connect_now();
 }
 
-// What is in the saves, for the lobby and the settings.
-static Saves looked;
-static void saves_look(void) { savegames_look(&saves_at, &looked); }
-static void saves_shown(void) {
-    if (!look_due) menu_saves(&menu, &looked); // else they are looked at once more
-    diag_event(DIAG_E_NOTE, looked.own.there | looked.group.there << 1 | looked.single.there << 2, looked.order,
-               "saves: 1 = own, 2 = group, 4 = single player; order of the first two");
-}
-
-static struct { GameSource from; uint32_t crc; int file; CopyResult result; char kept[SAVEINFO_PATH]; } copying;
-static void copy_run(void) { copying.result = savegames_copy(&saves_at, copying.from, copying.crc, copying.file, copying.kept); }
-static void copy_told(void) {
-    diag_event(DIAG_E_NOTE, copying.result, copying.file, "multiplayer save copied: result (0 = done), file");
-    menu_copied(&menu, copying.result, copying.kept);
-}
-static void copy_begin(void) {
-    const SaveLook *l = menu.saves.last == GAME_GROUP ? &menu.saves.group : &menu.saves.own;
-    copying.from = (GameSource)menu.saves.last, copying.crc = l->crc, copying.file = menu.copy_file;
-    copy_due = true;
-}
-
-// Starting an online game with the one chosen in the lobby.
-static struct {
-    GameSource from;
-    int file;
-    uint8_t *save;
-    uint32_t refused;
-    const char *trouble;
-    bool stale; // the lobby it was for was left
-} begin;
-
-static void begin_files(void) {
-    begin.trouble = begin.save ? savegames_host(&saves_at, begin.from, begin.file, begin.save, &begin.refused) : "Not enough memory.";
-}
-
-static void begin_done(void) {
-    if (!begin.stale && menu.screen == SCR_LOBBY && nif_state() == NIF_LOBBY) { // else the lobby was left meanwhile
-        host_refused = begin.refused;
-        diag_event(DIAG_E_NOTE, begin.from, begin.file, "online game from: 0 = own, 1 = group, 2 = single player, 3 = new; file");
-        if (!begin.trouble && !nif_request_start(begin.save, KATAM_SAVE_SIZE)) begin.trouble = "The game could not be started. Try again.";
-        if (begin.trouble) notice(begin.trouble), menu_sound_play(MENU_ERROR), menu.game_failed = look_due = true; // the card may have changed
+static void start_ready(void) {
+    // Else the lobby was left meanwhile, or another save was chosen
+    if (!begin.stale && menu.screen == SCR_LOBBY && nif_state() == NIF_LOBBY && menu.save_id == begin.chosen) {
+        diag_event(DIAG_E_NOTE, begin.save.id, begin.trouble != NULL, "online game from save: number; 1 = trouble");
+        if (!begin.trouble && !nif_request_start(begin.data, KATAM_SAVE_SIZE)) begin.trouble = "Couldn't start the game. Try again.";
+        if (begin.trouble) notice(begin.trouble), menu_sound_play(MENU_ERROR), saves_known = false;
     }
-    free(begin.save);
+    free(begin.data);
+    begin.data = NULL;
 }
 
 static void request_start(void) {
-    if (menu.game_now < 0 || work_busy()) return;
-    menu.game_failed = false;
-    memset(&begin, 0, sizeof begin);
-    begin.from = menu.game[menu.game_now].from, begin.file = menu.game[menu.game_now].file;
-    begin.save = malloc(KATAM_SAVE_SIZE);
-    work_begin(begin_files, begin_done);
+    if (menu.save_id && !work_busy()) begin_save(true, start_ready);
 }
 
 // Until nobody works on the saves any more: a game never starts in the middle of it.
@@ -1357,25 +1552,31 @@ static bool act(unsigned a) {
     if (a & ACT_ASK_SERVER)
         a |= menu_text(&menu, &cfg, TEXT_SERVER, ask_server(typed, NETADDR_TEXT_MAX, cfg.server) ? typed : NULL);
     if (a & ACT_ASK_TAG) a |= menu_text(&menu, &cfg, TEXT_TAG, ask_nametag(typed, sizeof typed, cfg.tag) ? typed : NULL);
-    if (a & (ACT_ASK_SERVER | ACT_ASK_TAG)) video_forget_refreshes(); // the keyboard had the screen
+    if (a & ACT_ASK_NAME) {
+        const SaveEntry *e = menu_save_by(&menu, menu.save_edit);
+        a |= menu_text(&menu, &cfg, TEXT_NAME, ask_save_name(typed, SAVE_NAME_MAX + 1, e ? e->name : "") ? typed : NULL);
+    }
+    if (a & (ACT_ASK_SERVER | ACT_ASK_TAG | ACT_ASK_NAME)) video_forget_refreshes(); // the keyboard had the screen
     if (a & ACT_SAVE_CONFIG) save_config();
     if (a & ACT_LINK) {
         link_apply();
-        if (cfg.mac_link && !link_ending && link_state() == LINK_OFF) notice("The link needs Wi-Fi. It will start when the console is connected.");
+        if (cfg.mac_link && !link_ending && link_state() == LINK_OFF) notice("The debug link needs Wi-Fi.");
     }
     if (a & ACT_FORGET) {
-        if (link_state() == LINK_OFF) notice("Nothing was forgotten: that needs Wi-Fi.");
+        if (link_state() == LINK_OFF) notice("Turn on Wi-Fi first.");
         else link_forget();
     }
+    if (a & (ACT_CONNECT | ACT_PLAY_SINGLE)) old_wanted();
     if (a & ACT_CONNECT) begin.stale = true, join();
-    if (a & ACT_LOOK) look_due = true;
+    if (a & ACT_LOOK) saves_wanted();
     if (a & ACT_REQUEST_START) request_start();
-    if (a & ACT_COPY) copy_begin();
+    if (a & ACT_SAVE) change_begin();
     if (a & ACT_SPEED_TEST) speed_test();
+    if (a & ACT_WIRELESS_TEST) wireless_test();
     if (a & ACT_PLAY_SINGLE) {
         chosen_at = platform_ms();
         wait_for_work(); // of a lobby that was just left
-        single_begin();
+        begin_save(false, NULL);
         menu_music_fade();
         music_due = false; // the ROM may still be on its way
         menu_fade_out();
@@ -1385,7 +1586,7 @@ static bool act(unsigned a) {
             else work_finish(), net_close_now();
         }
         if (ready) play_start(false);
-        else free(single.data), chosen_at = 0, music_due = rom_at == ROM_LOADING, menu_game_over(&menu, false, NULL);
+        else free(begin.data), begin.data = NULL, chosen_at = 0, music_due = rom_at == ROM_LOADING, game_over(false, NULL);
     }
     if (a & ACT_PLAY_ONLINE) wait_for_work(), play_start(true);
     if (!(a & ACT_EXIT)) return true;
@@ -1394,7 +1595,7 @@ static bool act(unsigned a) {
     return false;
 }
 
-static char version[72]; // "Version 6, build 1a2b3c4d"
+static char version[72]; // "Version 0.12.0, build 1a2b3c4d"
 
 static bool menu_frame(void) {
     static Screen last_screen;
@@ -1402,6 +1603,7 @@ static bool menu_frame(void) {
     static u64 late_said;
     NifLobby lobby;
     u32 passed = video_wait_refresh();
+    diag_free_memory(linearSpaceFree() / 1024);
     if (passed > 1 && platform_ms() >= late_said + 1000) {
         diag_event(DIAG_E_NOTE, (s32)passed - 1, menu.screen, "menu: refreshes without a new picture; screen");
         late_said = platform_ms();
@@ -1413,8 +1615,8 @@ static bool menu_frame(void) {
     input_scan();
     u32 d = input_down();
     unsigned k = (d & KEY_UP ? MK_UP : 0) | (d & KEY_DOWN ? MK_DOWN : 0) | (d & KEY_A ? MK_A : 0) | (d & KEY_B ? MK_B : 0) |
-                 (d & KEY_START ? MK_START : 0);
-    const char *closed = old_model ? "Online play is not open here yet.\nSingle Player and the speed test are." : nif_missing();
+                 (d & KEY_START ? MK_START : 0) | (d & KEY_X ? MK_X : 0) | (d & KEY_LEFT ? MK_LEFT : 0) | (d & KEY_RIGHT ? MK_RIGHT : 0);
+    const char *closed = nif_missing();
     platform_cut_off(); // the menu explains a closed session by itself
     diag_news();
     // Taps came with the last picture. They count for what it showed.
@@ -1429,11 +1631,14 @@ static bool menu_frame(void) {
     else if (!on_question && tapped_on == menu.screen) k |= tap;
     unsigned a = 0;
     const Menu was = menu;
-    if (menu.screen == SCR_ONLINE && closed) menu_message(&menu, SCR_MAIN, closed);
+    near_step();
+    if (last_view.kind != UI_BLACK) saves_ahead();
+    if (menu.screen == SCR_ONLINE && closed) menu_message(&menu, SCR_MULTI, closed);
+    else if (menu.screen == SCR_LOCAL && nif_local_missing()) menu_message(&menu, SCR_MULTI, nif_local_missing()), menu.back_row = 1;
     else a = menu_update(&menu, &cfg, k, nif_state(), lobby.can_start && !work_busy(), nif_last_error());
     int heard = menu_sound(&was, &menu, &cfg, k, a), here = 0;
     for (int i = 0; menu.screen == SCR_LOBBY && i < APP_PLAYERS; i++) here += lobby.player[i].present;
-    if (menu.screen == SCR_MESSAGE && last_screen != SCR_MESSAGE && !went_well) heard = menu.done ? MENU_OK : MENU_ERROR;
+    if (menu.screen == SCR_MESSAGE && last_screen != SCR_MESSAGE && !went_well) heard = MENU_ERROR;
     else if (heard < 0 && here > people) heard = MENU_JOIN;
     if (heard >= 0) menu_sound_play((MenuSound)heard);
     people = here, last_screen = menu.screen, went_well = false;
@@ -1456,12 +1661,14 @@ static bool menu_frame(void) {
         video_end();
         if (left_at) diag_event(DIAG_E_NOTE, (s32)(platform_ms() - left_at), 0, "from the game to the first menu picture: ms");
         left_at = 0;
+        menu_scroll(&menu, ui_dragged());
         tapped = ui_keys(&last_view, hit, &menu);
         tapped_on = menu.screen;
         if (!shown) {
             start_step("start: ms for the first menu picture");
             for (int i = 0; i < steps; i++) diag_event(DIAG_E_NOTE, (s32)step[i].ms, 0, step[i].what);
             diag_event(DIAG_E_NOTE, (s32)(platform_ms() - started_at), 0, "menu can be used: ms since the start");
+            old3ds_log("menu can be used: %lu ms since the start", (u32)(platform_ms() - started_at));
         }
         shown = true;
     }
@@ -1496,152 +1703,10 @@ static void watch(void) {
     }
 }
 
-// --- Old 3DS ------------------------------------------------------------------
-
-// The game is not made for it yet. This is an early test that measures how far away it is. Everything happens
-// step by step on this thread, with a line in the log before each, and nothing goes on after a step that failed.
-
-static bool old_play; // the game was chosen: it begins without the menu
-
-// The menu's pictures, before anything that could fail for good: half a megabyte into ordinary memory, checked and given
-// back. Without them the pages are plain.
-static bool old_look(void) {
-    const RomPart *art = &rom_plan.part[0];
-    uint8_t *to = malloc(rom_plan.rom_size), is[20];
-    int fd = to ? open(ROM_PATH, O_RDONLY) : -1;
-    bool ok = fd >= 0;
-    Sha1 sha;
-    sha1_init(&sha);
-    for (int i = 0; ok && i < art->count; i++) {
-        const RomRange r = art->range[i];
-        ok = lseek(fd, (off_t)r.at, SEEK_SET) == (off_t)r.at && read(fd, to + r.at, r.size) == (ssize_t)r.size;
-        if (ok) sha1_update(&sha, to + r.at, r.size);
-    }
-    if (fd >= 0) close(fd);
-    sha1_final(&sha, is);
-    ok = ok && !memcmp(is, art->sha1, sizeof is) && ui_draw_art(to, rom_plan.rom_size);
-    free(to); // everything was unpacked
-    return ok;
-}
-
-static void old_failed(const char *code, const char *text) {
-    char help[60];
-    old3ds_log("PAGE %s: %s", code, text);
-    snprintf(help, sizeof help, "Code %s. Please send old3ds.txt", code);
-    page("The test cannot go on", text, "Back", NULL, KEY_A, help, KEY_B);
-}
-
-// The memory of the game, the speed of the card, then the ROM. False: a page has said why not.
-static bool old_rom(void) {
-    static bool measured;
-    if (rom_at == ROM_READY) return true;
-    if (!memory_there) {
-        old3ds_step("memory map with Luma3DS");
-        if (old3ds_pretend("E3")) {
-            static char text[256];
-            memory_message("svcMapProcessMemoryEx refused EWRAM at 02000000, result D8E007F6 (pretended)", text, sizeof text);
-            no_memory = text;
-        } else memory_there = memory_map();
-        old3ds_done();
-        if (!memory_there) {
-            old3ds_log("%s", gamemem_error());
-            old_failed("E3", no_memory);
-            return false;
-        }
-        old3ds_log("copies of the memory areas: %s, page at address 0: %s. %s", gamemem_has_mirrors() ? "all" : "NOT ALL", gamemem_has_zero_page() ? "yes" : "NO",
-                   gamemem_warning());
-    }
-    uint8_t *to = gamemem_rom(0x1000000);
-    if (!measured && to) {
-        UiView v;
-        ui_page(&v, "Old 3DS test", "Measuring the SD card", NULL, NULL);
-        show_view(&v, &no_touch, 0);
-        old3ds_step("speed of the SD card");
-        old3ds_card_speed(ROM_PATH, to);
-        old3ds_done();
-        measured = true;
-    }
-    old3ds_step("reading and checking the ROM");
-    rom_begin();
-    music_due = false; // with the menu
-    video_forget_refreshes();
-    while (rom_at == ROM_LOADING) {
-        UiView v;
-        if (!aptMainLoop()) return false;
-        video_wait_refresh();
-        input_scan();
-        ui_page(&v, "Old 3DS test", "Loading the ROM", NULL, "Cancel");
-        v.progress = romload_percent();
-        MapInput t = finger();
-        if (show_view(&v, &t, 0) & MK_B || input_down() & KEY_B) {
-            romload_cancel();
-            old3ds_log("cancelled");
-            return false;
-        }
-        rom_poll();
-    }
-    old3ds_done();
-    if (rom_at == ROM_READY) return true;
-    old_failed("E4", rom_body);
-    return false;
-}
-
-static void old_speed_test(void) {
-    if (!old_rom()) return;
-    old3ds_step("speed test");
-    speedtest_page(&(SpeedGame){.rom = rom, .rom_size = rom_size, .old = true, .real = true});
-    old3ds_done();
-    for (int i = 0; i < speedtest_line_count(); i++) old3ds_log("  %s", speedtest_line(i));
-    video_forget_refreshes();
-}
-
-// Returns when the game was chosen and everything for it is there. False: quit.
-static bool old_start(void) {
-    enum { SPEED, SINGLE, QUIT, ROWS };
-    static const char *const label[ROWS] = {"SPEED TEST", "TRY SINGLE PLAYER", "QUIT"};
-    static const char *const help[ROWS] = {"Two to three minutes. Please do this first", "The classic view. It will be slow", "Back to the HOME Menu"};
-    int cursor = SPEED;
-    show_black(0);
-    old3ds_step("pictures of the menu");
-    bool pictures = old_look();
-    old3ds_done();
-    if (!pictures) old3ds_log("none: the pages stay plain"), simple_look();
-    have_look = true;
-    old3ds_log("the first page");
-    while (aptMainLoop()) {
-        static UiView v;
-        ui_page(&v, "Old 3DS test", "This is an early test. The game is made for the New 3DS and is not ready for this console.\n\n"
-                "The speed test shows what is missing. Online play is not open here yet.", NULL, NULL);
-        v.kind = UI_ROWS, v.rows = ROWS, v.cursor = cursor;
-        for (int i = 0; i < ROWS; i++) snprintf(v.row[i].label, sizeof v.row[i].label, "%s", label[i]);
-        snprintf(v.help, sizeof v.help, "%s", help[cursor]);
-#ifdef AUTOTEST
-        autotest_state(SCR_MESSAGE, false, 0, NULL);
-#endif
-        video_wait_refresh();
-        input_scan();
-        u32 d = input_down();
-        MapInput t = finger();
-        video_begin();
-        int hit = ui_draw(&v, &t, 0);
-        video_end();
-        if (d & KEY_UP) cursor = (cursor + ROWS - 1) % ROWS;
-        if (d & KEY_DOWN) cursor = (cursor + 1) % ROWS;
-        bool chosen = d & KEY_A;
-        if (hit >= UI_ROW && hit < UI_ROW + ROWS) cursor = hit - UI_ROW, chosen = true;
-        if (d & KEY_START || (chosen && cursor == QUIT)) return false;
-        if (!chosen) continue;
-        old3ds_log("chosen: %s", label[cursor]);
-        if (cursor == SPEED) old_speed_test();
-        else if (old_rom()) return old_play = true;
-        video_forget_refreshes();
-    }
-    return false;
-}
-
 static void run(void) {
     while (aptMainLoop()) {
         came_back();
+        speed_step();
         link_step();
         if (!link_ending && (menu.screen == SCR_GAME ? !g.online && !link_retry_at : platform_ms() >= link_retry_at)) link_apply(); // also when Wi-Fi came up later
         check_writes();
@@ -1649,7 +1714,7 @@ static void run(void) {
         log_clock((uint32_t)platform_ms(), menu.screen == SCR_GAME ? frame_now() : 0);
         watch();
 #ifdef AUTOTEST
-        if (menu.screen != SCR_GAME) autotest_state(menu.screen, false, 0, NULL);
+        if (menu.screen != SCR_GAME) autotest_state(menu.screen == SCR_SAVES && !menu.list ? -1 : (int)menu.screen, false, 0, NULL); // the list is still read
 #endif
         if (menu.screen == SCR_GAME) {
             diag_frame_begin(frame_now());
@@ -1663,13 +1728,6 @@ static void run(void) {
         } else {
             if (!look_wait()) return;
             rom_poll();
-            if (old_play) {
-                old_play = false;
-                ui_black(&last_view, 0);
-                menu.screen = SCR_GAME;
-                act(ACT_PLAY_SINGLE);
-                continue;
-            }
             if (rom_at == ROM_BAD ? !rom_problem() : !menu_frame()) return;
         }
     }
@@ -1681,29 +1739,15 @@ int main(void) {
     old_model = !is_new;
     if (old_model) old3ds_begin(), old3ds_step("screens");
     if (is_new) osSetSpeedupEnable(true); // 804 MHz and L2 cache
-    if (is_new) rom_begin(); // first of all: everything up to run() goes on beside it
+    rom_begin(); // first of all: everything up to run() goes on beside it
     if (!video_init() || !ui_draw_init() || (old_model && old3ds_pretend("E1"))) {
-        if (old_model) old3ds_done(), old3ds_plain_page("E1", "There was no memory for the screens.", "old3ds.txt"), old3ds_end("E1");
+        if (old_model) old3ds_done(), old3ds_plain_page("E1", "Not enough memory for the screens.", "old3ds.txt"), old3ds_end("E1");
         romload_cancel();
         ui_draw_exit();
         video_exit();
         return 1;
     }
-    if (old_model) {
-        old3ds_done();
-        if (!old_start()) {
-            romload_cancel();
-            ui_draw_exit();
-            video_exit();
-            old3ds_end("left from the first page");
-#ifdef AUTOTEST
-            autotest_end();
-#endif
-            return 0;
-        }
-        have_look = false; // now with the pictures of the ROM
-        old3ds_step("everything else for the game");
-    }
+    if (old_model) old3ds_done(), old3ds_step("everything else before the menu");
     show_black(0);
     start_step("start: ms for the screens");
     mkdir("sdmc:/3ds", 0777);
@@ -1712,10 +1756,9 @@ int main(void) {
     size_t len;
     config_defaults(&cfg);
     if (file_load(CONFIG_PATH, raw, sizeof raw, &len) == FILE_OK) config_parse(&cfg, raw, len);
-    if (old_model) cfg.picture = PICTURE_BIG, cfg.late_input = false; // never written to the card, see save_config()
 
     static const uint8_t build[16] = BUILD_ID;
-    int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "Version %d", APP_VERSION);
+    int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "%s", APP_VERSION ? "Version " APP_VERSION_TEXT : "Test version");
     snprintf(version + n, sizeof version - (size_t)n, ", build %02x%02x%02x%02x", build[0], build[1], build[2], build[3]);
     menu_init(&menu);
     link_question_init(&pairing);
@@ -1727,11 +1770,10 @@ int main(void) {
     start_step("start: ms for sound");
     diag_event(DIAG_E_NOTE, sound_notice != NULL, 0, "sound: 1 = off");
     diag_event(DIAG_E_NOTE, !app_is_stub, CONFIG_PICTURE, "wide view: 1 = from the game library; default picture: 0 wide, 1 classic 1.5x, 2 classic 1x");
-    if (!writer_init()) notice("Saving will not work: not enough memory.");
+    if (!writer_init()) notice("Can't save: not enough memory. Restart the console.");
     if (old_model) {
         old3ds_done();
         if (sound_notice) old3ds_log("%s", sound_notice);
-        menu_music_start(rom, rom_size);
     }
 
     run();
@@ -1746,6 +1788,7 @@ int main(void) {
     net_close_now();
     link_stop();
     network_down(NET_FOR_LINK);
+    uds_link_cut(true);
     platform_hooks_exit();
     work_finish();
     writer_flush();

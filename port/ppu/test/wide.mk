@@ -10,18 +10,18 @@ WEBOBJ := $(shell find $(WEB)/obj -name '*.o' ! -path '*/platform/ppu.o' ! -path
     ! -path '*/platform/main.o' ! -name 'host_web.o' ! -name 'audio_out_web.o' ! -name 'sram_web.o' ! -path '*/src/sprite.o' ! -path '*/src/hud.o' ! -path '*/src/level.o')
 # bios_math.c is included by platform/bios.c.
 COREC  := $(filter-out bios_math.c,$(notdir $(wildcard $(CORE)/*.c)))
-WIDEO  := $(addprefix $(W)/core/,$(COREC:.c=.o)) $(addprefix $(W)/,sprite.o hud.o level.o ppu_port.o ppu_wide_game.o ppu_fast.o ppu_capture.o ppu_wide.o ppu_wide_screens.o ppu_screen.o ppu_wide_around.o wide_node.o)
+WIDEO  := $(addprefix $(W)/core/,$(COREC:.c=.o)) $(addprefix $(W)/,sprite.o hud.o level.o wide_list.o ppu_port.o ppu_wide_game.o ppu_fast.o ppu_capture.o ppu_wide.o ppu_wide_screens.o ppu_screen.o ppu_wide_around.o wide_node.o)
 GFLAGS := -O2 -g0 -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fwrapv -funsigned-char -Wno-everything \
     -Werror=implicit-function-declaration -DPORTABLE -DNONMATCHING -DMODERN=1 -DPORT_GLOBAL_BASE=167772160u \
     -I$(WEB)/port-src/include -I$(WEB)/generated -I$(WEB)/port-src -I$(KP) -I$(KP)/.. -I$(R)/port \
     -include port/prelude.h -include port/ram_symbols.h -include port/rom_data.h
 PFLAGS := -O2 -g0 -std=gnu11 -Wall -Wextra -DPPU_FORMAT=1 -I.
-RENAME := -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8
+RENAME := -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8 -DDrawToOamBuffer=GameDrawToOamBuffer
 # The test build has one more function in front, which can leave out all sprites.
 TESTFRONT := -DDisplaySprite=WideDisplaySprite -Dsub_081564D8=Wide_sub_081564D8
 WIDE_EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer KatamStartSession \
-    KatamFrame KatamStateSize KatamStateSave KatamStateLoad malloc free WideTestInit WideTestSet WideTestRule WideTestWorld WideTestWalls WideTestWall \
-    WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestForget WideTestDrawn WideTestBottom WideTestIsRoom WideTestPieces WideTestRoomCells PpuPortCapture WideTestGlide WideTestGlideOffset
+    KatamFrame KatamStateSize KatamStateSave KatamStateLoad malloc free WideTestInit WideTestSet WideTestRule WideTestWorld WideTestNoPieces WideTestGround WideTestFront \
+    WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestForget WideTestAlwaysList WideTestList WideTestDrawn WideTestBottom WideTestIsRoom WideTestPieces WideTestRoomCells PpuPortCapture WideTestGlide WideTestGlideOffset
 empty :=
 space := $(empty) $(empty)
 comma := ,
@@ -37,6 +37,9 @@ $(W)/sprite.o: $(WEB)/port-src/src/sprite.c
 $(W)/level.o: $(WEB)/port-src/src/level.c $(CORE)/wide_rule.h $(CORE)/wide_rect.h
 	@mkdir -p $(@D)
 	@$(EMCC) $(GFLAGS) -DgPortSession=gWideTestSession -c $< -o $@
+$(W)/wide_list.o: test/wide_list.c
+	@mkdir -p $(@D)
+	@$(EMCC) $(GFLAGS) -c $< -o $@
 $(W)/hud.o: test/wide_hud.c $(WEB)/port-src/src/hud.c
 	@mkdir -p $(@D)
 	@$(EMCC) $(GFLAGS) -c $< -o $@

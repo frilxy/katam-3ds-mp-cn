@@ -56,7 +56,7 @@ class Check(unittest.TestCase):
         finally:
             server.stop()
         self.assertEqual(code, 0)
-        for part in ("can be reached", "Loss           0%", "Large packets  arrive", "VERY GOOD"):
+        for part in ("the server answers", "Loss           0%", "Large packets  arrive", "VERY GOOD"):
             self.assertIn(part, text)
         self.assertEqual(server.text().count("Connection check from"), 1)
         self.assertNotIn("joined", server.text())
@@ -69,7 +69,7 @@ class Check(unittest.TestCase):
         code, text = run_check("127.0.0.1:%d" % port)
         self.assertLess(time.monotonic() - begin, kc.CONTACT_WAIT)
         self.assertEqual(code, 1)
-        self.assertIn("nothing is listening", text)
+        self.assertIn("no server on this port", text)
 
     def test_bad_arguments(self):
         for args in ((), ("example.com",), ("1.2.3",), ("1.2.3.4:0",), ("1.2.3.4:x",),
@@ -78,14 +78,14 @@ class Check(unittest.TestCase):
             self.assertEqual(run_check(*args)[0], 2)
 
     def test_causes_are_listed_in_order(self):
-        keys = ("not running", "address is wrong", "not forwarded", "firewall",
-                "carrier-grade NAT", "same home")
+        keys = ("isn't running", "Wrong address", "doesn't forward", "firewall",
+                "shares one address", "same home")
         text = "\n".join(kc.causes("203.0.113.7"))
         places = [text.index(k) for k in keys]
         self.assertEqual(places, sorted(places))
-        self.assertIn("only works inside", "".join(kc.causes("192.168.1.20")))
-        self.assertIn("of that kind", "".join(kc.causes("100.70.0.1")))
-        self.assertNotIn("of that kind", "".join(kc.causes("203.0.113.7")))
+        self.assertIn("only works in the host's home", "".join(kc.causes("192.168.1.20")))
+        self.assertIn("one of those", "".join(kc.causes("100.70.0.1")))
+        self.assertNotIn("one of those", "".join(kc.causes("203.0.113.7")))
 
     def rate_limit_and_wrong_server(self):
         """At most 10 packets a second, and answers that make no sense do not count."""
@@ -109,7 +109,7 @@ class Check(unittest.TestCase):
             done.set()
             t.join()
         self.assertEqual(code, 1)
-        self.assertIn("not this game's server", text)
+        self.assertIn("Something else answered", text)
         self.assertLessEqual(len(arrivals), 11)
         self.assertEqual({(size, version) for _, size, version in arrivals}, {(128, 0)})
 

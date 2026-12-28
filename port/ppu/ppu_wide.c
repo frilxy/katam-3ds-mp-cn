@@ -195,7 +195,7 @@ static void plain_line(PpuWork *w, const PpuWideFrame *wf, int y, uint16_t *line
 static __attribute__((noinline)) void plain_lines(PpuWork *w, const PpuWideFrame *wf, int y0, int y1, uint16_t *out, size_t stride) {
     for (int y = y0; y < y1; y++) {
         Word *q = (Word *)(void *)(out + (size_t)y * stride);
-        if (stride == PPU_W && y > y0 && y < y1 - 1) {
+        if (STRAIGHT(y, y0, y1, stride)) {
             // Straight into the picture. That spills over both ends of the line: the line before gets
             // its pixels back, and the next one is painted later.
             uint32_t a = q[-4], b = q[-3], c = q[-2], d = q[-1];
@@ -302,7 +302,7 @@ void ppu_wide_lines(PpuWideWork *w, const PpuWideFrame *f, int y0, int y1, uint1
     }
 #endif
     for (int y = y0; y < y1; y++) {
-        w->w.between = stride == PPU_W && y > y0 && y < y1 - 1;
+        w->w.between = STRAIGHT(y, y0, y1, stride);
         wide_line(&w->w, &f->f, &f->line, y, out + (size_t)y * stride);
     }
 }

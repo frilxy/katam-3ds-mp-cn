@@ -1,19 +1,23 @@
 0 trace 1500
 430 card slow 1300
 440 A
-450 wait game
-700 hold ZL+ZR+START+SELECT
-704 hold -
-710 touch 175 225
-720 touch 82 210
-730 wait main
-800 DOWN
-810 DOWN
-820 A
-830 wait settings
-840 DOWN
-850 A
-860 A
-880 B
-890 wait main
-920 START
+441 wait saves
+449 A
+459 wait game
+709 hold ZL+ZR+START+SELECT
+713 hold -
+719 touch 175 225
+729 touch 95 145
+739 wait saves
+749 B
+750 wait main
+820 DOWN
+830 DOWN
+840 A
+850 wait settings
+860 DOWN
+870 A
+880 A
+900 B
+910 wait main
+940 START

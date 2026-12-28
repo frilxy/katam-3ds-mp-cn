@@ -74,6 +74,8 @@ void diag_thread_done(void)
     tls = 0;
 }
 
+void diag_free_memory(uint32_t kb) { RSTORE(&G.app_free_kb, kb); }
+
 static inline uint32_t stamp(void) { return (uint32_t)(port_time() >> port_time_shift); }
 #define HEAD(type, words, arg) ((uint32_t)(type) | (uint32_t)(words) << 8 | (uint32_t)(arg) << 16)
 
@@ -109,6 +111,13 @@ static void capture_piece(uint32_t want)
     ASTORE(&G.capture, want | 0x100);
 }
 
+/* Counters of which a frame keeps the last value. */
+static int keeps_last(int c)
+{
+    return c == DIAG_C_PACING_US || c == DIAG_C_RTT_MS || c == DIAG_C_OBJECTS || c == DIAG_C_WAITS_FOR
+        || c == DIAG_C_UNCONFIRMED || c == DIAG_C_DELAY_MS || c == DIAG_C_SEND_EVERY;
+}
+
 void diag_frame_end(void)
 {
     struct thread_slot *s = tls;
@@ -121,8 +130,7 @@ void diag_frame_end(void)
         uint32_t m = AXCHG(&G.ext_count_mask, 0);
         for (int i = 0; m; i++, m >>= 1)
             if (m & 1) {
-                int gauge = i == DIAG_C_AUDIO_FILL || i == DIAG_C_RTT_MS || i == DIAG_C_PACING_US
-                    || i == DIAG_C_OBJECTS || i == DIAG_C_ROLLBACK_DEPTH;
+                int gauge = keeps_last(i) || i == DIAG_C_AUDIO_FILL || i == DIAG_C_ROLLBACK_DEPTH;
                 diag_count((enum diag_counter)i, gauge ? RLOAD(&G.ext_count[i]) : AXCHG(&G.ext_count[i], 0));
             }
     }
@@ -168,7 +176,7 @@ void diag_count(enum diag_counter c, int32_t v)
     if (!RLOAD(&G.on) || (unsigned)c >= DIAG_C_COUNT) return;
     struct thread_slot *s = diag_self();
     if (!s) return;
-    int last = c == DIAG_C_PACING_US || c == DIAG_C_RTT_MS || c == DIAG_C_OBJECTS;
+    int last = keeps_last(c);
     if (s != &G.slot[0]) {
         if (last || c == DIAG_C_AUDIO_FILL || c == DIAG_C_ROLLBACK_DEPTH) RSTORE(&G.ext_count[c], v);
         else AADD(&G.ext_count[c], v);

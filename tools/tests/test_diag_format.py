@@ -3,6 +3,7 @@ import pathlib
 import sys
 import io
 import random
+import re
 import struct
 import unittest
 
@@ -158,6 +159,23 @@ class Format(unittest.TestCase):
         total = sum(f.c.get("pkt_in", 0) for f in log.frames)
         self.assertTrue(24000 < total <= 48000, total)
 
+    def test_threads_of_the_app_give_their_place_back(self):
+        """There are places for a few threads only: one that ends has to say so if it, or what it calls in its file, logs."""
+        checked = 0
+        for path in sorted((util.ROOT / "ctr" / "source").rglob("*.c")):
+            text = path.read_text()
+            if "diag_event(" not in text:
+                continue
+            for name in set(re.findall(r"threadCreate\((\w+),", text)):
+                body = re.search(r"^static void %s\(void \*\w+\) \{\n(.*?)^\}" % name, text, re.S | re.M).group(1)
+                body = re.sub(r"//[^\n]*", "", body)
+                checked += 1
+                self.assertRegex(body, r"diag_thread_done\(\);\s*\Z", "%s: %s" % (path.name, name))
+                self.assertNotRegex(body, r"\breturn\b", "%s: %s" % (path.name, name))
+        self.assertGreaterEqual(checked, 2)
+        # linear memory has no lock, so the log's own threads must not ask for it
+        self.assertNotIn("linearSpaceFree(", (util.ROOT / "port" / "diag" / "diag_ctr.c").read_text())
+
     def test_other_threads_write_into_the_right_session(self):
         seen = 0
         for f in util.files(util.console("boundary")):
@@ -264,11 +282,67 @@ class Findings(unittest.TestCase):
         self.assertIn("Sound broke up", found[0].title)
         self.assertIn("not together with slow frames", text)
 
+    def test_audio_after_waiting(self):
+        """The buffer runs dry a few frames after the game began to wait."""
+        rows = [(f, 16743, {"frame": 9000, "sim": 4000}, {"audio_underrun": 1} if f % 100 == 50 else {"stall": 1} if f % 100 == 42 else {})
+                for f in range(600)]
+        found, text = self.hand_made(rows)
+        self.assertIn("5 of 5 right after the game had waited for the other player: that is the cause", text)
+        self.assertNotIn("likely cause", text)
+        self.assertTrue(found[0].title.startswith("The game waited"))
+
     def test_slow_clock_and_stalls(self):
         rows = [(f, 16743, {"frame": 9000}, {"stall": 1} if f % 50 == 0 else {}) for f in range(1000)]
         found, _ = self.hand_made(rows, b"kind=game\ncpu_mhz=268\n")
         self.assertIn("268 MHz", found[0].title)
         self.assertTrue(any("waited for the other player" in f.title for f in found))
+
+    def online(self, link, frames=1200):
+        """An online game that waits 2 s from frame 600 on; link(waiting): the counters of the link."""
+        rows = []
+        for f in range(frames):
+            waiting = 600 <= f < 720
+            c = {"pkt_in": 1, "waits_for": 2, "delay_ms": 140, "send_every": 1, "unconfirmed": 9, **link(f, waiting)}
+            rows.append((f, 16743, {"frame": 9000, "sim": 4000}, {**c, "stall": 1} if waiting else c))
+        return self.hand_made(rows, b"kind=game\nonline=1\nlocal_slot=0\n")
+
+    def test_waiting_for_a_player(self):
+        found, text = self.online(lambda f, w: {})
+        self.assertEqual(found[0].title, "The game waited for the other player 120 times, 2.0 s in all")
+        self.assertIn("waited for player 3: 2.0 s", text)
+        self.assertIn("longest: 2.0 s, from 0:10.0", text)
+        self.assertIn("the link of this console was good (round trip to the server 140 ms during the waits, 140 ms at best), "
+                      "so the delay arose on the way from player 3", text)
+        self.assertIn("up to 9 own inputs not confirmed", text)
+        self.assertNotIn("the slow one", text)
+
+    def test_waiting_because_of_the_own_link(self):
+        for slow in ({"delay_ms": 900}, {"send_every": 4, "left_out": 3, "net_errors": 1}):
+            _, text = self.online(lambda f, w: slow if w else {})
+            self.assertIn("the link of this console was the slow one", text)
+            self.assertNotIn("was good", text)
+        self.assertIn("360 packets left out to relieve the link, 120 network errors on this console", text)
+
+    def test_own_link_cut(self):
+        """The last round trip stays as it was, so it proves nothing when no packet comes."""
+        _, text = self.online(lambda f, w: {"pkt_in": 0} if 540 <= f < 720 else {})
+        self.assertIn("received nothing at all for 3.0 s", text)
+        self.assertNotIn("was good", text)
+
+    def test_little_waiting(self):
+        rows = [(f, 16743, {"frame": 9000}, {"rtt_ms": 60, "stall": int(f == 300)}) for f in range(600)]
+        found, text = self.hand_made(rows, b"kind=game\nonline=1\n")
+        self.assertEqual(found, [])
+        self.assertIn("Online: waited 0.0 s in all for other players; round trip 60 ms usual", text)
+
+    def test_counters_of_the_future(self):
+        """Unknown counters are skipped; a log of version 11 has none of the last six."""
+        row = util.frame_records([(5, 16743, {}, {"stall": 2})])
+        more = util.varint(0) + bytes([diag.R_FRAME]) + util.zigzag(16743) + util.zigzag(5) + util.varint(16743) + util.varint(0)
+        more += util.varint(1 << 2 | 1 << 25) + util.zigzag(2) + util.zigzag(77)
+        for data in (row, more):
+            log = diag.Log(util.FILE_HEADER + util.chunk(diag.CH_RECORDS, data + data[1:], flags=1))
+            self.assertEqual(([f.c for f in log.frames], log.problems), ([{"stall": 2}] * 2, []))
 
     def test_command_line(self):
         d = util.console("torn")

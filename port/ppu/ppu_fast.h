@@ -34,6 +34,8 @@ extern "C" {
 // BGR555: the GBA's own order, bit 15 = 0, for ctr/source/video_conv.c as it is today.
 #define PPU_FMT_RGBA5551 0
 #define PPU_FMT_BGR555 1
+// RGBX5551: as RGBA5551, but bit 0 is only the marker and may stay in the finished picture. For a texture that is drawn without its alpha.
+#define PPU_FMT_RGBX5551 2
 #ifndef PPU_FORMAT
 #define PPU_FORMAT PPU_FMT_RGBA5551
 #endif

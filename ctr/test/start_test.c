@@ -16,6 +16,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 enum { KEY_B = 2, KEY_START = 8, NET_FOR_SESSION = 1, NET_FOR_LINK = 2 };
 #define BUILD_ID {0}
+#define OLD_ROLLBACK 4
 #define diag_event(...) ((void)0)
 #define diag_timer_start(t) ((void)0)
 #define diag_timer_stop(t) ((void)0)
@@ -23,7 +24,11 @@ enum { KEY_B = 2, KEY_START = 8, NET_FOR_SESSION = 1, NET_FOR_LINK = 2 };
 // What happens and when, in pictures; -1 = never.
 static struct { int art, all, home, b, start; bool bad, skips_art; } plan;
 static int now, checks, wrong, sessions, art_from_rom, simple, blacks;
-static bool resumed, busy;
+static bool resumed, busy, is_slow;
+static int free_at, scans, scan_at, scan_stops, link_waits;
+static const char *scan_fails;
+static NifConnect asked;
+static uint8_t limit;
 static NifState net;
 static unsigned network;
 
@@ -35,7 +40,7 @@ static const uint8_t *rom;
 static size_t rom_size;
 static uint8_t rom_sha1[20], bytes[4];
 static enum { ROM_LOADING, ROM_READY, ROM_BAD } rom_at;
-static bool have_look, music_due, link_ending, net_closing;
+static bool have_look, music_due, link_ending, net_closing, near_on;
 static u64 net_closing_since;
 
 static u64 platform_ms(void) { return (u64)now * 17; }
@@ -44,15 +49,20 @@ static void platform_set_online(bool a, bool b) { (void)a, (void)b; }
 static bool network_used(unsigned who) { return network & who; }
 static const char *network_up(unsigned who) { network |= who; return NULL; }
 static void network_down(unsigned who) { network &= ~who; }
-bool nif_connect(const NifConnect *c, uint64_t t) { (void)c, (void)t; net = NIF_CONNECTING, sessions++; return true; }
+bool nif_connect(const NifConnect *c, uint64_t t) { (void)t; net = NIF_CONNECTING, sessions++, limit = c->max_rollback, asked = *c; return true; }
 void nif_leave(void) { net = NIF_OFF; }
-bool nif_closing(void) { return false; }
+bool nif_closing(void) { return now < free_at; } // of the wireless hardware
+static bool link_out_of_the_way(u32 ms) { if (ms) link_waits++; return !(network &= ~NET_FOR_LINK); }
+const char *nif_scan_start(const uint8_t r[20], const uint8_t b[16]) { (void)r, (void)b; scans++, scan_at = now; return scan_fails; }
+void nif_scan_stop(void) { scan_stops++; }
+int nif_scan_list(NifNear out[NIF_NEAR_MAX]) { out[0] = (NifNear){7, "Ann", 1, NIF_NEAR_FITS}; return 1; }
 void nif_poll(uint64_t t) { (void)t; }
 NifState nif_state(void) { return net; }
 const char *nif_notice(void) { return NULL; }
 static void notice(const char *s) { (void)s; }
 static void restart_timing(void) {}
 static void video_forget_refreshes(void) {}
+static bool slow(void) { return is_slow; }
 static void start_step(const char *s) { (void)s; }
 static void menu_fade_out(void) {}
 static void menu_music_start(const uint8_t *r, size_t n) { (void)r, (void)n; }
@@ -82,6 +92,7 @@ static bool wait_picture(void) {
     return now < 1000;
 }
 
+static void saves_wanted(void) {}
 #include "start_parts.h"
 
 static void expect(bool ok, const char *what) {
@@ -93,7 +104,8 @@ static void begin(int art, int all) {
     memset(&plan, -1, sizeof plan);
     plan.art = art, plan.all = all, plan.bad = plan.skips_art = false;
     now = sessions = art_from_rom = simple = blacks = 0;
-    resumed = link_ending = net_closing = have_look = false;
+    resumed = link_ending = net_closing = have_look = near_on = false;
+    free_at = scans = scan_at = scan_stops = link_waits = 0, scan_fails = NULL, net_closing_since = 0;
     busy = music_due = true;
     net = NIF_OFF, network = 0, rom = NULL, rom_size = 0, rom_at = ROM_LOADING;
     menu_init(&menu);
@@ -109,9 +121,14 @@ static bool joined(void) { // and still after the next round of run()
 int main(void) {
     begin(0, 0), busy = false, rom_at = ROM_READY;
     join();
-    expect(joined(), "join");
+    expect(joined() && !limit, "join");
     resumed = true, came_back();
     expect(net == NIF_OFF && !network_used(NET_FOR_SESSION), "sleep during a session ends it");
+
+    begin(0, 0), busy = false, rom_at = ROM_READY, is_slow = true;
+    join();
+    expect(joined() && limit == OLD_ROLLBACK, "a slow console tells its rollback limit");
+    is_slow = false;
 
     begin(0, 0), busy = false, rom_at = ROM_READY, resumed = true;
     join();
@@ -135,6 +152,35 @@ int main(void) {
     join();
     expect(!sessions && menu.screen == SCR_ONLINE && rom_at == ROM_BAD, "no session with a wrong ROM");
 
+    // Games nearby: the list begins with the whole ROM, and never beside a session that is still closing.
+    begin(5, 100), menu.screen = SCR_NEAR, menu.nears = 3;
+    near_step();
+    expect(!scans && menu.nears == -1, "no search without the ROM's checksum");
+    busy = false, rom_at = ROM_READY, net_closing = true, free_at = 6, network = NET_FOR_LINK;
+    for (int i = 0; i < 10; i++) near_step(), wait_picture();
+    expect(scans == 1 && scan_at == 6 && near_on && menu.nears == 1 && !network, "the search waits for the session before it");
+    menu.screen = SCR_CONNECTING, menu.way = NIF_LOCAL_JOIN, menu.near_id = 7;
+    near_step();
+    join();
+    expect(sessions == 1 && asked.way == NIF_LOCAL_JOIN && asked.near_id == 7 && !network && scan_stops == 1 && !near_on, "into a game nearby, without sockets");
+    menu_game_over(&menu, true, NULL), net = NIF_OFF;
+    near_step();
+    expect(menu.screen == SCR_NEAR && scans == 2, "back to the list");
+    resumed = true, came_back(), free_at = now + 5;
+    near_step();
+    expect(!near_on && net_closing && scan_stops == 2, "HOME ends the search");
+    for (int i = 0; i < 10; i++) near_step(), wait_picture();
+    expect(scans == 3 && near_on, "and it begins again");
+    menu.screen = SCR_LOCAL, free_at = now + 5;
+    near_step();
+    expect(!near_on && net_closing && scan_stops == 3, "Back ends it");
+    scan_fails = "Wireless is off.", free_at = 0, wait_picture(), menu.screen = SCR_NEAR;
+    near_step();
+    expect(!near_on && menu.screen == SCR_MESSAGE && menu.back_to == SCR_LOCAL && !strcmp(menu.message, scan_fails), "a search that cannot begin");
+    begin(0, 0), busy = false, rom_at = ROM_READY, menu.way = NIF_LOCAL_HOST;
+    join();
+    expect(sessions == 1 && asked.way == NIF_LOCAL_HOST && !network && link_waits == 1, "a game of its own");
+
     begin(8, 100);
     expect(look_wait() && now == 8 && have_look && !simple && !art_from_rom, "the look comes with the first part");
     begin(8, 30), plan.skips_art = true;
@@ -157,7 +203,7 @@ int main(void) {
         char text[256];
         UiView v;
         memory_message(error[i], text, sizeof text);
-        ui_page(&v, "The game cannot run", text, NULL, "Quit");
+        ui_page(&v, "Startup problem", text, NULL, "Quit");
         ui_misfit[0] = 0;
         ui_update(&v, &(MapInput){0});
         expect(!strcmp(v.text, text) && strlen(text) < sizeof text - 1 && !ui_misfit[0], text);

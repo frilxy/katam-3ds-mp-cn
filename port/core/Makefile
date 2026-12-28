@@ -32,17 +32,17 @@ OWN := $(patsubst %.c,$(O)/%.o,$(filter-out bios_math.c katam_save.c,$(wildcard 
 LEAN := 0
 include lean.mk
 LEANLINK :=
-EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeLink NodeFramebuffer NodeVBlankBudget NodeOriginalSearch NodeSearchesStopped KatamStartSession KatamFrame KatamStateSize KatamStateSave \
-    KatamStateLoad malloc free
+EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeLink NodeFramebuffer NodeVBlankBudget NodeOriginalSearch NodeSearchesStopped KatamStartSession KatamStartMenu KatamFrame KatamStateSize KatamStateSave \
+    KatamStateLoad malloc free gPortWideView
 comma := ,
 space := $(subst ,, )
 ifeq ($(LEAN),1)
 CFLAGS += -DKATAM_LEAN=1
-EXPORTS += NodeLeanSave NodeLeanLoad NodeLean NodeLeanMoved calloc
+EXPORTS += NodeLeanSave NodeLeanLoad NodeLean NodeLeanHead NodeLeanMissed NodeLeanMoved calloc
 LEANLINK := $(KATAM_LEAN_LINK)
 endif
 
-all: $(O)/katam-core.js
+all: $(O)/katam-core.js $(O)/katam-scan.wasm # both, or tests would look at an old game
 $(O)/%.o: %.c
 	@$(CC) $(CFLAGS) -c $< -o $@
 $(O)/katam-core.js: $(OWN) $(SHARED) Makefile

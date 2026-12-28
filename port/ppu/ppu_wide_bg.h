@@ -35,12 +35,17 @@ INLINE void copy_words(Word *o, const uint16_t *from, int n) {
     }
 }
 
+// Whether line y may be painted straight into the picture, over both of its ends: into the gap between long lines, or over
+// the lines before and after it, which hide that.
+#define SPILL 24 // pixels at most behind a line; before it 8
+#define STRAIGHT(y, y0, y1, stride) ((stride) >= PPU_W + SPILL ? (y) > 0 : (stride) == PPU_W && (y) > (y0) && (y) < (y1) - 1)
+
 // Kept tiles are for ppu_wide.c alone, and only for a format with a spare value for HOLE.
 #if defined PPU_WIDE_ROOMS && PPU_FORMAT != PPU_FMT_RGBA5551
 #define KEEPS_ROOM
 // --- two pixels at once -----------------------------------------------------
 
-#define HOLE 0x80008000u // marks pixels without a colour, two at once; not a colour of BGR555
+#define HOLE (MARK << 16 | MARK) // marks pixels without a colour, two at once; not a colour of these formats
 
 // For every byte of a tile of 16 colours both pixels. One table for each of the 32 palettes, made in
 // ppu_wide_begin when enough tiles use it, and then right for as long as its colours stay the same.
@@ -61,7 +66,7 @@ static __attribute__((noinline)) const uint32_t *wide_pairs(WidePairs *t, const 
     if (t->made && same_colours(t->colour, pal)) return t->two;
     memcpy(t->colour, pal, sizeof t->colour);
     t->made = 1;
-    for (int i = 0; i < 16; i++) left[i] = i ? pal[i] : 0x8000;
+    for (int i = 0; i < 16; i++) left[i] = i ? pal[i] : MARK;
     for (int b = 0; b < 16; b++) {
         uint32_t right = left[b] << 16;
         for (const uint32_t *l = left; l < left + 16; l += 4, o += 4) {
@@ -322,8 +327,8 @@ INLINE void kept_line(int odd, uint16_t *o, const PpuWideTileCache *c, uint32_t 
                 continue;
             }
 #define TWO(i, v) { \
-            if (!((v) & 0x8000)) o[i] = (uint16_t)(v); \
-            if (!((v) & 0x80000000)) o[i + 1] = (uint16_t)((v) >> 16); }
+            if (!((v) & MARK)) o[i] = (uint16_t)(v); \
+            if (!((v) & MARK << 16)) o[i + 1] = (uint16_t)((v) >> 16); }
             TWO(0, a) TWO(2, b) TWO(4, d) TWO(6, e)
 #undef TWO
         }

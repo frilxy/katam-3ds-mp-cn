@@ -1,17 +1,21 @@
 0 clean
+0 title
 40 shot main menu
 45 route route2.txt
 50 A
-51 cardfull 1
-640 shot game full
-714 hold ZL+ZR+START+SELECT
-718 hold -
-725 touch 175 225
-760 touch 82 210
-840 shot page not_saved
-850 A
-900 shot page not_saved_again
-905 cardfull 0
-910 A
-960 shot main menu2
-970 START
+51 wait saves
+59 A
+60 cardfull 1
+649 shot game full
+723 hold ZL+ZR+START+SELECT
+727 hold -
+734 touch 175 225
+769 touch 95 145
+849 shot page not_saved
+859 A
+909 shot page not_saved_again
+914 cardfull 0
+919 A
+969 B
+999 shot main menu2
+1009 START

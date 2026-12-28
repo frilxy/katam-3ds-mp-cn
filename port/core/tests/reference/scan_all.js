@@ -24,7 +24,7 @@ function start() {
         if (code) bad++;
         console.log(code ? 'FAIL' : 'ok  ', job);
         for (const l of Buffer.concat(out).toString().split('\n')) {
-            if (code && /^(frame|picture|memory: |.*Error)/.test(l)) console.log('    ' + l.slice(0, 240));
+            if (code && /^(frame|picture|memory: |the session parts|.*Error)/.test(l)) console.log('    ' + l.slice(0, 240));
             const m = /^original outside memory: (\w+ \S+) at (\S+) x\d+ (.*)/.exec(l);
             if (m && !places.has(m[1])) places.set(m[1], m[2] + ', ' + job + ' ' + m[3]);
         }

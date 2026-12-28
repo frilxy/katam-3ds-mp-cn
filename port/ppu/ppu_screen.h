@@ -46,9 +46,10 @@ typedef struct {
     PpuScreenFill fill;         // px: NULL if there is none
     PpuScreenTurned turn[2];    // backgrounds 2 and 3
     PpuScreenWindow window[2];  // used if they are on in register 0
+    int compared;               // the caller compares finished pixels: the spare bit must not differ
 } PpuScreen;
 
-// scene: vram, io, pal, affine and the sprites are used. out: 4-byte aligned, stride: even, in pixels.
+// scene: vram, io, pal, affine and the sprites are used. out: 4-byte aligned, stride: as for ppu_wide_lines().
 void ppu_screen_draw(const PpuWideScene *scene, const PpuScreen *s, uint16_t *out, size_t stride);
 
 #ifdef __cplusplus

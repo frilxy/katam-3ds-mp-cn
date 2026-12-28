@@ -18,7 +18,7 @@ function others(c, known) {
 
 (async () => {
     const c = await Wide.open(1), keys = [0, 0, 0, 0], list = new Map(), bad = [], n = () => c.frame(keys, 0, 0);
-    let frames = 0, max = 0, small = 0, table = 0, seenRooms = 0, shaken = 0;
+    let frames = 0, max = 0, small = 0, table = 0, seenRooms = 0;
     for (const d of doors(c)) if (!list.has(d[0])) list.set(d[0], d);
     for (const d of others(c, list)) list.set(d[0], d);
     c.start(1, 0, 1);
@@ -80,17 +80,7 @@ function others(c, known) {
                 const r = c.m._WideTestRoom();
                 if (r > 0) bad.push(`${room} place ${place}: room layer, ${r} pixels`);
                 if (i >= 6 && i % 2) {
-                    let v = c.compare();
-                    // While the picture shakes, the original shows a little of the room's outermost tile, and
-                    // there objects are behind the ground already. Without that nothing may differ.
-                    const sx = c.u16(LEVEL + 0x130), sy = c.u16(LEVEL + 0x132);
-                    if (v.n && (sx < 8 || sy < 8 || sx + 240 > w - 8)) {
-                        shaken++;
-                        c.m._WideTestWalls(0);
-                        c.m._WideTestRedraw();
-                        v = c.compare();
-                        c.m._WideTestWalls(1);
-                    }
+                    const v = c.compare();
                     if (v.n) bad.push(`${room} place ${place}: ${v.n} pixels differ, first at ${v.x},${v.y}`);
                 }
             }
@@ -119,7 +109,7 @@ function others(c, known) {
         }
     }
     const s = c.stats(), rooms = new Set(bad.map((b) => b.split(/[ :]/)[0]));
-    console.log(`${list.size} rooms, part ${part + 1} of ${parts}: ${seenRooms} reached, ${frames} frames, up to ${max} places each, ${small} places with something around the room, ${table} of them with pieces of other rooms, ${doorsUsed} quick doors, ${shaken} places compared without the ground in front`);
+    console.log(`${list.size} rooms, part ${part + 1} of ${parts}: ${seenRooms} reached, ${frames} frames, up to ${max} places each, ${small} places with something around the room, ${table} of them with pieces of other rooms, ${doorsUsed} quick doors`);
     console.log('  sprites outside the original view', s.culled, 'of', s.sprites, 'with tiles from ROM', s.fromRom, 'doubts', s.why.join(' '));
     console.log(bad.length ? `FAIL in ${rooms.size} rooms\n` + bad.filter((b, i) => i < 10 || b.split(/[ :]/)[0] !== bad[i - 1].split(/[ :]/)[0]).slice(0, 60).join('\n') : 'ok');
     process.exit(bad.length ? 1 : 0);

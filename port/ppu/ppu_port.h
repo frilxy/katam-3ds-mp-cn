@@ -22,8 +22,6 @@ void PpuPortSetDraw(PpuPortDraw *draw, void *user);
 // Called at the end of every PortRenderFrame(), also when nothing is drawn.
 void PpuPortSetEnd(void (*end)(void));
 
-void PpuPortSetFixes(uint32_t fix); // PPU_FIX_*
-
 // The last captured frame, for ppu_bench(). NULL before the first one.
 const PpuCapture *PpuPortCapture(void);
 

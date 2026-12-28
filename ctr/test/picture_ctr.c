@@ -4,6 +4,7 @@
 #include "../source/console/input.h"
 #include "../source/console/video.h"
 #include "../source/app.h"
+#include "../source/video_conv.h"
 #include "diag.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,16 +20,22 @@ void diag_event(enum diag_event e, int32_t a, int32_t b, const char *text) {
     if (e == DIAG_E_NOTE) snprintf(logged + n, sizeof logged - n, "log: %ld %ld %s\n", (long)a, (long)b, text);
 }
 
-static u16 pixels[400 * 240] __attribute__((aligned(4)));
+static u16 pixels[400 * 240] __attribute__((aligned(4))), ready[400 * 240] __attribute__((aligned(4)));
 static u32 seed = 1;
 static u32 rnd(u32 below) {
     seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
     return seed % below;
 }
 
+// What the game library does: draws where it is told, after asking.
+static u16 *chip_wide, *chip_classic;
+static void (*before_drawing)(void);
+static u32 by_chip;
+void app_picture_memory(uint16_t *wide, uint16_t *classic, void (*before)(void)) { chip_wide = wide, chip_classic = classic, before_drawing = before; }
+
 // size: 0 classic, 1 wide
 static AppPicture make(int size, AppWideReason why, u32 frame) {
-    AppPicture p = {pixels, 240, 160, 240, 0, 0, why};
+    AppPicture p = {pixels, 240, 160, 240, 0, 0, why, APP_BGR555, false};
     if (size == 1) p.width = p.stride = 400, p.height = 240, p.left = 80, p.top = 40;
     u32 kind = frame % 3, n = (u32)(p.stride * p.height);
     for (u32 i = 0; i < n; i++) {
@@ -36,6 +43,21 @@ static AppPicture make(int size, AppWideReason why, u32 frame) {
         pixels[i] = (u16)(kind == 0 ? rnd(0x8000)                                  // every pixel different
                         : kind == 1 ? ((x ^ y ^ frame / 3) & 1 ? 0x7FFF : 0)       // one-pixel checkerboard
                                     : (x + frame) % 32 | y % 32 << 5 | (x / 32 + y / 32) % 32 << 10);
+    }
+    if (chip_wide && frame / 6 % 2) { // for the graphics chip
+        before_drawing();
+        p.stride = size == 1 ? VTEX_WIDE_W : VTEX_SIZE;
+        u16 *to = size == 1 ? chip_wide : chip_classic;
+        p.pixels = to, p.colours = APP_RGBX5551, p.for_chip = true;
+        for (int y = 0; y < p.height; y++)
+            for (int x = 0; x < p.width; x++) {
+                u16 c = pixels[y * p.width + x];
+                to[y * p.stride + x] = (u16)(c << 11 | (c & 0x3E0) << 1 | (c >> 9 & 0x3E) | rnd(2));
+            }
+        by_chip++;
+    } else if (frame / 3 % 2) { // the same in the texture's colours, with anything in the spare bit
+        p.pixels = ready, p.colours = APP_RGBX5551;
+        for (u32 i = 0; i < n; i++) ready[i] = (u16)(pixels[i] << 11 | (pixels[i] & 0x3E0) << 1 | (pixels[i] >> 9 & 0x3E) | rnd(2));
     }
     return p;
 }
@@ -126,6 +148,7 @@ static void tags(PicturePlace place) {
 
 int main(void) {
     if (!video_init()) return 1;
+    video_chip_picture(true);
     osSetSpeedupEnable(true);
     mkdir("sdmc:/3ds", 0777), mkdir(DIR, 0777), mkdir(DIR "/shots", 0777);
     char said[1200];
@@ -197,10 +220,10 @@ int main(void) {
                   "%s: %lu of %d frames wrong, %lu not readable, start %s\n"
                   "frames compared: wide %lu, enlarged %lu, small %lu; enlarged: worst difference %d of 255\n"
                   "one to one: worst difference %d of 255 (levels are 8 apart)\n"
-                  "refreshes missed: %lu\n"
+                  "refreshes missed: %lu, textures made by the graphics chip: %lu\n"
                   "%supload: wide %.0f us, classic %.0f us. GPU: %.2f / %.2f / %.2f ms\n%sEND\n",
                   bad_frames || black_start ? "FAILED" : "passed", bad_frames, FRAMES, unseen, black_start ? "NOT BLACK" : "black", seen.frames[0],
-                  seen.frames[1], seen.frames[2], seen.worst, seen.rounding, late, emulator ? "EMULATOR, times mean nothing: " : "",
+                  seen.frames[1], seen.frames[2], seen.worst, seen.rounding, late, by_chip, emulator ? "EMULATOR, times mean nothing: " : "",
                   (double)wide_ticks / (SYSCLOCK_ARM11 / 1e6) / (seen.frames[0] + 1),
                   (double)classic_ticks / (SYSCLOCK_ARM11 / 1e6) / (seen.frames[1] + seen.frames[2] ? seen.frames[1] + seen.frames[2] : 1), gpu[0],
                   gpu[1], gpu[2], logged);

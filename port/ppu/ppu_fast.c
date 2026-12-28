@@ -63,11 +63,18 @@ _Static_assert(PPU_W / 8 < sizeof(Blocks) * 8, "a line has more blocks than Bloc
 #define DEEP_T2 0x0400u
 #define DEEP_SEMI 0x0800u
 
-#if PPU_FORMAT == PPU_FMT_RGBA5551
+#if PPU_FORMAT != PPU_FMT_BGR555
 #define MARK 0x0001u
 #define SPREAD 0x07C0F83Eu       // B at bit 1, R at 11, G at 22 of c | c << 16
+#if PPU_FORMAT == PPU_FMT_RGBA5551
 #define WHITE 0xFFFFu
 #define FINAL(w) ((w) | 0x00010001u)
+#else
+#define WHITE 0xFFFEu
+#define FINAL(w) ((w) & 0xFFFEFFFEu)
+#endif
+// Whether the finished picture may still have marker bits: nobody looks at the spare bit of these colours.
+#define MARKS_STAY (PPU_FORMAT == PPU_FMT_RGBX5551)
 INLINE uint32_t encode(uint32_t c) {
     return (c & 0x1F) << 11 | (c & 0x3E0) << 1 | (c & 0x7C00) >> 9;
 }
@@ -79,6 +86,7 @@ INLINE uint32_t pack5(uint32_t r, uint32_t g, uint32_t b) { return r << 11 | g <
 #define SPREAD_LSB (1u << 1 | 1u << 11 | 1u << 22)
 #else
 #define MARK 0x8000u
+#define MARKS_STAY 0
 #define SPREAD 0x03E07C1Fu       // R at bit 0, B at 10, G at 21
 #define WHITE 0x7FFFu
 #define FINAL(w) ((w) & 0x7FFF7FFFu)
@@ -627,7 +635,7 @@ typedef struct {
     ObjLine o;
     uint32_t bldcnt, effect, eva, evb, evy;
     int kind;                  // of the last piece
-    uint16_t *line;            // where to paint if no marker bits are needed, or NULL
+    uint16_t *line;            // where to paint if no marker bits have to be cleared, or NULL
 } LinePlan;
 
 static void fill(uint16_t *line, int x0, int x1, uint32_t c) {
@@ -664,7 +672,7 @@ static __attribute__((noinline)) void deep_finish(const PpuWork *w, const LinePl
 }
 
 #ifdef PPU_WIDE
-#define LINE(own) (kind != MIX && lp->line ? lp->line : (own))
+#define LINE(own) ((kind != MIX || MARKS_STAY) && lp->line ? lp->line : (own))
 #else
 #define LINE(own) (own)
 #endif
@@ -764,6 +772,15 @@ static int window_on(const PpuLine *l, int n, int y, Window *v) {
     return 1;
 }
 
+// What may be drawn on the whole line if no window ends within it. -1: one does.
+static int whole_line(const LinePlan *lp) {
+    Window v;
+    if (lp->o.window) return -1;
+    for (int n = 0; n < 2; n++)
+        if (window_on(lp->l, n, lp->y, &v)) return v.left == 0 && v.right == PPU_W ? (int)v.control : -1;
+    return lp->l->io[R_WINOUT] & 63;
+}
+
 static void outside(PpuWork *w, LinePlan *lp, int x0, int x1) {
     if (x0 >= x1) return;
     uint32_t out = lp->l->io[R_WINOUT] & 63, in = lp->l->io[R_WINOUT] >> 8 & 63;
@@ -854,9 +871,13 @@ int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *o
         if (lp.o.blocks[0] | lp.o.blocks[1] | lp.o.blocks[2] | lp.o.blocks[3]) lp.layers |= 16;
     }
 
-    lp.direct = !lp.o.clash && !(dispcnt & 0xE000);
-    if (!(dispcnt & 0xE000)) {
-        piece(w, &lp, 0, 63, 0, PPU_W);
+    int windows = !!(dispcnt & 0xE000), control = 63;
+#ifndef PPU_WIDE
+    if (windows && (control = whole_line(&lp)) >= 0) windows = 0;
+#endif
+    lp.direct = !lp.o.clash && !windows;
+    if (!windows) {
+        piece(w, &lp, 0, (uint32_t)control, 0, PPU_W);
     }
 #ifndef PPU_WIDE
     else {
@@ -884,11 +905,11 @@ int ppu_line(PpuWork *w, const PpuFrame *f, const PpuLine *l, int y, uint16_t *o
 
     const Word *s = (const Word *)(const void *)(w->line[0] + 8);
 #if defined PPU_WIDE && PPU_FORMAT != PPU_FMT_RGBA5551
-    if (lp.kind != MIX && lp.line) {
+    if ((lp.kind != MIX || MARKS_STAY) && lp.line) {
         for (int i = 0; i < 4; i++) q[i - 4] = before[i];
         return 0;
     }
-    if (lp.kind != MIX) { // no marker bits to clear
+    if (lp.kind != MIX || MARKS_STAY) { // no marker bits to clear
         copy_words(q, w->line[0] + 8, PPU_W / 2);
         return 0;
     }

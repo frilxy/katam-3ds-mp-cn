@@ -17,10 +17,11 @@
 // The save memory goes to a made-up card in the way of console/main.c. In the end the card must hold what the
 // memory was after the last confirmed frame, also when the player leaves right after a save.
 #include "../../port/diag/diag.h"
+#include "dropped.h"
 #include "app.h"
 #include "net_if.h"
 #include "pacing.h"
-#include "savegames.h"
+#include "savelist.h"
 #include "savetrack.h"
 #include <fcntl.h>
 #include <sanitizer/allocator_interface.h>
@@ -46,7 +47,8 @@ void diag_frame_end(void) {}
 void diag_timer_start(enum diag_timer t) { (void)t; }
 void diag_timer_stop(enum diag_timer t) { (void)t; }
 void diag_count(enum diag_counter c, int32_t v) {
-    if (v < 0 && c != DIAG_C_PACING_US) failed = printf("BAD negative count %d\n", c);
+    bool unknown = v == -1 && (c == DIAG_C_WAITS_FOR || c == DIAG_C_DELAY_MS); // nobody, not measured
+    if (v < 0 && c != DIAG_C_PACING_US && !unknown) failed = printf("BAD negative count %d\n", c);
     packets[c] += (uint32_t)v;
 }
 void diag_input(uint32_t f, const uint16_t keys[4], uint8_t mask) {
@@ -81,6 +83,19 @@ void diag_report(const char *reason) { (void)reason; }
 #endif
 
 // --- Play ---
+
+// The name at each Kirby on the picture of frame f: "CPU" from the frame that all consoles got from the server, and never again a name.
+static void names_shown(uint32_t f, uint8_t cpu_mask) {
+    static bool cpu[APP_PLAYERS];
+    NifLobby l;
+    nif_lobby(&l);
+    for (int i = 0; i < APP_PLAYERS; i++) {
+        const bool now = !strcmp(name_here(&l, cpu_mask, i), "CPU");
+        if (now != (f >= cpu_from[i])) failed = printf("BAD name: slot %d is %s in frame %u, the CPU plays from %u\n", i, name_here(&l, cpu_mask, i), f, cpu_from[i]);
+        if (now && (!cpu[i] || !f)) printf("NAMED %d CPU in frame %u\n", i, f);
+        cpu[i] = now;
+    }
+}
 
 static uint64_t now_us(void) {
     struct timespec t;
@@ -265,7 +280,7 @@ static struct {
 
 #define MARK 0x7000 // nothing of the game lies there
 
-static void make_save(uint8_t *save, size_t size) { // as savegames_host() does
+static void make_save(uint8_t *save, size_t size) { // as save_for_session() does
     memset(save, 0xFF, size);
     if (!katam_save_finish_tutorial(save)) failed = printf("BAD no save\n");
     save[MARK] = (uint8_t)o.save;
@@ -360,6 +375,7 @@ static void play(const NifConnect *c) {
             diag_frame_end();
             waits += !ran;
             nif_stats(&st);
+            if (ran && !logging) names_shown(st.frame - 1, st.cpu_mask);
             savetrack_look(&track, st.frame, st.confirmed);
             pacer_set_speed(&pacer, st.speed_ppm);
             for (uint32_t w = 0; w < 2; w++)
@@ -375,8 +391,8 @@ static void play(const NifConnect *c) {
         if ((o.leave_at && st.frame >= o.leave_at) || st.frame >= o.frames + SETTLE) break;
     }
     if (st.frame)
-        printf("STATS frame %u confirmed %u rollbacks %u replayed %u max %d stalls %u waits %u ping %d fps %.2f\n", st.frame, st.confirmed,
-               st.rollbacks, st.replayed, st.rollback_max, st.stalls, waits, st.ping_ms, st.frame * 1e6 / (double)(now_us() - began));
+        printf("STATS frame %u confirmed %u rollbacks %u replayed %u max %d stalls %u waits %u ping %d fps %.2f desyncs %u\n", st.frame, st.confirmed,
+               st.rollbacks, st.replayed, st.rollback_max, st.stalls, waits, st.ping_ms, st.frame * 1e6 / (double)(now_us() - began), st.desyncs);
     printf("REDRAWN %u\n", redrawn);
     if (o.speed_from) printf("SPEED %d %d\n", (int)(speed[0] / 60), (int)(speed[1] / 60));
     if (twice) failed = printf("BAD two frames in one refresh, %u times\n", twice);

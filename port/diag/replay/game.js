@@ -20,8 +20,8 @@ function findRom(init) {
 
 exports.create = async (init) => {
   // Single play by the wide picture needs a switch that only the build with the sound has.
-  const wide = init.wide && !init.online;
-  const file = path.join(ROOT, wide ? 'build/game3ds/host/katam-core.js' : 'build/core/katam-core.js');
+  const wide = (init.wide || init.changes) && !init.online;
+  const file = path.join(process.env.KATAM_CORE || path.join(ROOT, wide ? 'build/game3ds/host' : 'build/core'), 'katam-core.js');
   if (!fs.existsSync(file)) throw new Error(path.relative(ROOT, file) + ' is missing: make -C port/' + (wide ? 'ctr soundhost' : 'core'));
   const rom = findRom(init);
   const m = await require(file)({ log: () => {} });
@@ -29,8 +29,9 @@ exports.create = async (init) => {
   const sram = init.save ? m._malloc(init.save.length) : 0;
   if (sram) m.HEAPU8.set(init.save, sram);
   m._NodeBoot(rom.length, sram, init.save ? init.save.length : 0);
-  if (wide) m.HEAPU8[m._gPortWideView] = 1;
+  if (wide) m.HEAPU8[m._gPortWideView] = init.wide ? 1 : 0;
   if (init.online) m._KatamStartSession(init.player_mask, init.local_slot, init.seed);
+  else if (init.one_file) m._KatamStartMenu();
   const pad = m._malloc(8), size = m._KatamStateSize(), snap = m._malloc(size);
   const count = m._KatamHashRegionCount(), sum = m._malloc(8 + 4 * count);
   const take = () => { m._KatamStateSave(snap); return m.HEAPU8.slice(snap, snap + size); };
@@ -39,6 +40,7 @@ exports.create = async (init) => {
       m.HEAPU16.set(keys, pad >> 1);
       m._KatamFrame(pad, cpu, (draw ? 0 : NO_VIDEO) | (isReplay ? REPLAY : 0));
     },
+    wide(on) { if (wide) m.HEAPU8[m._gPortWideView] = on; },
     save: take,
     state: take,
     load(s) { m.HEAPU8.set(s, snap); m._KatamStateLoad(snap); },

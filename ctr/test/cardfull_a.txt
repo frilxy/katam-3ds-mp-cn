@@ -1,23 +1,30 @@
+0 clean
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
 45 route online_a.txt
-50 START
-60 wait game
-61 cardfull 1
-700 shot game online_full
-705 hold ZL+ZR+START+SELECT
-709 hold -
-720 touch 175 225
-750 touch 82 210
-830 shot page online_not_saved
-840 A
-900 shot page online_not_saved_again
-905 cardfull 0
-910 A
-960 shot online online_saved
-970 B
-980 wait main
-990 START
+50 A
+51 wait saves
+59 A
+60 wait lobby
+75 START
+85 wait game
+86 cardfull 1
+725 shot game online_full
+730 hold ZL+ZR+START+SELECT
+734 hold -
+745 touch 175 225
+775 touch 95 145
+855 shot page online_not_saved
+865 A
+925 shot page online_not_saved_again
+930 cardfull 0
+935 A
+985 shot online online_saved
+995 B
+1002 B
+1005 wait main
+1015 START

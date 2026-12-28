@@ -5,7 +5,7 @@ usage: net_test.py <net_peer> <katam_server.py> [seconds per game] [only cases w
 Everything stays on 127.0.0.1. A proxy between peers and server adds delay,
 jitter and loss. Starts and stops its own processes only.
 """
-import concurrent.futures, glob, heapq, os, random, re, select, signal, socket, subprocess, sys, tempfile, threading, time
+import atexit, concurrent.futures, glob, heapq, os, random, re, select, signal, socket, subprocess, sys, tempfile, threading, time
 
 from net_proxy import Proxy, udp
 
@@ -14,20 +14,51 @@ ENV = dict(os.environ, ASAN_OPTIONS="abort_on_error=0:allocator_may_return_null=
 FRAMES = int(float(sys.argv[3]) * 60) if len(sys.argv) > 3 else 1800
 
 ERRORS = {
-    "protocol": "The server uses a different version of the network protocol. Update this app or the server.",
-    "rom": "Your ROM is not the same version as the other players' ROM.",
-    "build": "Your copy of this app is not the same build as the other players' copy.",
-    "full": "The session is full. It holds 4 players.",
-    "started": "The game has already started. Wait for it to end and try again.",
-    "tag": "The server did not accept your nametag. Change it in Settings.",
+    "protocol": "The server has a different version. Update the game or the server.",
+    "rom": "Your ROM is different. Everyone needs the same one.",
+    "build": "You have different versions. Everyone needs the same one.",
+    "full": "The game is full.",
+    "started": "The game has already started.",
+    "tag": "Your name doesn't work here. Change it in Settings.",
     "other": "The server refused the connection: Because of the test",
-    "silent": "No answer from the server. Check the address, and that the server is running.",
-    "lost": "The connection to the server was lost.",
+    "silent": "No answer. Check the address. Is the server running?",
+    "lost": "Lost the connection to the server.",
     "closed": "The server was closed.",
-    "memory": "Not enough memory for online play.",
-    "save": "The save for this game is damaged, so you left. Player 1 has to choose another game.",
-    "removed": "The server dropped the connection. Try joining again.",
+    "memory": "Not enough memory. Restart the console.",
+    "save": "The host's save is damaged. Pick a different one.",
+    "removed": "Connection lost. Check your Wi-Fi.",
+    "restarted": "The server was restarted. Join again.",
 }
+
+started, starting, ending = [], threading.Lock(), False
+
+
+def start(command, **options):
+    with starting:
+        if ending:
+            raise RuntimeError("the test is ending")
+        started.append(subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **options))
+        return started[-1]
+
+
+def end_all():  # nothing is left behind by a case that failed or a test that was stopped
+    global ending
+    with starting:
+        ending = True
+    for p in started:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+
+
+def stopped(sig, _):
+    # A new thread: the signal can arrive while this one holds the lock in start().
+    threading.Thread(target=lambda: (end_all(), os._exit(128 + sig))).start()
+
+
+atexit.register(end_all)
+for sig in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
+    signal.signal(sig, stopped)
 
 
 class Game:
@@ -41,14 +72,30 @@ class Game:
         self.port, self.peers = self.proxy.port if self.proxy else port, []
 
     def serve(self):
-        self.server = subprocess.Popen([sys.executable, "-u", SERVER, "--bind", "127.0.0.1", "--port", str(self.server_port)],
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.server.stdout.readline()
-        time.sleep(0.3)
+        self.server = start([sys.executable, "-u", SERVER, "--bind", "127.0.0.1", "--port", str(self.server_port)])
+        self.said = []
+        self.reader = threading.Thread(target=self.read, args=(self.server.stdout, self.said), daemon=True)
+        self.reader.start()
+        self.wait(lambda: any("Press Ctrl-C" in x for x in self.said))
 
-    def join(self, tag, **options):
-        self.peers.append(start_peer(self.port, tag, **options))
-        time.sleep(0.4)  # slots in this order, also with delay
+    @staticmethod
+    def read(out, said):
+        for line in out:
+            said.append(line)
+
+    @staticmethod
+    def wait(done):
+        end = time.monotonic() + 10
+        while not done() and time.monotonic() < end:
+            time.sleep(0.02)
+
+    def join(self, tag, program=None, **options):
+        """Until the server has an answer for it: the places are given in this order, also on a busy computer."""
+        answers = lambda: sum(" joined" in x or "Refused" in x for x in self.said)
+        before = answers()
+        self.peers.append(start_peer(self.port, tag, program or PEER, **options))
+        self.wait(lambda: answers() > before)
+        time.sleep(0.2)                 # and the others know of it
         return self.peers[-1]
 
     def finish(self, timeout):
@@ -58,12 +105,14 @@ class Game:
             self.proxy.join()
         if self.server.poll() is None:
             self.server.send_signal(signal.SIGINT)
-        return outs, self.server.communicate(timeout=10)[0]
+        self.server.wait(10)
+        self.reader.join(10)
+        return outs, "".join(self.said)
 
 
 def start_peer(port, tag, program=PEER, **options):
     args = [x for k, v in options.items() for x in ("--" + k.replace("_", "-"), str(v))]
-    return subprocess.Popen([program, str(port), tag, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
+    return start([program, str(port), tag, *args], env=ENV)
 
 
 def collect(p, timeout):
@@ -106,11 +155,17 @@ def play(count, last=None, frames=None, **net):
     for o in stay:
         expect("DONE" in o and re.search(r"REPLAY \d+ hashes, 0 wrong", o), "replay without rollback", outs, log)
         expect(str(frames) in hashes(o), "reached the last frame", outs, log)
+        expect("new socket" not in o, "a good connection keeps its socket", outs, log)
     first = hashes(outs[0])
     for o in outs[1:]:
         both = first.keys() & hashes(o).keys()
         expect(both and all(first[f] == hashes(o)[f] for f in both), "equal hashes", outs, log)
+        for i in range(count, 4):
+            expect("NAMED %d CPU in frame 0\n" % i in o, "a free place is named CPU from the start", outs, log)
     if last:
+        for o in stay:
+            shown, switch = (int(re.search(r"^%s (\d+)" % (w % (count - 1)), o, re.M)[1]) for w in ("NAMED %d CPU in frame", "CPU %d"))
+            expect(switch <= shown <= switch + 14, "who left is named CPU from the switch on", outs, log)
         cpu = {re.search(r"^CPU %d (\d+)" % (count - 1), o, re.M)[1] for o in stay}
         expect(len(cpu) == 1, "one switch frame", outs, log)
     s = [re.search(r"rollbacks (\d+) replayed (\d+) max (\d+) stalls (\d+) waits \d+ ping (-?\d+) fps ([\d.]+)", o) for o in stay]
@@ -201,7 +256,7 @@ def odd_saves():
     g.server.send_signal(signal.SIGINT)
     outs, log = g.finish(10)
     healthy(outs, log)
-    expect("NOT SENT, state 2\n" in outs[0] and "STATE 3" not in outs[1] and "pressed Start" not in log, "never sent", outs, log)
+    expect("NOT SENT, state 2\n" in outs[0] and "STATE 3" not in outs[1] and "started the game" not in log, "never sent", outs, log)
     return "%d saves, %d refused by all before the start" % (len(saves), sum(not s[2] for s in saves))
 
 
@@ -212,16 +267,21 @@ def receive(s):
         return None
 
 
-def desync():
-    g = Game()
+def desync(missed=False):
+    """missed: player 1 never gets the message itself, as in a gap in the connection."""
+    g = Game(delay=40)
+    if missed:
+        g.proxy.lose = lambda who, data, up: not up and data[5] == 16 and who == g.proxy.players[0]
     for i in range(2):
         g.join("Peer%d" % (i + 1), players=2, frames=900, **({"corrupt_at": 300} if i else {}))
     outs, log = g.finish(60)
-    for o in outs:
-        expect("NOTICE The consoles no longer agree on the game. Leave it, and start a new one." in o, "both are told", outs, log)
-        expect(re.search(r"^EVENT 12 \d+ 3 ", o, re.M) and "slots that differ" in o, "both log it", outs, log)
-        expect(o.count("NOTICE") == 1 and "DONE" in o, "told once, and play goes on", outs, log)
-    return "first at frame " + re.search(r"^EVENT 12 (\d+)", outs[0], re.M)[1]
+    frames = [re.findall(r"^EVENT 12 (\d+) 3 ", o, re.M) for o in outs]
+    expect(len(frames[0]) == 1 and frames[0] == frames[1], "both log it once, with the same frame", outs, log)
+    for i, o in enumerate(outs):
+        expect(" desyncs 1\n" in o, "both consoles know of it", outs, log)
+        expect(re.search(r"^EVENT \d+ \d+ %s desync: last frame" % ("0" if missed and not i else "[1-9]"), o, re.M), "who differs", outs, log)
+        expect("DONE" in o, "play goes on", outs, log)
+    return "first at frame " + frames[0][0]
 
 
 def desync_in_logs():
@@ -233,9 +293,7 @@ def desync_in_logs():
         g, dirs = Game(delay=60, jitter=5, loss=1), [os.path.join(top, "p%d" % (i + 1)) for i in range(2)]
         for i, d in enumerate(dirs):
             os.mkdir(d)
-            g.peers.append(start_peer(g.port, "Peer%d" % (i + 1), peer, players=2, frames=600, log=d,
-                                      **({"corrupt_at": 305, "part": 4} if i else {})))
-            time.sleep(0.4)
+            g.join("Peer%d" % (i + 1), peer, players=2, frames=600, log=d, **({"corrupt_at": 305, "part": 4} if i else {}))
         outs, log = g.finish(60)
         healthy(outs, log)
         files = [glob.glob(os.path.join(d, "**", "*.kdg"), recursive=True) for d in dirs]
@@ -316,22 +374,52 @@ def frozen():
         g.join("Peer%d" % (i + 1), players=2, frames=900)
     time.sleep(3)
     g.peers[1].send_signal(signal.SIGSTOP)
-    time.sleep(7)
+    time.sleep(14)
     g.peers[1].send_signal(signal.SIGCONT)
     outs, log = g.finish(60)
     one_error(outs[1], "removed", [outs[0], log])
     expect(re.search(r"^CPU 1 \d+", outs[0], re.M) and " 0 wrong" in outs[0], "the other plays on", outs, log)
-    return "removed after 5 s, the other played on"
+    return "removed after 12 s, the other played on"
+
+
+def short_break(how):
+    """A connection breaks: the program stands still for a while (frozen), the socket never works again in both
+    directions (socket) or only up (up), or nothing passes and then all of it comes late (late)."""
+    g = Game(delay=40, jitter=5)
+    for i in range(3):
+        g.join("Peer%d" % (i + 1), players=3, frames=900)
+    time.sleep(5)
+    if how == "frozen":
+        g.peers[1].send_signal(signal.SIGSTOP)
+        time.sleep(9)
+        g.peers[1].send_signal(signal.SIGCONT)
+    elif how == "late":
+        others = {a for i, a in enumerate(g.proxy.players) if i != 1}
+        g.proxy.late = lambda who: who not in others        # new sockets of this console too
+        g.proxy.lose = lambda who, data, up: up and who not in others
+        time.sleep(10.5)
+        g.proxy.lose = None
+        g.proxy.go_on(150)
+    else:
+        old = g.proxy.players[1]
+        g.proxy.lose = lambda who, data, up: who == old and (up or how == "socket")
+    outs, log = g.finish(60)
+    healthy(outs, log)
+    news = [int(k) for o in outs for k in re.findall(r"^EVENT \d+ (\d+) \d+ no connection, new socket", o, re.M)]
+    expect("nothing heard" not in log and all("DONE" in o and hashes(o)["900"] == hashes(outs[0])["900"] for o in outs), "all play on", outs, log)
+    if how in ("socket", "up"):
+        expect(news == [1], "one new socket on one console", outs, log)
+    return "all three play on, %d new sockets" % len(news)
 
 
 def start_cancelled():
     g = Game()
     g.join("Peer1", players=2, frames=600)
     g.join("Quitter", quit_start=1)
-    time.sleep(7)
+    time.sleep(14) # a silent player is held for 12 s
     g.join("Peer3", players=2, frames=600, save=30)
     outs, log = g.finish(60)
-    expect("NOTICE The start was cancelled because the other players left.\n" in outs[0], "told why", outs, log)
+    expect("NOTICE The other players left.\n" in outs[0], "told why", outs, log)
     expect("save 7\n" in outs[2] and hashes(outs[0])["600"] == hashes(outs[2])["600"], "the next start works", outs, log)
     return "told why, and the next start worked"
 
@@ -364,12 +452,12 @@ def server_restarts(how):
         g.join("Peer%d" % (i + 1), players=2, frames=600, games=2)
     time.sleep(4)
     g.server.send_signal(how)
-    g.server.communicate(timeout=10)
+    g.server.wait(10)
     time.sleep(8 if how == signal.SIGKILL else 3)  # they are already asking again when it comes back
     g.serve()
     outs, log = g.finish(60)
     for games in sessions(outs, log, 2):
-        one_error(games[0], "lost" if how == signal.SIGKILL else "closed", [log])
+        one_error(games[0], "restarted" if how == signal.SIGKILL else "closed", [log])
     return "the same program joined the new server and played"
 
 
@@ -379,7 +467,7 @@ def many_joins():
         g.join("Peer%d" % (i + 1), players=2, frames=300, joins=50 if i else 0)
     outs, log = g.finish(120)
     sessions(outs, log, 1)
-    expect("timed out" not in log, "every slot was given back", outs, log)
+    expect("nothing heard" not in log, "every slot was given back", outs, log)
     # A slot still held by an earlier join would show up as a third player.
     expect("START mask 3 " in outs[0] and "slot 1 leader 0 players 0=Peer1 1=Peer2" in outs[1], "two players", outs, log)
     n = re.search(r"^JOINS (\d+) left while connecting (\d+) in the lobby (\d+) while starting (\d+) after an error (\d+)", outs[1], re.M)
@@ -425,12 +513,17 @@ CASES = [
     ("leaving at any time", leave_at_any_time, (), {}),
     ("odd saves", odd_saves, (), {}),
     ("desync", desync, (), {}),
+    ("desync, the message is lost", desync, (True,), {}),
     ("desync, from the logs", desync_in_logs, (), {}),
     ("refusals", refusals, (), {}),
     ("odd answers", odd_answers, (), {}),
     ("server closed in play", server_ends, (signal.SIGINT,), {}),
     ("server gone in play", server_ends, (signal.SIGKILL,), {}),
-    ("one console frozen for 7 s", frozen, (), {}),
+    ("one console frozen for 14 s", frozen, (), {}),
+    ("one console frozen for 9 s", short_break, ("frozen",), {}),
+    ("one socket dead for good", short_break, ("socket",), {}),
+    ("one socket dead, only up", short_break, ("up",), {}),
+    ("10 s of nothing, then late", short_break, ("late",), {}),
     ("start cancelled", start_cancelled, (), {}),
     ("4 games in a row", games_in_a_row, (), {}),
     ("server restarted", server_restarts, (signal.SIGINT,), {}),

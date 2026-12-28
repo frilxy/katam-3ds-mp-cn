@@ -1,0 +1,35 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+80 wait game
+90 wait frame 450
+91 START
+100 wait frame 700
+101 SELECT
+110 wait frame 950
+111 SELECT
+120 wait frame 1200
+121 START
+130 wait frame 1600
+131 shot still pause_b_world
+132 SELECT
+140 wait frame 1750
+141 shot still pause_b_help
+145 SELECT
+150 wait frame 1870
+151 shot still pause_b_area
+160 wait frame 2300
+161 shot game pause_b_after
+162 stats
+170 hold ZL+ZR+START+SELECT
+174 hold -
+195 touch 175 225
+235 touch 95 145
+245 wait online
+265 B
+272 B
+275 wait main
+285 START

@@ -24,6 +24,7 @@ typedef struct {
     // To fill in, one of the two. The scene and the pixels still hold the picture drawn last.
     PpuWideScene *scene;  // way 1: set all of it except tiles, which stays as it is
     uint16_t *pixels;     // way 2: PPU_WIDE_W * PPU_WIDE_H, in PPU_FORMAT
+    size_t stride;        // from one line of them to the next
     // Where the corner of the original screen is in the picture. Given: the middle, 80 and 40.
     int left, top;
 } PpuWideScreen;
@@ -57,6 +58,8 @@ bool PpuWideAddSprites(const PpuWideScreen *s, PpuWidePlace *place);
 bool PpuWideAddSprite(const struct Sprite *s, int dx, int dy, bool clipped);
 // For `place`: 0 not of the display, 1 one of its icons, 2 an arrow to another Kirby.
 int PpuWideDisplaySprite(const struct Sprite *s);
+// For `place`: moves what waits or stops just outside the original view in some scenes of the last fights.
+void PpuWideMoveOutside(const struct Sprite *s, int *dx, int *dy);
 // The same straight from OAM: only what the original shows.
 void PpuWideAddOam(const PpuWideScreen *s);
 

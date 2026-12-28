@@ -7,8 +7,8 @@
 // for the wide one. Then come the heavy scenes, each with numbers of its own. The game's
 // state is put back afterwards and nothing is ever handed to the save writer.
 //
-// SpeedGame.old: the console was slowed down to an Old 3DS, or is one. Shorter rollbacks too, and
-// without what is only for comparison.
+// SpeedGame.old: the console was slowed down to an Old 3DS, or is one. Shorter rollbacks too, and each of them also
+// without the picture of the new frame, which is how the game works there. Those decide.
 //
 // While it runs, nothing else may call app.h.
 #pragma once
@@ -65,7 +65,7 @@ float speedtest_progress(void); // 0 to 1
 const char *speedtest_stage(void); // what it is doing, a few words
 
 // Results for the screen: the verdicts, the table, the rest. A tab separates a name from its numbers.
-#define SPEED_LINES 44
+#define SPEED_LINES 60
 int speedtest_line_count(void);
 const char *speedtest_line(int i);
 

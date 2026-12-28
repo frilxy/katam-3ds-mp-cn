@@ -1,42 +1,48 @@
+0 title
 40 shot main main
 50 DOWN
 58 A
-62 type 203.0.113.5:4
 66 A
-72 type Me
-78 A
-170 shot message session_full
-175 A
-185 DOWN
-190 type 203.0.113.5
-195 A
-205 A
-290 shot lobby lobby_alone
-295 B
-310 shot online lobby_left
-315 A
-660 START
-780 ZL+ZR
-800 START
-810 hold A
-1500 shot game online_sound
-1510 touch 82 210
-1520 shot game reported
-1570 shot game still_saved
-1600 touch 238 210
-1620 touch 82 210
-1630 hold -
-1640 B
-1648 UP
-1655 A
-1700 START
-1720 hold A
-2700 shot game single_sound
-2705 touch 238 210
-2770 shot paused paused
-2775 touch 238 210
+70 type 203.0.113.5:4
+74 A
+80 type Me
+86 A
+178 shot message session_full
+183 A
+193 DOWN
+198 type 203.0.113.5
+203 A
+213 A
+298 shot lobby lobby_alone
+303 B
+318 shot online lobby_left
+323 A
+668 START
+788 ZL+ZR
+808 START
+818 hold A
+1508 shot game online_sound
+1518 touch 82 210
+1528 shot game reported
+1578 shot game still_saved
+1608 touch 238 210
+1628 touch 82 210
+1638 hold -
+1648 B
+1656 B
+1664 UP
+1671 A
+1672 wait saves
+1680 A
+1725 START
+1745 hold A
+2725 shot game single_sound
+2730 touch 238 210
+2795 shot paused paused
 2800 touch 238 210
-2820 touch 82 210
-2825 hold -
-2840 shot main main_again
-2850 START
+2825 touch 238 210
+2845 touch 82 210
+2850 hold -
+2865 B
+2895 shot main main_again
+2905 START

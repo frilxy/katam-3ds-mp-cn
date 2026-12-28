@@ -1,32 +1,78 @@
 0 clean
 20 DOWN
-30 A
+26 A
+33 A
 40 A
 41 wait lobby
 42 wait players 2
-90 shot lobby host_first_game
-95 route online_a.txt
-100 START
-110 wait game
-760 shot game host_plays_own_file
-765 hold ZL+ZR+START+SELECT
-769 hold -
-780 touch 175 225
-810 touch 82 210
-820 wait online
-880 A
-1010 wait lobby
-1012 wait players 2
-1070 shot lobby host_second_game
-1075 route online_a.txt
-1080 START
-1090 wait game
-1740 shot game host_goes_on
-1745 hold ZL+ZR+START+SELECT
-1749 hold -
-1760 touch 175 225
-1790 touch 82 210
-1800 wait online
-1880 B
-1890 wait main
-1910 START
+90 shot lobby host_1_nothing_chosen
+100 A
+101 wait saves
+125 shot saves host_2_no_saves
+130 A
+131 wait lobby
+160 shot lobby host_3_new_save
+165 route online_a.txt
+170 START
+180 wait game
+900 shot game host_4_plays_new_save
+905 wait left 1
+910 hold ZL+ZR+START+SELECT
+914 hold -
+925 touch 175 225
+955 touch 95 145
+965 wait online
+1025 A
+1026 wait lobby
+1027 wait players 2
+1065 A
+1066 wait saves
+1090 shot saves host_5_with_guest
+1095 A
+1096 wait lobby
+1125 shot lobby host_6_chosen
+1130 route online_a.txt
+1135 START
+1145 wait game
+1865 shot game host_7_goes_on
+1870 wait left 1
+1875 hold ZL+ZR+START+SELECT
+1879 hold -
+1890 touch 175 225
+1920 touch 95 145
+1930 wait online
+1990 A
+1991 wait lobby
+1992 wait players 2
+2030 A
+2031 wait saves
+2050 A
+2051 wait lobby
+2060 lose saves/save-0001.sav
+2070 START
+2120 shot lobby host_8_save_gone
+2130 A
+2131 wait saves
+2170 shot saves host_9_empty_again
+2180 A
+2181 wait lobby
+2185 route online_a.txt
+2200 START
+2210 wait game
+2910 shot game host_10_new_again
+2915 wait left 1
+2920 hold ZL+ZR+START+SELECT
+2924 hold -
+2935 touch 175 225
+2965 touch 95 145
+2975 wait online
+3035 B
+3042 B
+3045 wait main
+3055 UP
+3056 A
+3057 wait saves
+3085 shot saves host_11_list_at_the_end
+3095 B
+3096 wait main
+3105 START
