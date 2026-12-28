@@ -1,0 +1,22 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+60 A
+61 wait saves
+80 A
+81 wait lobby
+700 A
+701 wait saves
+730 DOWN
+745 shot saves room_a_other_save
+750 A
+751 wait lobby
+780 shot lobby room_a_new_game
+1500 B
+1507 B
+1514 B
+1515 wait main
+1560 START

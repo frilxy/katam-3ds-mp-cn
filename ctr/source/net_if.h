@@ -6,6 +6,8 @@
 
 #define NIF_TAG_MAX 12
 #define NIF_ROLLBACK_MAX 12
+#define NIF_TREASURES 36    // the game's gTreasures, byte for byte
+#define NIF_OWN_COLOUR 0xFF // the slot's own
 
 typedef enum {
     NIF_OFF,        // no session
@@ -27,7 +29,8 @@ typedef struct {
     uint16_t port;
     NifWay way;
     uint32_t near_id;     // NIF_LOCAL_JOIN: NifNear.id of the chosen game
-    uint8_t max_rollback; // frames this console can go back in time, 1..12; 0 = NIF_ROLLBACK_MAX. The others are told
+    uint8_t max_rollback; // frames this console can go back in time, 1..12; 0 = NIF_ROLLBACK_MAX
+    uint8_t told_rollback; // the limit that the others plan with, 0 = max_rollback. Lower: they run ahead as if this console could do no more
     char tag[NIF_TAG_MAX + 1];
     uint8_t rom_sha1[20];
     uint8_t build_id[16];
@@ -40,6 +43,9 @@ typedef struct {
     char tag[NIF_TAG_MAX + 1];
     int ping_ms; // round trip between this player and the server or hosting console; -1 = not known yet, or a CPU player
     NifGone gone; // while playing: this player's Kirby is a CPU now (as in NifStats.cpu_mask), and why. LOST: not on purpose
+    uint8_t colour;       // 0..13 or NIF_OWN_COLOUR. In the lobby what the treasures allow now, while playing the one from NifStart
+    uint8_t colour_picks; // goes up by one, round and round, when this player picks another colour. It stays if the treasures change the
+                          // colour or somebody joins. Compare with the last value for the same slot, not with 0
 } NifPlayer;
 
 typedef struct {
@@ -47,6 +53,8 @@ typedef struct {
     int local_slot, leader_slot; // -1 = not known. While playing: whose save it is
     bool can_start; // this console may press Start now
     int start_percent; // NIF_STARTING: save transfer, 0..100
+    bool has_treasures; // false: the host has chosen no save, which is not the same as 36 zeros
+    uint8_t treasures[NIF_TREASURES]; // of the host's save
 } NifLobby;
 
 typedef struct { // valid once NIF_PLAYING
@@ -55,7 +63,8 @@ typedef struct { // valid once NIF_PLAYING
     int local_slot;
     const uint8_t *save; // the leader's save, valid until nif_leave()
     size_t save_len;
-    uint8_t max_rollback[APP_PLAYERS]; // everybody's limit, 0 where nobody plays
+    uint8_t max_rollback[APP_PLAYERS]; // everybody's limit as told to the others, 0 where nobody plays
+    uint8_t colour[APP_PLAYERS]; // 0..13 or NIF_OWN_COLOUR, the same on every console. Only these count for the game
 } NifStart;
 
 typedef struct {
@@ -93,6 +102,10 @@ bool nif_closing(void); // a goodbye is still on its way: keep polling, and keep
 void nif_poll(uint64_t now_ms); // receive and send; every frame, including menus
 NifState nif_state(void);
 void nif_lobby(NifLobby *out);
+// What this console chooses in the lobby, from nif_connect() on; without effect in a game. Both may be called every frame:
+// only a change is sent, at once, and repeated until it has arrived. nif_connect() forgets them.
+void nif_set_treasures(const uint8_t *treasures); // of the save that this console would host with, NULL = none chosen. Counts while it is the host
+void nif_set_colour(uint8_t colour); // 0..13 or NIF_OWN_COLOUR. Remembered as a wish: shown whenever the host's save has that paint
 bool nif_request_start(const uint8_t *save, size_t len); // copied
 bool nif_start_info(NifStart *out);
 const char *nif_last_error(void); // one readable sentence, never NULL

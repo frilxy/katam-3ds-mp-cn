@@ -36,13 +36,14 @@ except ImportError:  # not macOS or Linux
 
 DEFAULT_PORT = 27885
 MAGIC = b"KAMP"
-VERSION = 2
+VERSION = 3
 MAX_DATAGRAM = 1200
 MAX_PLAYERS = 4
 SERVER_SLOT = 0xFF
 
 (HELLO, WELCOME, REFUSE, LOBBY, PING, PONG, START_REQ, SAVE_CHUNK, SAVE_ACK, START,
- START_ACK, INPUT, DROP, DROP_ACK, CHECKSUM, DESYNC, BYE, INPUTS) = range(1, 19)
+ START_ACK, INPUT, DROP, DROP_ACK, CHECKSUM, DESYNC, BYE, INPUTS, COLOUR,
+ TREASURES) = range(1, 21)
 
 (BAD_VERSION, WRONG_ROM, WRONG_BUILD, SESSION_FULL, GAME_STARTED, BAD_NAMETAG) = range(1, 7)
 REFUSE_TEXT = {
@@ -66,17 +67,20 @@ HEADER = struct.Struct("<4sBBBBQ")
 S_HELLO = struct.Struct("<I20s16sB12sB")
 S_WELCOME = struct.Struct("<IBB")
 S_REFUSE = struct.Struct("<IBB64s")
-S_LOBBY = struct.Struct("<IBBBB" + "B12s" * MAX_PLAYERS + "%dHI" % MAX_PLAYERS)
+S_LOBBY = struct.Struct("<IBBBB" + "B12s" * MAX_PLAYERS + "%dHI" % MAX_PLAYERS
+                        + "4s4H4HB36s")
 S_U32 = struct.Struct("<I")
 S_START_REQ = struct.Struct("<II")
 S_CHUNK = struct.Struct("<IIHHH")
 S_SAVE_ACK = struct.Struct("<I16s")
-S_START = struct.Struct("<IIB3xI4B")
+S_START = struct.Struct("<IIB3xI4B4s")
 S_INPUT = struct.Struct("<II4IbB")
 S_DROP = struct.Struct("<IIIBBB")
 S_DROP_ACK = struct.Struct("<IB")
 S_CHECKSUM = struct.Struct("<IIQ")
 S_DESYNC = struct.Struct("<IIB3x4Q")
+S_COLOUR = struct.Struct("<HB")
+S_TREASURES = struct.Struct("<HB36s")
 
 HEAD = HEADER.size
 HELLO_MIN = 128
@@ -90,6 +94,8 @@ FIXED_LENGTH = {
     DROP_ACK: HEAD + S_DROP_ACK.size,
     CHECKSUM: HEAD + S_CHECKSUM.size,
     BYE: HEAD + 1,
+    COLOUR: HEAD + S_COLOUR.size,
+    TREASURES: HEAD + S_TREASURES.size,
 }
 CHUNK_HEAD = HEAD + S_CHUNK.size
 INPUT_HEAD = HEAD + S_INPUT.size
@@ -101,9 +107,14 @@ MAX_ROLLBACK = 24        # highest limit a console may announce
 MAX_AHEAD = 32           # frames ahead of the slowest other player; a console stops at its limit
 KEEP_FRAMES = 1024       # inputs kept per player, to check repeats against
 MAX_CHECKSUMS = 32       # unmatched checksums kept per player
+OWN_COLOUR = 0xFF        # the slot's own; others are spray paints
+PAINTS = 14
+PAINTS_AT = 20           # in the treasures, u32: bit n is paint n
+NO_TREASURES = bytes(36)
 
 TICK_EVERY = 0.010
 LOBBY_EVERY = 0.250
+CHOICE_EVERY = 0.100     # one player's choices make the server send LOBBY no more often
 PING_EVERY = 1.0
 MAX_PINGS = 32           # unanswered PINGs remembered per player
 PING_UNKNOWN = 0xFFFF   # in LOBBY
@@ -347,6 +358,11 @@ class Forwarding:
         self.open.pop(sender, None)
 
 
+def is_newer(seq, than):
+    """For the u16 that counts a player's choices."""
+    return 0 < (seq - than & 0xFFFF) < 0x8000
+
+
 class Client:
     """One occupied slot."""
 
@@ -367,6 +383,13 @@ class Client:
         self.next_ping = now
         self.pings = {}                 # stamp not yet answered -> time sent
         self.ping_ms = None             # round trip, for display only
+        self.colour = OWN_COLOUR        # as chosen, not checked
+        self.colour_seq = 0
+        self.has_treasures = 0
+        self.treasures = NO_TREASURES   # of this player's save; the leader's count
+        self.treasures_seq = 0
+        self.told_at = NEVER            # when a choice last made the server send LOBBY
+        self.choice_waits = False       # a newer one has not gone out yet
         self.clear_save()
         self.clear_game()
 
@@ -448,6 +471,9 @@ class Relay:
         self.clear_save()
         self.game_id = 0
         self.start_body = b""
+        self.colours = bytes([OWN_COLOUR]) * MAX_PLAYERS    # in START
+        self.has_treasures = 0          # of whoever leads or sends the save
+        self.treasures = NO_TREASURES
         self.drops = {}                 # dropped slot -> [body, waiting slots, resend time]
         self.desync_sent = None         # the frame, once DESYNC was sent
         self.desync = None              # [body, copies left, time of the next]
@@ -685,6 +711,53 @@ class Relay:
     def on_bye(self, client, data, now):
         self.remove(client, LEFT_TEXT.get(data[HEAD], "left"), min(data[HEAD], GONE_ERROR), now)
 
+    # ---- colours and treasures ---------------------------------------------
+
+    def save_owner(self):
+        """The player whose save the game is or will be about."""
+        return self.uploader if self.state == SENDING_SAVE else self.leader()
+
+    def look_at_treasures(self):
+        owner = self.save_owner()
+        if self.state != IN_GAME and owner in self.clients:     # else the last ones stay
+            self.has_treasures, self.treasures = owner.has_treasures, owner.treasures
+
+    def colour_of(self, slot):
+        client = self.slots[slot]
+        if client is None:
+            return OWN_COLOUR
+        if self.state == IN_GAME:
+            return self.colours[slot]
+        paints = int.from_bytes(self.treasures[PAINTS_AT:PAINTS_AT + 4], "little")
+        if self.has_treasures and client.colour < PAINTS and paints >> client.colour & 1:
+            return client.colour
+        return OWN_COLOUR
+
+    def on_colour(self, client, data, now):
+        seq, colour = S_COLOUR.unpack_from(data, HEAD)
+        if self.state == IN_GAME or not is_newer(seq, client.colour_seq):
+            return
+        client.colour_seq, client.colour = seq, colour
+        self.tell_choice(client, now)
+
+    def on_treasures(self, client, data, now):
+        seq, has, treasures = S_TREASURES.unpack_from(data, HEAD)
+        if self.state == IN_GAME or has > 1 or not is_newer(seq, client.treasures_seq):
+            return
+        client.treasures_seq, client.has_treasures = seq, has
+        client.treasures = treasures if has else NO_TREASURES
+        if client is self.save_owner():     # nobody sees the others'
+            self.tell_choice(client, now)
+
+    def tell_choice(self, client, now):
+        """The latest choice always goes out, at once or, if this player's last one was only just
+        sent, a little later."""
+        if now - client.told_at < CHOICE_EVERY:
+            client.choice_waits = True
+            return
+        client.told_at = now
+        self.send_lobby(now)
+
     # ---- sending the save -------------------------------------------------
 
     def on_start_req(self, client, data, now):
@@ -792,8 +865,10 @@ class Relay:
             self.game_id = self.random_u32()
         mask = sum(1 << c.slot for c in players)
         limits = [c.max_rollback if c else 0 for c in self.slots]
+        self.look_at_treasures()
+        self.colours = bytes(self.colour_of(slot) for slot in range(MAX_PLAYERS))
         self.start_body = S_START.pack(self.game_id, self.random_u32(), mask, self.save_crc,
-                                       *limits)
+                                       *limits, self.colours)
         self.state = IN_GAME
         self.clear_save()               # everyone has it; free the memory
         self.say_game(now, "Game started with %d players: %s"
@@ -980,8 +1055,10 @@ class Relay:
     def send_lobby(self, now, routine=False):
         self.next_lobby = now + LOBBY_EVERY
         self.lobby_seq = (self.lobby_seq + 1) & 0xFFFFFFFF
+        self.look_at_treasures()
         present = loaded = 0
         tags = []
+        colour_seq, treasures_seq = [0] * MAX_PLAYERS, [0] * MAX_PLAYERS
         pings = [PING_UNKNOWN] * MAX_PLAYERS
         for slot, c in enumerate(self.slots):
             if c is None:
@@ -992,10 +1069,14 @@ class Relay:
             tags += (len(c.tag), c.tag)
             if c.ping_ms is not None:
                 pings[slot] = c.ping_ms
+            colour_seq[slot], treasures_seq[slot] = c.colour_seq, c.treasures_seq
+            c.choice_waits = False
         # For who missed every DESYNC. Not before those are out, because they say more.
         desync = max(1, self.desync_sent) if self.desync_sent is not None and not self.desync else 0
         body = S_LOBBY.pack(self.lobby_seq, self.state, present, self.leader().slot,
-                            loaded, *tags, *pings, desync)
+                            loaded, *tags, *pings, desync,
+                            bytes(self.colour_of(slot) for slot in range(MAX_PLAYERS)),
+                            *colour_seq, *treasures_seq, self.has_treasures, self.treasures)
         for c in self.clients:
             if not routine or c.forwarding.step is None or self.lobby_seq % 4 == 0:
                 self.send_to(c, LOBBY, body)
@@ -1031,6 +1112,8 @@ class Relay:
         if now >= self.next_lobby:
             self.send_lobby(now, routine=True)
         for c in self.clients:
+            if c.choice_waits:
+                self.tell_choice(c, now)
             if now >= c.next_ping or (self.state == IN_GAME and c.forwarding.suspicious(now)
                                       and now >= c.next_ping - PING_EVERY + PING_AGAIN):
                 self.ping(c, now)
@@ -1061,7 +1144,8 @@ class Relay:
     HANDLERS = {
         PING: on_ping, PONG: on_pong, START_REQ: on_start_req, SAVE_CHUNK: on_save_chunk,
         SAVE_ACK: on_save_ack, START_ACK: on_start_ack, INPUT: on_input,
-        DROP_ACK: on_drop_ack, CHECKSUM: on_checksum, BYE: on_bye,
+        DROP_ACK: on_drop_ack, CHECKSUM: on_checksum, BYE: on_bye, COLOUR: on_colour,
+        TREASURES: on_treasures,
     }
 
 

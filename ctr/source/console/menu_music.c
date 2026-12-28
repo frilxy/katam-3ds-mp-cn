@@ -10,7 +10,7 @@
 enum { FIRST = 1, VOICES = 4 };   // channel 0 is the game, 1 the music, then the voices of the short sounds
 enum { AHEAD = 40, BLOCK = 600 }; // blocks of music that are ready: two thirds of a second. BLOCK: more than one holds
 enum { LONGEST = 90 };            // blocks of a short sound
-enum { SOUND_MEMORY = 320 * 1024 };  // for all short sounds; they take 249 KB
+enum { SOUND_MEMORY = 320 * 1024 };  // for all short sounds; they take 298 KB
 
 static Thread thread;
 static bool quit; // atomic
@@ -185,7 +185,7 @@ void menu_music_stop(void) {
 
 void menu_sound_play(MenuSound s) {
 #ifdef AUTOTEST
-    static const char *const name[MENU_SOUNDS] = {"music", "cursor", "ok", "back", "error", "join", "start"};
+    static const char *const name[MENU_SOUNDS] = {"music", "cursor", "ok", "back", "error", "join", "start", "spray"};
     char line[40];
     snprintf(line, sizeof line, "sound: %s%s", name[s], (int)s < made && sound[s].n ? "" : ", not there yet");
     autotest_note(line);

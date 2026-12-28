@@ -70,6 +70,25 @@ void blit(int tex, const Pic *p, Box from, int x, int y, const uint16_t *pal) {
         }
 }
 
+// For pictures that often change their colours: colour numbers in the order of the texture, tile by tile.
+void to_tiles(uint8_t *to, const Pic *p) {
+    static const uint8_t spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
+    for (int y = 0; y < p->h; y++)
+        for (int x = 0; x < p->w; x++) to[(y / 8 * (p->w / 8) + x / 8) * 64 + spread[x & 7] + 2 * spread[y & 7]] = p->px[y * p->w + x];
+}
+
+void lay_tiles(int tex, Box b, const uint8_t *px, const uint16_t pal[16]) { // b on the borders of tiles; also the see-through parts
+    uint16_t c[16] = {0};
+    for (int i = 1; i < 16; i++) c[i] = (uint16_t)(pal[i] << 11 | (pal[i] & 0x3E0) << 1 | (pal[i] >> 9 & 0x3E) | 1);
+#ifndef __3DS__
+    ui_count += (unsigned)(b.w * b.h);
+#endif
+    for (int y = b.y; y < b.y + b.h; y += 8) {
+        uint16_t *to = texel(tex, b.x, y);
+        for (int i = 0; i < b.w * 8; i++) *to++ = c[*px++];
+    }
+}
+
 // Both ends as they are and the column after the left end repeated between them.
 void stretch_bar(int tex, const Pic *p, int cap, int end, int x, int y, int w, const uint16_t *pal) {
     blit(tex, p, (Box){0, 0, cap, p->h}, x, y, pal);

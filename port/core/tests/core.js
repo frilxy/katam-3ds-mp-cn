@@ -32,7 +32,12 @@ class Core {
         if (process.env.EDGES && c.m._CoverMap) covered.push(c);
         return c;
     }
-    start(mask, slot, seed) { this.m._KatamStartSession(mask, slot, seed); }
+    // colours: of the Kirbys in the four slots, 0xFF = the slot's own. COLOURS=13,3,255,3 for all sessions that say nothing about it.
+    start(mask, slot, seed, colours = process.env.COLOURS && process.env.COLOURS.split(',').map(Number)) {
+        const p = colours ? this.m._malloc(4) : 0;
+        if (p) this.m.HEAPU8.set(colours, p);
+        this.m._KatamStartSession(mask, slot, seed, p);
+    }
     frame(k, cpu = 0, flags = 1) {
         const h = this.m.HEAPU16, p = this.keys >> 1;
         for (let i = 0; i < 4; i++) h[p + i] = k[i] || 0;

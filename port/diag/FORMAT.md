@@ -50,6 +50,9 @@ does not know, by the mask.
 
 A hash with frame F is the state before frame F runs.
 
+Header key `colours`: those of the Kirbys in slots 0 to 3 of an online game, 0 to 13 or 255 for the slot's own. They are part of
+the state. Without the key all are 255, as before version 0.12.1.
+
 ## Block
 
     u8 kind (1 save, 2 state, 3 top, 4 bottom)  u8 codec  u8 unsafe  u8 0  u16 width  u16 height

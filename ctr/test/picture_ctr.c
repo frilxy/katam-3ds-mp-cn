@@ -13,10 +13,13 @@
 
 #define DIR "sdmc:/3ds/katam"
 #define FRAMES 600
+#define DEAF 500 // from here on the graphics chip does not answer: no picture may be wrong, one is late, and the log says it
 
+static bool gave_up;
 static char logged[300]; // what the program would have in its log
 void diag_event(enum diag_event e, int32_t a, int32_t b, const char *text) {
     size_t n = strlen(logged);
+    gave_up |= strstr(text, "no answer from the graphics chip") != NULL;
     if (e == DIAG_E_NOTE) snprintf(logged + n, sizeof logged - n, "log: %ld %ld %s\n", (long)a, (long)b, text);
 }
 
@@ -31,6 +34,9 @@ static u32 rnd(u32 below) {
 static u16 *chip_wide, *chip_classic;
 static void (*before_drawing)(void);
 static u32 by_chip;
+void autotest_after_frame(void) {}
+void input_scan(void) { hidScanInput(); }
+u32 input_down(void) { return hidKeysDown(); }
 void app_picture_memory(uint16_t *wide, uint16_t *classic, void (*before)(void)) { chip_wide = wide, chip_classic = classic, before_drawing = before; }
 
 // size: 0 classic, 1 wide
@@ -44,8 +50,8 @@ static AppPicture make(int size, AppWideReason why, u32 frame) {
                         : kind == 1 ? ((x ^ y ^ frame / 3) & 1 ? 0x7FFF : 0)       // one-pixel checkerboard
                                     : (x + frame) % 32 | y % 32 << 5 | (x / 32 + y / 32) % 32 << 10);
     }
+    if (chip_wide && frame / 6 % 2) before_drawing(); // this may take the memory away
     if (chip_wide && frame / 6 % 2) { // for the graphics chip
-        before_drawing();
         p.stride = size == 1 ? VTEX_WIDE_W : VTEX_SIZE;
         u16 *to = size == 1 ? chip_wide : chip_classic;
         p.pixels = to, p.colours = APP_RGBX5551, p.for_chip = true;
@@ -146,6 +152,25 @@ static void tags(PicturePlace place) {
     }
 }
 
+// A frame whose picture is left out, as after a rollback on an older console: the game has drawn something, nobody hands it
+// over, and nothing is drawn. The display has to keep what it shows. Returns 0 if it does.
+static u32 left_out(void) {
+    static u8 before[400 * 240 * 3];
+    const u8 *fb = on_display();
+    if (!fb) return 1;
+    GSPGPU_InvalidateDataCache(fb, sizeof before);
+    memcpy(before, fb, sizeof before);
+    if (chip_wide) before_drawing();
+    if (chip_wide) memset(chip_wide, 0x35, VTEX_WIDE_W * APP_WIDE_H * 2), memset(chip_classic, 0x35, VTEX_SIZE * APP_FB_H * 2);
+    video_wait_refresh();
+    video_begin(), video_end();
+    video_wait_refresh();
+    gspWaitForEvent(GSPGPU_EVENT_VBlank1, true);
+    if (!(fb = on_display())) return 1;
+    GSPGPU_InvalidateDataCache(fb, sizeof before);
+    return memcmp(before, fb, sizeof before) != 0;
+}
+
 int main(void) {
     if (!video_init()) return 1;
     video_chip_picture(true);
@@ -156,6 +181,7 @@ int main(void) {
     u32 bad_frames = 0, unseen = 0, late = 0, black_start = 0;
     u64 wide_ticks = 0, classic_ticks = 0;
     float gpu[3] = {0};
+    u32 chip_until_then = 0, tried = 0, changed = 0;
     PictureSize want = PICTURE_WIDE;
     PicturePlace place;
 
@@ -178,6 +204,7 @@ int main(void) {
         int wide = (int)(f < 200 ? f % 2 : f < 400 ? f / 3 % 2 : rnd(2));
         AppWideReason why = wide ? APP_WIDE_OK : APP_WIDE_OFF;
         if (f >= 100 && rnd(3) == 0) want = picture_next(want);
+        if (f == DEAF) video_chip_deaf(), chip_until_then = by_chip;
         AppPicture p = make(wide, why, f);
         int size = wide ? 0 : want == PICTURE_SMALL || (want == PICTURE_WIDE && shown == 2) ? 2 : 1;
         video_forget_refreshes();
@@ -203,6 +230,7 @@ int main(void) {
         }
         gpu[size] = video_gpu_ms();
         shown = size;
+        if (f % 7 == 3) tried++, changed += left_out();
     }
     for (int k = 0; k < 2; k++) {
         AppPicture p = make(!k, k ? APP_WIDE_OFF : APP_WIDE_OK, 2);
@@ -214,16 +242,17 @@ int main(void) {
         if ((fb = on_display())) save(fb, k ? DIR "/shots/tags_classic.bmp" : DIR "/shots/tags_wide.bmp");
     }
 
+    bool heard = gave_up && !chip_wide && by_chip <= chip_until_then + 1;
     s64 v = 0;
     bool emulator = R_SUCCEEDED(svcGetSystemInfo(&v, 0x20000, 0)) && v != 0;
     n += snprintf(said + n, sizeof said - (size_t)n,
-                  "%s: %lu of %d frames wrong, %lu not readable, start %s\n"
+                  "%s: %lu of %d frames wrong, %lu not readable, start %s, chip given up %s\n"
                   "frames compared: wide %lu, enlarged %lu, small %lu; enlarged: worst difference %d of 255\n"
                   "one to one: worst difference %d of 255 (levels are 8 apart)\n"
-                  "refreshes missed: %lu, textures made by the graphics chip: %lu\n"
+                  "refreshes missed: %lu, textures made by the graphics chip: %lu; pictures left out: %lu, display changed: %lu\n"
                   "%supload: wide %.0f us, classic %.0f us. GPU: %.2f / %.2f / %.2f ms\n%sEND\n",
-                  bad_frames || black_start ? "FAILED" : "passed", bad_frames, FRAMES, unseen, black_start ? "NOT BLACK" : "black", seen.frames[0],
-                  seen.frames[1], seen.frames[2], seen.worst, seen.rounding, late, by_chip, emulator ? "EMULATOR, times mean nothing: " : "",
+                  bad_frames || black_start || !heard || changed ? "FAILED" : "passed", bad_frames, FRAMES, unseen, black_start ? "NOT BLACK" : "black", heard ? "as it must" : "NOT", seen.frames[0],
+                  seen.frames[1], seen.frames[2], seen.worst, seen.rounding, late, by_chip, tried, changed, emulator ? "EMULATOR, times mean nothing: " : "",
                   (double)wide_ticks / (SYSCLOCK_ARM11 / 1e6) / (seen.frames[0] + 1),
                   (double)classic_ticks / (SYSCLOCK_ARM11 / 1e6) / (seen.frames[1] + seen.frames[2] ? seen.frames[1] + seen.frames[2] : 1), gpu[0],
                   gpu[1], gpu[2], logged);

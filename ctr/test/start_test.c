@@ -16,7 +16,8 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 enum { KEY_B = 2, KEY_START = 8, NET_FOR_SESSION = 1, NET_FOR_LINK = 2 };
 #define BUILD_ID {0}
-#define OLD_ROLLBACK 4
+#define OLD_ROLLBACK 8
+#define OLD_TOLD 4
 #define diag_event(...) ((void)0)
 #define diag_timer_start(t) ((void)0)
 #define diag_timer_stop(t) ((void)0)
@@ -28,7 +29,7 @@ static bool resumed, busy, is_slow;
 static int free_at, scans, scan_at, scan_stops, link_waits;
 static const char *scan_fails;
 static NifConnect asked;
-static uint8_t limit;
+static uint8_t limit, my_colour = 9, wished;
 static NifState net;
 static unsigned network;
 
@@ -49,7 +50,8 @@ static void platform_set_online(bool a, bool b) { (void)a, (void)b; }
 static bool network_used(unsigned who) { return network & who; }
 static const char *network_up(unsigned who) { network |= who; return NULL; }
 static void network_down(unsigned who) { network &= ~who; }
-bool nif_connect(const NifConnect *c, uint64_t t) { (void)t; net = NIF_CONNECTING, sessions++, limit = c->max_rollback, asked = *c; return true; }
+bool nif_connect(const NifConnect *c, uint64_t t) { (void)t; net = NIF_CONNECTING, sessions++, wished = NIF_OWN_COLOUR, limit = c->max_rollback, asked = *c; return true; }
+void nif_set_colour(uint8_t c) { wished = c; }
 void nif_leave(void) { net = NIF_OFF; }
 bool nif_closing(void) { return now < free_at; } // of the wireless hardware
 static bool link_out_of_the_way(u32 ms) { if (ms) link_waits++; return !(network &= ~NET_FOR_LINK); }
@@ -121,13 +123,13 @@ static bool joined(void) { // and still after the next round of run()
 int main(void) {
     begin(0, 0), busy = false, rom_at = ROM_READY;
     join();
-    expect(joined() && !limit, "join");
+    expect(joined() && !limit && wished == my_colour, "join");
     resumed = true, came_back();
     expect(net == NIF_OFF && !network_used(NET_FOR_SESSION), "sleep during a session ends it");
 
     begin(0, 0), busy = false, rom_at = ROM_READY, is_slow = true;
     join();
-    expect(joined() && limit == OLD_ROLLBACK, "a slow console tells its rollback limit");
+    expect(joined() && limit == OLD_ROLLBACK && asked.told_rollback == OLD_TOLD, "a slow console goes back less far, and tells the others even less");
     is_slow = false;
 
     begin(0, 0), busy = false, rom_at = ROM_READY, resumed = true;

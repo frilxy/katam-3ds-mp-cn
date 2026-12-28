@@ -24,7 +24,7 @@ SAVE = bytes(range(256)) * 32           # 8 KB, 8 chunks
 
 
 def load_library():
-    folder = os.path.join(ROOT, "build", "net")
+    folder = BUILD_DIR
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "pyclient.so")
     newest = max(os.path.getmtime(os.path.join(at, name)) for at in (NET, os.path.join(NET, "tests"))
@@ -46,7 +46,10 @@ def load_library():
             ("frame", ctypes.c_int, ptr, u32, ctypes.c_uint16), ("state", ctypes.c_int, ptr),
             ("slot", ctypes.c_int, ptr), ("game", u32, ptr), ("frames", u32, ptr),
             ("bad_inputs", u32, ptr), ("desync", ctypes.c_int, ptr), ("hashes", u32, ptr),
-            ("hash", ctypes.c_uint64, ptr, u32)):
+            ("hash", ctypes.c_uint64, ptr, u32),
+            ("set_treasures", None, ptr, ctypes.c_char_p, u32),
+            ("set_colour", None, ptr, ctypes.c_int, u32), ("colour", ctypes.c_int, ptr, ctypes.c_int),
+            ("picks", ctypes.c_int, ptr, ctypes.c_int), ("treasures", ctypes.c_int, ptr, ctypes.c_char_p)):
         function = getattr(lib, "pc_" + name)
         function.restype, function.argtypes = result, args
     return lib
@@ -76,6 +79,23 @@ class Console:
 
     def start(self, save=SAVE):
         return self.world.lib.pc_start(self.p, save, len(save), self.world.ms) == 0
+
+    def choose(self, colour=None, treasures=None):
+        if colour is not None:
+            self.world.lib.pc_set_colour(self.p, colour, self.world.ms)
+        if treasures is not None:
+            self.world.lib.pc_set_treasures(self.p, treasures or None, self.world.ms)   # b"" = no save
+
+    @property
+    def sees(self):
+        """The colours of all players and the treasures, or None."""
+        out = ctypes.create_string_buffer(36)
+        has = self.world.lib.pc_treasures(self.p, out)
+        return ([self.world.lib.pc_colour(self.p, i) for i in range(4)],
+                out.raw[:36] if has else None)
+
+    def picks_of(self, slot):
+        return self.world.lib.pc_picks(self.p, slot)
 
     def leave(self):
         self.world.lib.pc_leave(self.p, self.world.ms)
@@ -320,6 +340,40 @@ class CClient(unittest.TestCase):
         self.assertTrue(w.run(10, lambda: {x.state for x in (a, b, c)} == {PLAYING}), w.lines)
         self.assert_same_game([a, b, c])
 
+    # ---- colours and treasures --------------------------------------------
+
+    def test_choices_reach_everybody(self):
+        w, a, b, c = self.world("A", "B", "C")
+        t = treasures(3, 4)
+        a.choose(colour=4, treasures=t)
+        b.choose(colour=3)
+        c.choose(colour=5)
+        self.assertTrue(w.run(.1, lambda: all(x.sees == ([4, 3, OWN, OWN], t) for x in (a, b, c))))
+        w.run(.2)                       # no two within 100 ms
+        before = a.picks_of(1), c.picks_of(1)
+        b.choose(colour=4)
+        self.assertTrue(w.run(.07, lambda: a.sees[0][1] == c.sees[0][1] == 4))     # 40 ms on the way
+        self.assertEqual((a.picks_of(1), c.picks_of(1)), (before[0] + 1, before[1] + 1))
+        a.choose(treasures=treasures(3))
+        self.assertTrue(w.run(.1, lambda: all(x.sees == ([OWN] * 4, treasures(3)) for x in (a, b, c))))
+        self.assertEqual(a.picks_of(1), before[0] + 1)
+        a.choose(treasures=b"")
+        self.assertTrue(w.run(.1, lambda: all(x.sees == ([OWN] * 4, None) for x in (a, b, c))))
+
+    def test_start_waits_for_the_leaders_choices(self):
+        """The last choices of the leader are lost at first. The game starts with them all the same."""
+        w, a, b = self.world("A", "B")
+        t = treasures(1, 2)
+        a.filter = lambda up, data: None if up and data[5] in (COLOUR, TREASURES) else data
+        a.choose(colour=2, treasures=t)
+        b.choose(colour=1)
+        self.assertTrue(a.start(b"x"))
+        w.run(1)
+        self.assertEqual((a.state, b.state), (REQUESTING, IN_LOBBY))
+        a.filter = None
+        self.assertTrue(w.run(2, lambda: a.state == b.state == PLAYING))
+        self.assertEqual((a.sees, b.sees), (([2, 1, OWN, OWN], t),) * 2)
+
     # ---- the game ---------------------------------------------------------
 
     def test_new_address_during_the_game(self):
@@ -450,10 +504,18 @@ class CClient(unittest.TestCase):
             for link in (c.up, c.down):
                 link.delay, link.jitter, link.loss, link.duplicate = quality
             c.save = bytes((i + 1,)) * r.choice((1, 1024, 1025, 30000))
+        started = {}
         for _ in range(r.randint(100, 500)):
             w.run(.05)
             for c in w.consoles:
                 x = r.random()
+                if r.random() < .04:
+                    c.choose(colour=r.randrange(16))
+                if r.random() < .03:
+                    c.choose(treasures=r.choice([b"", treasures(*r.sample(range(14), 10))]))
+                if c.state == PLAYING:      # nothing changes in a game, and it is the same for all
+                    colours = started.setdefault(c.game, c.sees[0])
+                    self.assertEqual(c.sees[0], colours)
                 if c.state in (IDLE, REFUSED, TIMED_OUT, LEFT, SERVER_ENDED, FAILED):
                     self.assertNotEqual(c.state, FAILED, w.lines)
                     if c.flushed and x < .15:
@@ -480,6 +542,8 @@ class CClient(unittest.TestCase):
                 self.assertGreater(c.frames, frames + 100)
                 games.setdefault(c.game, []).append(c)
         self.assertLessEqual(len(games), 1)
+        waiting = [c.sees for c in w.consoles if c.state == IN_LOBBY]
+        self.assertTrue(all(x == waiting[0] for x in waiting))
         for players in games.values():
             for i in range(min(c.hashes for c in players)):
                 self.assertEqual(len({self.lib.pc_hash(c.p, i) for c in players}), 1)

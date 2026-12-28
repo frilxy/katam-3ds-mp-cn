@@ -59,8 +59,11 @@ Over the internet:
 In the same room:
 
 1. One of you chooses **Multiplayer**, **Local play**, **Host a game** and picks a save.
-2. The others choose **Join a game** and then the name of the host. A grey name can't be joined. Choose it to see why.
+2. The others choose **Join a game** and then the name of the host. A grey name can't be joined: that game is full or has started, or your versions or ROMs differ.
 3. The host presses START. If the host leaves, the game ends for everybody.
+
+In the lobby, SELECT opens the Collection Room of the save that was picked. A spray paint you choose there is your Kirby's colour
+in the game, until you close the app.
 
 Everyone needs the same version of this app and the same ROM.
 There is no HOME Menu and no sleep mode in multiplayer. Touch the door on the map to leave. If somebody leaves or drops out,
@@ -70,7 +73,7 @@ the CPU takes over that Kirby, and its name changes to "CPU". If that was the pl
 
 The game's buttons are the same as on the Game Boy Advance. The Circle Pad works like the D-Pad.
 
-The bottom screen shows a live map. A hopping frame marks your room and arrows show its exits: white if you
+The bottom screen shows a live map; before the first area there is only the door, at the lower right. A hopping frame marks your room and arrows show its exits: white if you
 have been there, orange if not.
 
 | Touch | |

@@ -920,6 +920,15 @@ def plan(log, until=None, rollbacks=False):
 Result = collections.namedtuple("Result", "checked mismatch regions last_good frame why output")
 
 
+def colours(log):
+    """Of the Kirbys in slots 0 to 3. 255 is the slot's own, which is all there was before version 0.12.1."""
+    try:
+        found = [int(x) for x in log.header["colours"].split(",")]
+    except (KeyError, ValueError):
+        return [255] * 4
+    return found if len(found) == 4 and all(0 <= x < 14 or x == 255 for x in found) else [255] * 4
+
+
 def run_game(log, ops, game, rom=None, node="node"):
     save = log.find_blob(BLOB_SAVE)
     if log.number("save_size") and not save:
@@ -928,7 +937,7 @@ def run_game(log, ops, game, rom=None, node="node"):
                       "seed": log.number("seed"), "player_mask": log.number("player_mask", 1),
                       "local_slot": log.number("local_slot"), "online": log.number("online"), "one_file": log.number("one_file"),
                       "wide": log.header.get("picture") == "wide" and by_wide_picture(log),
-                      "changes": bool(picture_changes(log)),
+                      "changes": bool(picture_changes(log)), "colours": colours(log),
                       "rom_sha1": log.header.get("rom_sha1"), "rom": str(rom) if rom else None,
                       "build_hash": log.header.get("build_hash")}}
     text = json.dumps(start) + "\n" + "\n".join(json.dumps(o) for o in ops) + "\n"

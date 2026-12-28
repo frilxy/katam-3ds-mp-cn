@@ -16,7 +16,7 @@
 725 shot game online_full
 730 hold ZL+ZR+START+SELECT
 734 hold -
-745 touch 175 225
+745 touch door
 775 touch 95 145
 855 shot page online_not_saved
 865 A

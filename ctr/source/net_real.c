@@ -29,6 +29,7 @@
 extern uint64_t KatamStateHash(uint32_t *regions) __attribute__((weak));
 
 _Static_assert(NIF_TAG_MAX == KN_TAG_MAX && APP_PLAYERS == KN_SLOTS, "same limits on both sides");
+_Static_assert(NIF_TREASURES == KN_TREASURES_SIZE && NIF_OWN_COLOUR == KN_COLOUR_OWN, "same bytes on both sides");
 _Static_assert(MAX_ROLLBACK <= KN_RB_MAX_ROLLBACK, "within what the session can do");
 
 static kn_session s;
@@ -53,6 +54,8 @@ static struct {
     char tag[APP_PLAYERS][NIF_TAG_MAX + 1]; // last known, also of players who left
     int host;        // whose save is being shared
     bool uploaded;   // it is ours
+    bool has_treasures; // what this console chose in the lobby, also before it has joined
+    uint8_t treasures[NIF_TREASURES], colour;
     // play
     bool started;
     NifStart start;
@@ -142,6 +145,7 @@ static int cb_start(void *user, const uint8_t *save, uint32_t len, uint32_t seed
     n.start = (NifStart){.seed = seed, .player_mask = mask, .local_slot = slot, .save = save, .save_len = len};
     for (int i = 0; i < APP_PLAYERS; i++)
         if (mask >> i & 1) n.start.max_rollback[i] = s.rb.cfg.peer_rollback[i];
+    memcpy(n.start.colour, s.client.start_colour, sizeof n.start.colour);
     n.started = true;
     return 0;
 }
@@ -167,14 +171,14 @@ static void on_trace(void *user, const kn_trace *ev) {
 static const char *refusal(void) {
     switch (s.client.refuse_reason) {
     case KN_REFUSE_VERSION:
-        if (is_local) return "You have different versions. Everyone needs the same one.";
-        return "The server has a different version. Update the game or the server.";
-    case KN_REFUSE_ROM: return "Your ROM is different. Everyone needs the same one.";
-    case KN_REFUSE_BUILD: return "You have different versions. Everyone needs the same one.";
+        if (is_local) return "You have different versions.";
+        return "The server has a different version.";
+    case KN_REFUSE_ROM: return "You have different ROMs.";
+    case KN_REFUSE_BUILD: return "You have different versions.";
     case KN_REFUSE_FULL: return "The game is full.";
     case KN_REFUSE_STARTED: return "The game has already started.";
     case KN_REFUSE_TAG:
-        return "Your name doesn't work here. Change it in Settings.";
+        return "This name isn't allowed.";
     default:
         snprintf(n.error_text, sizeof n.error_text, "The %s refused the connection%s%s", is_local ? "other console" : "server", s.client.refuse_text[0] ? ": " : ".",
                  s.client.refuse_text);
@@ -184,7 +188,7 @@ static const char *refusal(void) {
 
 static int bits(unsigned m) { return __builtin_popcount(m); }
 
-static const char bad_save[] = "The host's save is damaged. Pick a different one.";
+static const char bad_save[] = "The host's save is damaged.";
 
 // A received save, before the server hears that it is here: until then nobody starts. All consoles check the same
 // bytes in the same way, so none of the others starts with it either.
@@ -203,19 +207,19 @@ static void check_save(void) {
 static const char *ended(void) { // the server or the host said goodbye
     static const char *const server[] = {
         [KN_BYE_SERVER_CLOSED] = "The server was closed.",
-        [KN_BYE_TIMED_OUT] = "Connection lost. Check your Wi-Fi.",
-        [KN_BYE_BEHIND] = "Your connection was too slow to keep up.",
-        [KN_BYE_SAVE_STALLED] = "Your connection was too slow to load the save.",
-        [KN_BYE_TOO_LATE] = "Connection lost. Try joining again.",
-        [KN_BYE_UNKNOWN] = "The server was restarted. Join again.",
+        [KN_BYE_TIMED_OUT] = "Connection lost.",
+        [KN_BYE_BEHIND] = "Your connection was too slow.",
+        [KN_BYE_SAVE_STALLED] = "Your connection was too slow.",
+        [KN_BYE_TOO_LATE] = "Connection lost.",
+        [KN_BYE_UNKNOWN] = "The server was restarted.",
     };
     static const char *const host[] = {
         [KN_BYE_SERVER_CLOSED] = "The host ended the game.",
-        [KN_BYE_TIMED_OUT] = "Connection lost. Try joining again.",
-        [KN_BYE_BEHIND] = "Your connection was too slow to keep up.",
-        [KN_BYE_SAVE_STALLED] = "Your connection was too slow to load the save.",
-        [KN_BYE_TOO_LATE] = "Connection lost. Try joining again.",
-        [KN_BYE_UNKNOWN] = "Connection lost. Try joining again.", // hosts do not say this
+        [KN_BYE_TIMED_OUT] = "Connection lost.",
+        [KN_BYE_BEHIND] = "Your connection was too slow.",
+        [KN_BYE_SAVE_STALLED] = "Your connection was too slow.",
+        [KN_BYE_TOO_LATE] = "Connection lost.",
+        [KN_BYE_UNKNOWN] = "Connection lost.", // hosts do not say this
     };
     unsigned why = s.client.server_bye_reason <= KN_BYE_UNKNOWN ? s.client.server_bye_reason : KN_BYE_TOO_LATE;
     return is_local ? host[why] : server[why];
@@ -236,7 +240,7 @@ static void update_state(void) {
                            ? "The other players left."
                        : n.uploaded && kn_client_leader(c) != kn_client_slot(c)
                            ? "Another player is the host now."
-                           : "Couldn't start the game. Try again.";
+                           : "Couldn't start the game.";
             n.uploaded = false;
         }
         n.state = NIF_LOBBY;
@@ -255,15 +259,15 @@ static void update_state(void) {
         break;
     case KN_REFUSED: fail(refusal()); break;
     case KN_TIMED_OUT:
-        if (is_local) fail(c->slot == KN_SLOT_NONE ? "No answer. Try again."
+        if (is_local) fail(c->slot == KN_SLOT_NONE ? "No answer."
                                                    : "Lost the connection to the host.");
-        else fail(c->slot == KN_SLOT_NONE ? "No answer. Check the address. Is the server running?"
+        else fail(c->slot == KN_SLOT_NONE ? "No answer from the server."
                                      : "Lost the connection to the server.");
         break;
     case KN_SERVER_ENDED:
         fail(ended());
         break;
-    case KN_FAILED: fail(n.save_bad ? bad_save : "The game got out of sync. Start it again."); break;
+    case KN_FAILED: fail(n.save_bad ? bad_save : "The game is out of sync."); break;
     case KN_LEFT: n.state = NIF_OFF; break;
     }
     if (n.state == NIF_ERROR)
@@ -511,7 +515,7 @@ static bool local_open(const NifConnect *c, uint32_t nonce, uint64_t seed) {
     fail(nif_local_missing());
     return false;
 }
-const char *nif_local_missing(void) { return "This version can't play over local wireless."; }
+const char *nif_local_missing(void) { return "No local play in this version."; }
 const char *nif_scan_start(const uint8_t rom_sha1[20], const uint8_t build_id[16]) {
     (void)rom_sha1, (void)build_id;
     return nif_local_missing();
@@ -599,6 +603,20 @@ static void leave(void) {
     memset(&n, 0, sizeof n);
 }
 
+// Sending counts as network time in the log, wherever it happens. Two functions and no look at is_local: a local game may
+// still be saying goodbye when the next connection is one through a server.
+static void timed_udp_send(void *self, const uint8_t *data, size_t len) {
+    diag_timer_start(DIAG_T_NET);
+    kn_udp_send(self, data, len);
+    diag_timer_stop(DIAG_T_NET);
+}
+
+static void timed_local_send(void *self, const uint8_t *data, size_t len) {
+    diag_timer_start(DIAG_T_NET);
+    local_send(self, data, len);
+    diag_timer_stop(DIAG_T_NET);
+}
+
 bool nif_connect(const NifConnect *c, uint64_t now_ms) {
     leave();
     now = (uint32_t)now_ms;
@@ -606,6 +624,7 @@ bool nif_connect(const NifConnect *c, uint64_t now_ms) {
     if (is_local) wait_for_goodbyes(0); // the one hardware cannot do both
     local_wait();
     n.host = -1;
+    n.colour = NIF_OWN_COLOUR;
     n.save = malloc(KN_SAVE_MAX + KATAM_SAVE_SIZE);
     if (!n.save) {
         fail("Not enough memory. Restart the console.");
@@ -613,12 +632,13 @@ bool nif_connect(const NifConnect *c, uint64_t now_ms) {
     }
     kn_session_config sc = {.game = {cb_save, cb_load, cb_advance, cb_checksum, NULL}, .start = cb_start,
                             .max_rollback = c->max_rollback && c->max_rollback < MAX_ROLLBACK ? c->max_rollback : MAX_ROLLBACK, .trace = on_trace};
-    kn_client_config cc = {.save_buf = n.save, .send = is_local ? local_send : kn_udp_send, .send_user = is_local ? NULL : &udp};
+    sc.told_rollback = c->told_rollback < sc.max_rollback ? c->told_rollback : 0;
+    kn_client_config cc = {.save_buf = n.save, .send = is_local ? timed_local_send : timed_udp_send, .send_user = is_local ? NULL : &udp};
     memcpy(cc.rom_sha1, c->rom_sha1, sizeof cc.rom_sha1);
     memcpy(cc.build_hash, c->build_id, sizeof cc.build_hash);
     snprintf(cc.tag, sizeof cc.tag, "%s", c->tag);
     if (kn_session_init(&s, &sc, &cc) != 0) {
-        fail("Your name doesn't work here. Change it in Settings.");
+        fail("This name isn't allowed.");
         return false;
     }
     if (is_local) {
@@ -630,7 +650,7 @@ bool nif_connect(const NifConnect *c, uint64_t now_ms) {
     char ip[16];
     snprintf(ip, sizeof ip, "%u.%u.%u.%u", c->ip[0], c->ip[1], c->ip[2], c->ip[3]);
     if (kn_udp_open(&udp, ip, c->port) != 0) {
-        fail("Can't connect. Check your Wi-Fi and the address.");
+        fail("Can't connect. Check your Wi-Fi.");
         return false;
     }
     n.state = NIF_CONNECTING;
@@ -644,6 +664,11 @@ bool nif_connect(const NifConnect *c, uint64_t now_ms) {
 void nif_leave(void) {
     if (n.state == NIF_OFF) wait_for_goodbyes(0), local_wait();
     else leave();
+}
+
+static void hand_over_choices(void) { // only a change does something
+    kn_client_set_treasures(&s.client, n.has_treasures ? n.treasures : NULL, now);
+    kn_client_set_colour(&s.client, n.colour, now);
 }
 
 void nif_poll(uint64_t now_ms) {
@@ -665,6 +690,7 @@ void nif_poll(uint64_t now_ms) {
     }
     check_save();
     if (n.state == NIF_ERROR) return;
+    hand_over_choices();
     kn_client_update(&s.client, now);
     update_state();
     local_check();
@@ -681,13 +707,20 @@ void nif_lobby(NifLobby *out) {
     const kn_client *c = &s.client;
     memset(out, 0, sizeof *out);
     out->local_slot = out->leader_slot = -1;
-    for (int i = 0; i < APP_PLAYERS; i++) out->player[i].ping_ms = -1;
+    for (int i = 0; i < APP_PLAYERS; i++) out->player[i].ping_ms = -1, out->player[i].colour = NIF_OWN_COLOUR;
     if (n.state != NIF_LOBBY && n.state != NIF_STARTING && n.state != NIF_PLAYING) return;
     uint8_t present = n.started ? n.start.player_mask : kn_client_present(c);
     out->local_slot = kn_client_slot(c);
     if (n.started) out->leader_slot = n.uploaded ? out->local_slot : n.host != out->local_slot ? n.host : -1;
     else out->leader_slot = kn_client_leader(c);
     out->can_start = kn_client_can_start(c);
+    const uint8_t *treasures = kn_client_treasures(c);
+    out->has_treasures = treasures;
+    if (treasures) memcpy(out->treasures, treasures, sizeof out->treasures);
+    for (int i = 0; i < APP_PLAYERS; i++) {
+        out->player[i].colour = kn_client_colour(c, i);
+        out->player[i].colour_picks = kn_client_colour_picks(c, i);
+    }
     for (int i = 0; i < APP_PLAYERS; i++) {
         out->player[i].present = present >> i & 1;
         if (out->player[i].present) memcpy(out->player[i].tag, n.tag[i], sizeof n.tag[i]);
@@ -703,6 +736,21 @@ void nif_lobby(NifLobby *out) {
         kn_client_save_progress(c, &done, &total);
         out->start_percent = total ? (int)(done * 100 / total) : 0;
     }
+}
+
+static bool may_choose(void) { return n.state == NIF_CONNECTING || n.state == NIF_LOBBY || n.state == NIF_STARTING; }
+
+void nif_set_treasures(const uint8_t *treasures) {
+    if (!may_choose()) return;
+    n.has_treasures = treasures;
+    if (treasures) memcpy(n.treasures, treasures, sizeof n.treasures);
+    hand_over_choices();
+}
+
+void nif_set_colour(uint8_t colour) {
+    if (!may_choose()) return;
+    n.colour = colour;
+    hand_over_choices();
 }
 
 bool nif_request_start(const uint8_t *save, size_t len) {
@@ -747,7 +795,11 @@ bool nif_advance(uint16_t local_keys, uint32_t flags, const NifGame *game) {
     }
     n.redrawn = false;
     bool ran = kn_session_frame(&s, now, &local_keys) == KN_FRAME_ADVANCED;
-    if (hosting()) uds_relay_flush();
+    if (hosting()) {
+        diag_timer_start(DIAG_T_NET);
+        uds_relay_flush();
+        diag_timer_stop(DIAG_T_NET);
+    }
     update_state();
     count_packets();
     return ran;

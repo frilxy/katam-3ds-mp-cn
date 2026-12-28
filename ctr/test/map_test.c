@@ -265,7 +265,7 @@ static void test_damage(void) {
             m.far = rnd(2);
             for (int n = 0; n < 40; n++) {
                 MapInput in = {rnd(3) > 0, (int16_t)(rnd(400) - 40), (int16_t)(rnd(320) - 40)};
-                MapPlayers pl = {(uint8_t)rnd(256), (uint8_t)rnd(256), {four.tag[rnd(4)], NULL, four.tag[rnd(4)], "\xff\x80\x01~"}};
+                MapPlayers pl = {(uint8_t)rnd(256), (uint8_t)rnd(256), {four.tag[rnd(4)], NULL, four.tag[rnd(4)], "\xff\x80\x01~"}, NULL};
                 frame(&in, &pl);
             }
         }
@@ -325,19 +325,20 @@ static void test_door(void) {
         if (view == 3) memset(ram, 0, RAM), map_reset();
         frames(view == 3 ? 140 : 40, &one);
         CHECK(m.shown.kind == (view == 2 ? VIEW_WORLD : view == 3 ? VIEW_IDLE : VIEW_AREA));
-        const int mx = LIST_W + BTN_W / 2, my = BTN_Y + BAR_H / 2;
-        for (int y = BTN_Y - 6; y < 240; y++) // the zone: from the list to WORLD, and as high as the bar
-            for (int x = LIST_W - 3; x < WORLD_X; x += 1 + (x > LIST_W + 2 && x < WORLD_X - 4) * 5)
-                CHECK(door(x, y, x, y) == (x >= LIST_W && y >= BTN_Y));
+        const bool alone = view == 3;
+        const int left = alone ? 320 - BTN_W : LIST_W, right = left + BTN_W, mx = left + BTN_W / 2, my = BTN_Y + BAR_H / 2;
+        for (int y = BTN_Y - 6; y < 240; y++) // the zone: from the list to WORLD or to the edge, and as high as the bar
+            for (int x = left - 3; x < right; x += 1 + (x > left + 2 && x < right - 4) * 5)
+                CHECK(door(x, y, x, y) == (x >= left && y >= BTN_Y));
         if (view == 2) m.wanted = (View){VIEW_WORLD, 0}, m.alone = 1000, frames(40, &one); // a tap above the bar opened an area
         const View was = m.shown;
         const bool far = m.far;
         CHECK(door(mx, my, mx + 9, my - 9));
-        CHECK(!door(mx, my, mx, 120) && !door(mx, my, WORLD_X + 9, my) && !door(mx, my, LIST_W - 9, my)); // slid off
+        CHECK(!door(mx, my, mx, 120) && (alone || !door(mx, my, right + 9, my)) && !door(mx, my, left - 9, my)); // slid off
         frames(40, &one);
         CHECK(m.shown.kind == was.kind && m.far == far); // and none of that pressed a neighbour
-        CHECK(!door(mx, 120, mx, my) && !door(LIST_W - 9, my, mx, my)); // slid on, also with the map in hand
-        CHECK(!door(WORLD_X, my, WORLD_X, my) && !door(WORLD_X + 9, my, mx, my)); // WORLD does its own work
+        CHECK(!door(mx, 120, mx, my) && !door(left - 9, my, mx, my)); // slid on, also with the map in hand
+        CHECK(alone ? !door(LIST_W + 20, my, LIST_W + 20, my) : !door(right, my, right, my) && !door(right + 9, my, mx, my)); // WORLD does its own work
         CHECK(!door(292, 10, 292, 10) && !door(245, 10, 245, 10)); // the R sign, the title
     }
     use(1);
@@ -345,6 +346,15 @@ static void test_door(void) {
     frame(NULL, &one), frame(NULL, &one);
     CHECK(door(LIST_W + 20, BTN_Y + 20, LIST_W + 20, BTN_Y + 20));
     frames(40, &one);
+    use(1); // the button moves away under a finger that holds it: that is no tap
+    for (int i = 0; i < 4; i++) frame(&(MapInput){true, LIST_W + 20, BTN_Y + 20}, &one);
+    memset(ram, 0, RAM);
+    for (int i = 0; i < 40; i++) frame(&(MapInput){true, LIST_W + 20, BTN_Y + 20}, &one);
+    CHECK(m.shown.kind == VIEW_IDLE);
+    for (int i = 0; i < 8; i++) {
+        frame(NULL, &one);
+        CHECK(!map_leave_tapped());
+    }
 }
 
 static void test_touch(void) {
@@ -650,22 +660,58 @@ static void test_scenes(void) {
     put16(0x0203897C, 0);
     frames(120, &one);
     CHECK(m.shown.kind == VIEW_IDLE);
-    CHECK(m.opening && !m.note_new && m.note_w[0] && m.note_w[1]);
     MapDrawList full = list;
-    int lines = 0;
-    for (int k = 0; k < full.count; k++) lines += full.quads[k].tex == MAP_TEX_ATLAS && full.quads[k].v >= 128 && full.quads[k].v < 144;
-    CHECK(lines == 2);
+    int doors = 0;
+    for (int k = 0; k < full.count; k++) { // no words and no bar; the door ends where the last button of the full bar ends
+        const MapQuad *q = &full.quads[k];
+        const Box c = cell_button(BTN_LEAVE), last = cell_button(BTN_FIND);
+        CHECK(q->tex != MAP_PLAIN && !(q->tex == MAP_TEX_ATLAS && q->v >= 112 && q->v < 144));
+        if (q->tex != MAP_TEX_ATLAS || q->u != c.x || q->v != c.y) continue;
+        CHECK(q->x + q->w == WORLD_X + 2 * BTN_W + last.w && q->y == BTN_Y + 4);
+        doors++;
+    }
+    CHECK(doors == 1);
+    static const char *const who[][4] = {{"Ann", "Benjamin", "Mr. Yellow", "Lime"}, {"WWWWWWWWWWWW", "WWWWWWWWWWWW", "WWWWWWWWWWWW", "WWWWWWWWWWWW"}, {"A", "WWWWWWWWWWWW", "CPU", "CPU"}};
+    for (int k = 0; k < 3; k++) { // online each Kirby has the name above it: all on the screen, none over another
+        MapPlayers pl = {.people = 15};
+        for (int i = 0; i < 4; i++) pl.tag[i] = who[k][i];
+        frames(120, &pl);
+        full = list;
+        int names = 0, x[8], w[8];
+        for (int i = 0; i < full.count; i++)
+            for (int s = 0; s < 4; s++) {
+                const MapQuad *q = &full.quads[i];
+                if (q->tex != MAP_TEX_ATLAS || q->u != cell_tag(s).x || q->v != cell_tag(s).y) continue;
+                CHECK(names < 8 && q->x >= 0 && q->x + q->w <= 320 && q->y > 0);
+                x[names] = q->x, w[names++] = q->w;
+            }
+        CHECK(names == 4);
+        for (int i = 1; i < names; i++) CHECK(x[i] >= x[i - 1] + w[i - 1] + 2);
+    }
+    for (int k = 0; k < 3; k++) { // a name takes the colour of its Kirby, also when only that changes, and back
+        static const uint8_t painted[4] = {0xFF, 6, 13, 3};
+        MapPlayers pl = {.people = 15, .colour = k == 1 ? painted : NULL};
+        for (int i = 0; i < 4; i++) pl.tag[i] = who[0][i];
+        frames(12, &pl);
+        for (int s = 0; s < 4; s++) {
+            const uint8_t *c = name_colour(s, k == 1 ? painted[s] : 0xFF);
+            const Box b = cell_tag(s);
+            int body = 0;
+            for (int i = 0; i < m.tag_w[s] * b.h; i++) body += view_texel(MAP_TEX_ATLAS, b.x + i % m.tag_w[s], b.y + i / m.tag_w[s]) == (uint16_t)(c[0] >> 3 << 11 | c[1] >> 3 << 6 | c[2] >> 3 << 1 | 1);
+            CHECK(body > 15);
+        }
+    }
     for (int x = 8; x < 320; x += 16) // nothing to press
         for (int y = 8; y < 240; y += 16) {
             tap(x, y, &one);
-            CHECK(m.shown.kind == VIEW_IDLE && m.wanted.kind == VIEW_IDLE && !m.alone && m.chosen < 0 && m.opening && !m.far);
+            CHECK(m.shown.kind == VIEW_IDLE && m.wanted.kind == VIEW_IDLE && !m.alone && m.chosen < 0 && !m.far);
         }
     put16(0x0203897C, 1); // with the chest of the opening the game shows the world map there
     frames(120, &one);
-    CHECK(m.shown.kind == VIEW_WORLD && !m.opening);
+    CHECK(m.shown.kind == VIEW_WORLD);
     memcpy(ram, state[2], RAM);
     frames(120, &one);
-    CHECK(m.shown.kind == VIEW_AREA && m.shown.area == 2 && !m.opening);
+    CHECK(m.shown.kind == VIEW_AREA && m.shown.area == 2);
     memset(ram + 0x40000 + 0x19F0, 0, 0xA00); // all tasks gone: back at the title
     frames(120, &one);
     CHECK(m.shown.kind == VIEW_IDLE);
@@ -1082,6 +1128,14 @@ static void make_pictures(void) {
     put16(0x0203897C, 0);
     frames(140, &one);
     picture("opening");
+    for (int k = 0; k < 4; k++) { // the same online, with a game going on and names
+        static const char *const who[4][4] = {{"Ann", "Benjamin", "Mr. Yellow", "Lime"}, {"Ann", "CPU", "CPU", "CPU"}, {"WWWWWWWWWWWW", "WWWWWWWWWWWW", "WWWWWWWWWWWW", "WWWWWWWWWWWW"}, {"Mr. Yellow_9", "gjpqy-Lime", "Al", "CPU"}};
+        MapPlayers pl = {.people = 15};
+        for (int i = 0; i < 4; i++) pl.tag[i] = who[k][i];
+        frames(140, &pl);
+        snprintf(name, sizeof name, "opening_%d", k + 1);
+        picture(name);
+    }
     memset(ram, 0, RAM);
     map_reset();
     frames(140, &one);

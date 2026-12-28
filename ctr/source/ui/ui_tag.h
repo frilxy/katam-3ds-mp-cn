@@ -9,8 +9,9 @@
 #define TAG_TEX_H 128 // RGBA5551, laid out like the map's textures
 
 void tag_init(uint16_t *texels);
-// Draws what has changed. tag NULL or "" = none. True: the texture must be flushed.
-bool tag_set(const char *const tag[4]);
+// Draws what has changed. tag NULL or "" = none; colour as for name_colour(), NULL: that of the slots. True: the texture
+// must be flushed.
+bool tag_set(const char *const tag[4], const uint8_t colour[4]);
 
 typedef struct {
     int x, y; // of the head, in GBA pixels, see AppPlayerPos

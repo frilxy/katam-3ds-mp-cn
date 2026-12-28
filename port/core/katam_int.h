@@ -9,6 +9,7 @@ struct KatamSession { // part of the snapshot
     u8 over : 1; // play has ended for good, see KatamSessionOver()
     u8 menu : 1; // from KatamStartMenu() until the next KatamBoot()
     u8 menu_begun : 1; // its first page was made
+    u8 room : 1; // from KatamStartRoom() until the next KatamBoot()
     u8 player_mask, local_slot;
     u8 ai_slots; // slots of people that have been given a CPU controller
 };

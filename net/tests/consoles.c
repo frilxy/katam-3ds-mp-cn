@@ -45,12 +45,13 @@ static int on_start(void *user, const uint8_t *save, uint32_t len, uint32_t seed
     return 0;
 }
 
-int cs_open(int i, int max_rollback, uint32_t now)
+/* told: the limit that the others hear of, 0 = the same. */
+int cs_open(int i, int max_rollback, int told, uint32_t now)
 {
     console *c = &C[i];
     memset(c, 0, sizeof *c);
     kn_session_config sc = { .game = { on_save, on_load, on_advance, on_checksum, c }, .start = on_start,
-                             .max_rollback = (uint8_t)max_rollback };
+                             .max_rollback = (uint8_t)max_rollback, .told_rollback = (uint8_t)told };
     kn_client_config cc = { .save_buf = c->save_buf, .send = on_send, .send_user = c };
     snprintf(cc.tag, sizeof cc.tag, "P%d", i + 1);
     return kn_session_init(&c->s, &sc, &cc) || kn_client_join(&c->s.client, now ^ (0x1000u + (uint32_t)i), now);

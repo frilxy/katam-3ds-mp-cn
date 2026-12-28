@@ -12,6 +12,6 @@ int ranges_menu(int n, char **arg) {
     int bad = ui_test(n, arg);
     if (!ui_art_ready()) return 2;
     tag_init(tex);
-    tag_set(name), tag_set(more);
+    tag_set(name, NULL), tag_set(more, NULL);
     return bad != 0;
 }

@@ -4,6 +4,9 @@
 // before, and nothing here waits, except uds_link_stop_within(). While it is on there is no internet: it ends the
 // debug link and closes its sockets before it starts.
 //
+// The calls that send and fetch have a thread of their own too: on an Old 3DS each of them holds its caller up for 0.2 to
+// 5 ms. It runs before the main thread, so a frame leaves at the moment it is sent, and the game goes on during the call.
+//
 // All of it belongs to the main thread. While a game is hosted, uds_link_poll(), uds_link_event(), uds_link_info(),
 // uds_link_block() and uds_relay_*() may move to one other thread together, which has to end before anything else is
 // called; uds_host() stays with the thread of the game.
@@ -35,12 +38,14 @@ typedef struct {
 } UdsEvent;
 
 typedef struct {
-    uint32_t frames_out, frames_in;
-    uint32_t not_now;  // could not go out at that moment
+    uint32_t frames_out; // given to the thread that sends, which begins with them at once
+    uint32_t frames_in;
+    uint32_t not_now;  // of frames_out: could not go out at that moment
     uint32_t refused;  // the service refused to send or to fetch
     uint32_t bad;      // not one of our frames
     uint32_t foreign;  // from somebody who does not belong here
-    uint32_t box_full; // lost on the way between the host's own client and the relay
+    uint32_t box_full; // lost on the way to the relay, or to the thread that sends
+    uint32_t calls, call_us, call_worst_us; // into the service, to send and to fetch. The game does not wait for them
 } UdsStats;
 
 // False: UDS_ERROR, nothing was started.

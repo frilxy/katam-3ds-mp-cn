@@ -30,7 +30,11 @@ exports.create = async (init) => {
   if (sram) m.HEAPU8.set(init.save, sram);
   m._NodeBoot(rom.length, sram, init.save ? init.save.length : 0);
   if (wide) m.HEAPU8[m._gPortWideView] = init.wide ? 1 : 0;
-  if (init.online) m._KatamStartSession(init.player_mask, init.local_slot, init.seed);
+  if (init.online) {
+    const colour = m._malloc(4);
+    m.HEAPU8.set(init.colours, colour);
+    m._KatamStartSession(init.player_mask, init.local_slot, init.seed, colour);
+  }
   else if (init.one_file) m._KatamStartMenu();
   const pad = m._malloc(8), size = m._KatamStateSize(), snap = m._malloc(size);
   const count = m._KatamHashRegionCount(), sum = m._malloc(8 + 4 * count);

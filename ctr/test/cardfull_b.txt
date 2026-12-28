@@ -10,7 +10,7 @@
 920 shot game other_goes_on
 925 hold ZL+ZR+START+SELECT
 929 hold -
-940 touch 175 225
+940 touch door
 970 touch 95 145
 978 wait online
 1035 B

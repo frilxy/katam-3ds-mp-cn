@@ -9,7 +9,7 @@ enum { PACKETS = 4000000, SAVE = 2000 };
 static kn_host H;
 static uint8_t save_buf[KN_SAVE_MAX];
 static uint64_t R = 1;
-static uint32_t types_out[KN_BYE + 1];
+static uint32_t types_out[KN_BYE + 1], colours_out;
 
 static void on_send(void *user, uint64_t addr, const uint8_t *data, size_t len)
 {
@@ -17,6 +17,18 @@ static void on_send(void *user, uint64_t addr, const uint8_t *data, size_t len)
     (void)user;
     CHECK(addr >= 1 && addr <= 5 && kn_decode(&m, data, len) == KN_OK, "sent something malformed, type %d", data[5]);
     types_out[m.type]++;
+    if (m.type == KN_LOBBY)
+        for (int i = 0; i < KN_SLOTS; i++) {
+            uint8_t c = m.u.lobby.colour[i];
+            if (c == KN_COLOUR_OWN) continue;
+            colours_out++;
+            CHECK((m.u.lobby.present_mask >> i & 1) && m.u.lobby.has_treasures && kn_has_paint(m.u.lobby.treasures, c));
+        }
+    if (m.type == KN_START) {
+        static kn_msg first;
+        if (first.u.start.game_id != m.u.start.game_id) first = m;
+        CHECK(!memcmp(&first.u.start, &m.u.start, sizeof m.u.start), "START changed");
+    }
 }
 
 /* What player s could send now. 0: nothing. */
@@ -28,7 +40,7 @@ static size_t valid(uint8_t *out, int s)
     memset(&m, 0, sizeof m);
     m.slot = (uint8_t)s;
     m.token = H.c[s].token;
-    switch (rnd_below(&R, 12)) {
+    switch (rnd_below(&R, 14)) {
     case 0:
         m.type = KN_HELLO;
         m.slot = KN_SLOT_NONE;
@@ -70,6 +82,17 @@ static size_t valid(uint8_t *out, int s)
     case 8:
         if (rnd_below(&R, 3000)) return 0;
         m.type = KN_BYE;
+        break;
+    case 9:
+        m.type = KN_COLOUR;
+        m.u.colour.seq = (uint16_t)(H.c[s].colour_seq + rnd_below(&R, 3));
+        m.u.colour.colour = (uint8_t)(rnd_below(&R, 4) ? rnd_below(&R, 16) : rnd(&R));
+        break;
+    case 10:
+        m.type = KN_TREASURES;
+        m.u.treasures.seq = (uint16_t)(H.c[s].treasures_seq + rnd_below(&R, 3));
+        m.u.treasures.present = (uint8_t)rnd_below(&R, 2);
+        for (int i = 0; i < KN_TREASURES_SIZE; i++) m.u.treasures.data[i] = (uint8_t)rnd(&R);
         break;
     default:
         m.type = KN_INPUT;
@@ -124,6 +147,7 @@ int main(void)
     static const int all[] = { KN_WELCOME, KN_REFUSE, KN_LOBBY, KN_PING, KN_PONG, KN_SAVE_CHUNK, KN_SAVE_ACK, KN_START, KN_INPUT, KN_DROP, KN_DESYNC, KN_BYE };
     for (unsigned i = 0; i < sizeof all / sizeof *all; i++) CHECK(types_out[all[i]], "type %d was never sent", all[i]);
     CHECK(games > 5 && states[0] > 1000 && states[1] > 1000 && states[2] > 100000, "%u games, %u %u %u", games, states[0], states[1], states[2]);
+    CHECK(colours_out > 1000);
     printf("  %d packets, %u games, %u inputs passed on\ntest_host: ok\n", PACKETS, games, types_out[KN_INPUT]);
     return 0;
 }

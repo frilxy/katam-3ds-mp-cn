@@ -13,7 +13,7 @@ typedef struct {
     bool (*frame)(const char *text, int percent); // one refresh, with this on the screen. False: cancelled, or the program is being closed
     void (*write)(const char *line); // one line of the report, on the card before it returns
     void (*allow)(bool home, bool sleep); // what the system may do meanwhile. Both are allowed again at the end
-    int (*done)(Deed d); // how often it was done and undone since the program began
+    int (*done)(Deed d); // how often it was done and undone since the program began; -1: cannot be seen
 } MeasureHost;
 
 // The whole test. NULL, or why there is no result; what was measured until then is in the report.

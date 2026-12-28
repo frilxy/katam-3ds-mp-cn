@@ -18,6 +18,7 @@ static const u16 kSong[MENU_SOUNDS] = {
     [MENU_ERROR] = SE_MAIN_MENU_DELETE_SAVE, // there while a save is deleted: the menu's only warning
     [MENU_JOIN] = SE_ITEM_COLLECT,
     [MENU_START] = SE_KIRBY_MIRROR_STANDARD, // Kirby enters a mirror
+    [MENU_SPRAY] = SE_APPLY_SPRAY_PAINT, // in the collection room
 };
 
 #define QUIET 4 // the reverb of a sound that is over never gets below this

@@ -24,7 +24,10 @@ typedef struct {
     /* Load the save and seed, put the game at frame 0. Return nonzero on failure. */
     int (*start)(void *user, const uint8_t *save, uint32_t save_len, uint32_t seed,
                  uint8_t my_slot, uint8_t player_mask);
-    uint8_t max_rollback, save_interval;    /* 0 = defaults. The others are told the first */
+    uint8_t max_rollback, save_interval;    /* 0 = defaults */
+    uint8_t told_rollback;      /* the limit that the others plan with, 0 = max_rollback, else at most that. If it
+                                 * is lower, a console with a higher limit still runs ahead of us as if we
+                                 * could go back no further. Used for pacing and slow links only */
     kn_pace_mode pace;
     kn_trace_fn trace;          /* optional, see rollback.h */
     void *trace_user;
@@ -59,7 +62,8 @@ typedef struct {
 
 kn_link_info kn_session_link(const kn_session *s);
 
-/* net->event, event_user and max_rollback are ignored: the session sets them. */
+/* net->event, event_user and max_rollback are ignored: the session sets them.
+ * -1 also if told_rollback is above max_rollback. */
 int kn_session_init(kn_session *s, const kn_session_config *cfg, const kn_client_config *net);
 void kn_session_recv(kn_session *s, const uint8_t *data, size_t len, uint32_t now_ms);
 kn_frame_result kn_session_frame(kn_session *s, uint32_t now_ms, const uint16_t *keys);

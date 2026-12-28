@@ -118,7 +118,7 @@
 9399 stats
 9401 hold ZL+ZR+START+SELECT
 9405 hold -
-9429 touch 175 225
+9429 touch door
 9469 touch 95 145
 9479 wait saves
 9489 B

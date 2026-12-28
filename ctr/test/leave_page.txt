@@ -7,10 +7,10 @@
 59 wait game
 409 hold ZL+ZR+START+SELECT
 413 hold -
-417 touch 175 225
+417 touch door
 459 shot paused leave_early
 479 touch 215 145
-569 touch 175 225
+569 touch door
 571 shot paused leave_prepared
 609 touch 215 145
 649 hold ZL+ZR+START+SELECT
@@ -18,7 +18,7 @@
 709 shot game back_on_the_map
 719 hold ZL+ZR+START+SELECT
 723 hold -
-809 touch 175 225
+809 touch door
 859 touch 95 145
 869 wait saves
 879 B

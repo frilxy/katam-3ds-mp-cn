@@ -17,7 +17,7 @@
 1275 hold ZL+ZR+START+SELECT
 1279 hold -
 1305 shot game 42_notice_in_log
-1315 touch 175 225
+1315 touch door
 1345 shot game 43_players
 1355 touch 215 145
 1375 hold ZL+ZR+START+SELECT
@@ -28,7 +28,7 @@
 2035 START
 2125 hold ZL+ZR+START+SELECT
 2129 hold -
-2145 touch 175 225
+2145 touch door
 2185 touch 95 145
 2195 wait online
 2275 B

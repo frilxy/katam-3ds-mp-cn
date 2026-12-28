@@ -1,0 +1,46 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+52 SELECT
+70 shot lobby room_a_none
+80 A
+81 wait saves
+95 A
+96 wait lobby
+126 shot lobby room_a_lobby
+130 SELECT
+131 wait room
+190 shot room room_a_open
+200 DOWN
+215 A
+290 shot room room_a_paint
+300 hold ZL+ZR+START+SELECT
+304 hold -
+340 shot room room_a_log
+350 hold ZL+ZR+START+SELECT
+354 hold -
+480 B
+481 wait lobby
+530 shot lobby room_a_back
+540 hold ZL+ZR+START+SELECT
+544 hold -
+570 SELECT
+571 wait room
+640 B
+641 wait lobby
+1100 shot lobby room_a_both
+1710 START
+1720 wait game
+2020 shot game room_a_game
+2030 hold ZL+ZR+START+SELECT
+2034 hold -
+2050 touch door
+2080 touch 95 145
+2090 wait online
+2150 B
+2157 B
+2160 wait main
+2170 START

@@ -1,0 +1,26 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+300 shot lobby room_b_lobby
+500 SELECT
+501 wait room
+560 DOWN
+575 RIGHT
+590 A
+670 shot room room_b_paint
+671 wait game
+971 shot game room_b_game
+981 stats
+990 hold L+R+START+SELECT
+994 hold -
+1000 wait left 1
+1030 touch door
+1060 touch 95 145
+1070 wait online
+1110 B
+1117 B
+1120 wait main
+1130 START

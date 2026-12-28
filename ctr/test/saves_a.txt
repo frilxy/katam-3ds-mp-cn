@@ -19,7 +19,7 @@
 905 wait left 1
 910 hold ZL+ZR+START+SELECT
 914 hold -
-925 touch 175 225
+925 touch door
 955 touch 95 145
 965 wait online
 1025 A
@@ -38,7 +38,7 @@
 1870 wait left 1
 1875 hold ZL+ZR+START+SELECT
 1879 hold -
-1890 touch 175 225
+1890 touch door
 1920 touch 95 145
 1930 wait online
 1990 A
@@ -63,7 +63,7 @@
 2915 wait left 1
 2920 hold ZL+ZR+START+SELECT
 2924 hold -
-2935 touch 175 225
+2935 touch door
 2965 touch 95 145
 2975 wait online
 3035 B

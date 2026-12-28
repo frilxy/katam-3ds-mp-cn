@@ -86,6 +86,10 @@ void diag_frame_begin(uint32_t frame)
     if (!RLOAD(&G.on)) return;
     struct thread_slot *s = frame_self();
     if (!s) return;
+    if (!s->has_last) { /* the first one of a session: what the menus and the loading took is not its time */
+        memset(s->time, 0, sizeof s->time);
+        for (int i = 0; i < DIAG_T_COUNT; i++) AXCHG(&G.ext_time[i], 0);
+    }
     s->begun = (uint32_t)port_time();
     s->frame = frame;
     s->in_frame = 1;

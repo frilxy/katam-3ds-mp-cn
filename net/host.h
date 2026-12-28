@@ -43,6 +43,11 @@ typedef struct {
     unsigned ping_next;
     int have_rtt;
     uint32_t rtt_ms;            /* for display only */
+    /* choices as sent, not checked */
+    uint8_t colour, has_treasures, treasures[KN_TREASURES_SIZE];
+    uint16_t colour_seq, treasures_seq;
+    uint32_t told_at;           /* when a choice of this player last made us send LOBBY */
+    int choice_waits;           /* a newer one has not gone out yet */
     /* save */
     int loaded;
     uint8_t held[KN_BITMAP_SIZE], ever[KN_BITMAP_SIZE], sent[KN_BITMAP_SIZE];
@@ -77,7 +82,8 @@ typedef struct {
     int save_ready;
     uint8_t arrived[KN_BITMAP_SIZE];
     uint32_t game_id, seed, game_crc;
-    uint8_t player_mask, limits[KN_SLOTS];
+    uint8_t player_mask, limits[KN_SLOTS], colours[KN_SLOTS];
+    uint8_t has_treasures, treasures[KN_TREASURES_SIZE];    /* of whoever leads or sends the save */
     struct { uint32_t frame; uint8_t mask; uint64_t hash[KN_SLOTS]; } checks[KN_HOST_CHECKS];
     int desync_sent, desync_left;
     uint32_t next_desync;

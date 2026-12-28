@@ -108,6 +108,12 @@ typedef struct {
 
     uint32_t game_id;
     uint8_t player_mask, dropped_mask, gone_reason[KN_SLOTS];
+    /* This player's own choices, and when each was sent last. seq 0 = none yet. */
+    uint8_t colour, has_treasures, treasures[KN_TREASURES_SIZE];
+    uint16_t colour_seq, treasures_seq;
+    int colour_sent, treasures_sent;
+    uint32_t colour_at, treasures_at;
+    uint8_t colour_picks[KN_SLOTS], start_colour[KN_SLOTS];     /* the second: from START, for the game */
     int desync;                     /* 1 once the server reported one */
     kn_desync_msg desync_info;
 } kn_client;
@@ -128,6 +134,13 @@ int kn_client_start(kn_client *c, const uint8_t *save, uint32_t len, uint32_t no
  * makes the others wait for the server's timeout. */
 void kn_client_leave(kn_client *c, kn_client_bye reason, uint32_t now_ms);
 int kn_client_flushed(const kn_client *c);
+
+/* What the Collection Room shows and this player's own spray paint. From kn_client_join()
+ * until START; calling again with the same value does nothing. Sent at once and repeated until
+ * the server has the latest one. treasures: KN_TREASURES_SIZE bytes, NULL = no save chosen;
+ * they count while this client is the leader. */
+void kn_client_set_treasures(kn_client *c, const uint8_t *treasures, uint32_t now_ms);
+void kn_client_set_colour(kn_client *c, uint8_t colour, uint32_t now_ms);
 
 void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now_ms);
 void kn_client_update(kn_client *c, uint32_t now_ms);
@@ -153,6 +166,14 @@ int kn_client_delay_ms(const kn_client *c);
 uint32_t kn_client_silent_ms(const kn_client *c, uint32_t now_ms);
 void kn_client_ping_soon(kn_client *c);     /* the next kn_client_update() sends a PING */
 int kn_client_ping_ms(const kn_client *c, int slot);    /* the same for any player; -1 if unknown or empty */
+/* The leader's treasures, NULL while it has chosen no save. Own choices count at once, here and
+ * in the colours. */
+const uint8_t *kn_client_treasures(const kn_client *c);
+/* 0..13 or KN_COLOUR_OWN. In the lobby what the treasures allow now, in the game what START said. */
+uint8_t kn_client_colour(const kn_client *c, int slot);
+/* Goes up by one whenever the player in that slot chooses another colour, not if the treasures
+ * change it or somebody else takes the slot. */
+uint8_t kn_client_colour_picks(const kn_client *c, int slot);
 void kn_client_save_progress(const kn_client *c, unsigned *done, unsigned *total);
 int kn_client_gone(const kn_client *c, int slot);       /* why it left the running game: kn_gone_reason, or -1 */
 /* Plain text for the final states; "" otherwise. */

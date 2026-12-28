@@ -23,6 +23,9 @@ static struct {
     const char *error;
     uint8_t *save;
     size_t save_len;
+    bool has_treasures; // of this console's save
+    uint8_t treasures[NIF_TREASURES];
+    uint8_t wish, picks; // of this console
     // play
     uint8_t *ring; // states before frames f-12..f
     uint16_t keys[RING][APP_PLAYERS];
@@ -86,6 +89,7 @@ bool nif_connect(const NifConnect *c, uint64_t now_ms) {
     nif_leave();
     n.conn = *c;
     n.now = now_ms;
+    n.wish = NIF_OWN_COLOUR;
     set(NIF_CONNECTING);
     return true;
 }
@@ -100,12 +104,12 @@ static int players(void) {
 void nif_poll(uint64_t now_ms) {
     static const char *const refused[] = {
         "",
-        "The server has a different version. Update the game or the server.",
-        "Your ROM is different. Everyone needs the same one.",
-        "You have different versions. Everyone needs the same one.",
+        "The server has a different version.",
+        "You have different ROMs.",
+        "You have different versions.",
         "The game is full.",
         "The game has already started.",
-        "Your name doesn't work here. Change it in Settings.",
+        "This name isn't allowed.",
     };
     n.now = now_ms;
     if (scanning && !scan_from) scan_from = now_ms;
@@ -113,7 +117,7 @@ void nif_poll(uint64_t now_ms) {
     uint16_t port = n.conn.way == NIF_INTERNET ? n.conn.port : 0;
     if (n.state == NIF_CONNECTING) {
         if (port == 7) {
-            if (t > 5000) fail("No answer. Check the address. Is the server running?");
+            if (t > 5000) fail("No answer from the server.");
         } else if (t > 1000) {
             if (port >= 1 && port <= 6) fail(refused[port]);
             else set(NIF_LOBBY);
@@ -124,6 +128,37 @@ void nif_poll(uint64_t now_ms) {
         set(NIF_PLAYING);
     } else if (n.state == NIF_PLAYING && port == 8 && t > 10000) {
         fail("Lost the connection to the server.");
+    }
+}
+
+void nif_set_treasures(const uint8_t *treasures) {
+    if (n.state != NIF_CONNECTING && n.state != NIF_LOBBY) return;
+    n.has_treasures = treasures;
+    memset(n.treasures, 0, sizeof n.treasures);
+    if (treasures) memcpy(n.treasures, treasures, sizeof n.treasures);
+}
+
+void nif_set_colour(uint8_t colour) {
+    if (n.state != NIF_CONNECTING && n.state != NIF_LOBBY) return;
+    if (colour > 13) colour = NIF_OWN_COLOUR;
+    if (colour != n.wish && n.state == NIF_LOBBY) n.picks++;
+    n.wish = colour;
+}
+
+// Colours of the made-up players, as far as the save has them. The last one picks another one every 4 s in the lobby.
+static void colours(NifLobby *l) {
+    static const uint8_t wish[APP_PLAYERS] = {NIF_OWN_COLOUR, 3, 5, NIF_OWN_COLOUR};
+    const uint8_t turns = n.state == NIF_LOBBY ? (uint8_t)((n.now - n.since) / 4000) : 0;
+    const bool join = n.conn.way == NIF_LOCAL_JOIN;
+    l->has_treasures = l->local_slot >= 0 && (join || n.has_treasures);
+    if (l->has_treasures) memcpy(l->treasures, n.treasures, sizeof l->treasures);
+    if (join && l->has_treasures) memset(l->treasures, 0xFF, sizeof l->treasures); // the made-up host has everything
+    const unsigned paints = l->treasures[20] | (unsigned)l->treasures[21] << 8;
+    for (int i = 0; i < APP_PLAYERS; i++) {
+        NifPlayer *p = &l->player[i];
+        uint8_t c = i == l->local_slot ? n.wish : i == 3 && turns % 2 ? 0 : wish[i];
+        p->colour = p->present && l->has_treasures && c <= 13 && paints >> c & 1 ? c : NIF_OWN_COLOUR;
+        p->colour_picks = i == l->local_slot ? n.picks : i == 3 && l->has_treasures && paints & 1 ? turns : 0;
     }
 }
 
@@ -147,6 +182,7 @@ void nif_lobby(NifLobby *out) {
         snprintf(out->player[1].tag, sizeof out->player[1].tag, "%s", n.conn.tag);
     }
     out->can_start = n.state == NIF_LOBBY && count >= 2 && !out->local_slot;
+    colours(out);
     uint64_t t = (n.now - n.since) / 10;
     out->start_percent = n.state == NIF_STARTING ? (t > 100 ? 100 : (int)t) : 0;
 }
@@ -165,7 +201,10 @@ bool nif_request_start(const uint8_t *save, size_t len) {
 
 bool nif_start_info(NifStart *out) {
     if (n.state != NIF_PLAYING) return false;
-    *out = (NifStart){0x4B41544D, 0xF, 0, n.save, n.save_len, {12, 12, 12, 12}};
+    NifLobby l;
+    nif_lobby(&l);
+    *out = (NifStart){0x4B41544D, 0xF, 0, n.save, n.save_len, {12, 12, 12, 12}, {0}};
+    for (int i = 0; i < APP_PLAYERS; i++) out->colour[i] = l.player[i].colour;
     return true;
 }
 

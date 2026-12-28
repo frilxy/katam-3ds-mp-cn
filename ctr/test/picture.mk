@@ -8,7 +8,7 @@ DEVKITARM ?= $(DEVKITPRO)/devkitARM
 CTRULIB   ?= $(DEVKITPRO)/libctru
 HOSTCC    ?= clang
 TMP       := ../tmp/ctr-picture
-OUT       := ../build/ctr
+OUT       ?= ../build/ctr
 PURE      := source/picture.c source/video_conv.c source/nametag.c
 HEADERS   := $(wildcard source/*.h source/console/*.h source/stub/*.h)
 WARN      := -Wall -Wextra -Wshadow
@@ -28,7 +28,7 @@ console: $(OUT)/picture_test.3dsx
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 $(OUT)/picture_test.3dsx: test/picture_ctr.c source/console/video.c $(PURE) $(HEADERS) test/picture.mk
 	@mkdir -p $(TMP) $(OUT)
-	$(DEVKITARM)/bin/arm-none-eabi-gcc -std=gnu11 -O2 $(WARN) $(ARCH) -mword-relocations -D__3DS__ -I../port/diag -isystem $(CTRULIB)/include \
+	$(DEVKITARM)/bin/arm-none-eabi-gcc -std=gnu11 -O2 $(WARN) $(ARCH) -mword-relocations -D__3DS__ -DAUTOTEST -I../port/diag -isystem $(CTRULIB)/include \
 		-specs=3dsx.specs -Wl,--no-enum-size-warning test/picture_ctr.c source/console/video.c $(PURE) \
 		-L$(CTRULIB)/lib -lcitro2d -lcitro3d -lctru -lm -o $(TMP)/picture_test.elf
 	$(DEVKITPRO)/tools/bin/3dsxtool $(TMP)/picture_test.elf $@

@@ -193,6 +193,76 @@ static void rom_heads(void) {
     }
 }
 
+// A sign in the shape of those on the game's map: a white ring, blue inside, a white letter with a black edge. Letter and
+// sign are both even or both odd: so each stands exactly in the middle.
+static void draw_key(Pic *to, const char *letters, int wide) { // rows of the letters one after the other
+    static const uint8_t in[KEY_H / 2] = {5, 3, 2, 1, 1, 0, 0, 0}; // from the side to the ring
+    const int high = (int)strlen(letters) / wide, left = (to->w - wide) / 2, top = (to->h - high) / 2;
+    for (int y = 0; y < to->h; y++) {
+        const int n = y < to->h - 1 - y ? y : to->h - 1 - y; // from the upper or lower end
+        for (int x = in[n]; x < to->w - in[n]; x++) {
+            const int side = x < to->w - 1 - x ? x : to->w - 1 - x;
+            const bool ring = side == in[n] || !n || side < in[n - 1];
+            const bool corner = (n == 2 && side == 3) || (n == 3 && side == 2);
+            bool ink = false, edge = false;
+            for (int k = 0; k < 5; k++) {
+                const int u = x - left + (k == 1) - (k == 2), v = y - top + (k == 3) - (k == 4);
+                const bool on = u >= 0 && u < wide && v >= 0 && v < high && letters[v * wide + u] != ' ';
+                if (k) edge |= on;
+                else ink = on;
+            }
+            to->px[y * to->w + x] = ink || ring ? KEY_WHITE : edge ? KEY_EDGE : corner ? KEY_SOFT : KEY_FIELD;
+        }
+    }
+}
+
+static void keys(void) {
+    draw_key(&art.key[KEY_A], " #### "
+                              "##  ##"
+                              "##  ##"
+                              "##  ##"
+                              "######"
+                              "##  ##"
+                              "##  ##"
+                              "##  ##", 6);
+    draw_key(&art.key[KEY_B], "##### "
+                              "##  ##"
+                              "##  ##"
+                              "##### "
+                              "##  ##"
+                              "##  ##"
+                              "##  ##"
+                              "##### ", 6);
+    draw_key(&art.key[KEY_X], "##    ##"
+                              "###  ###"
+                              " ##  ## "
+                              "  ####  "
+                              "  ####  "
+                              " ##  ## "
+                              "###  ###"
+                              "##    ##", 8);
+    draw_key(&art.key[KEY_START], " ####  ######  ####  #####  ######"
+                                  "##  ## ###### ##  ## ##  ## ######"
+                                  "##       ##   ##  ## ##  ##   ##  "
+                                  "#####    ##   ##  ## ##  ##   ##  "
+                                  " #####   ##   ###### #####    ##  "
+                                  "    ##   ##   ##  ## ## ##    ##  "
+                                  "##  ##   ##   ##  ## ##  ##   ##  "
+                                  " ####    ##   ##  ## ##  ##   ##  ", 34);
+    draw_key(&art.key[KEY_SELECT], " ####  ###### ##     ######  ####  ######"
+                                   "##  ## ##     ##     ##     ##  ## ######"
+                                   "##     ##     ##     ##     ##       ##  "
+                                   "#####  #####  ##     #####  ##       ##  "
+                                   " ##### ##     ##     ##     ##       ##  "
+                                   "    ## ##     ##     ##     ##       ##  "
+                                   "##  ## ##     ##     ##     ##  ##   ##  "
+                                   " ####  ###### ###### ######  ####    ##  ", 41);
+    static const uint16_t blue[] = {0, [KEY_EDGE] = 0, [KEY_FIELD] = RGB5(0, 10, 31), [KEY_SOFT] = RGB5(0, 20, 31), [KEY_WHITE] = 0x7FFF};
+    static const uint16_t grey[] = {0, [KEY_EDGE] = RGB5(5, 5, 5), [KEY_FIELD] = RGB5(9, 9, 10), [KEY_SOFT] = RGB5(14, 14, 15), [KEY_WHITE] = RGB5(22, 22, 22)};
+    memcpy(art.key_pal[0], blue, sizeof blue);
+    memcpy(art.key_pal[1], grey, sizeof grey);
+}
+
 static void rom_windows(void) {
     art_sprite(&art.frame, ANIM_MENU_BARS, 5, 0, 93, 32);
     for (int i = 0; i < 10; i++) art_sprite(&art.filled[i], ANIM_CURSOR, 0x0D + (unsigned)i, 0, 0, 9);
@@ -336,12 +406,14 @@ static void sizes(void) {
     art.box = pic(28, 28);
     art.progress = pic(82, 18);
     for (int i = 0; i < 10; i++) art.filled[i] = pic(9 + 8 * i, 18);
+    for (int i = 0; i < KEYS; i++) art.key[i] = pic(i == KEY_START ? START_W : i == KEY_SELECT ? SELECT_W : KEY_W, KEY_H);
 }
 
 void art_simple(void) {
     from_rom = false;
     sizes();
     simple_pieces();
+    keys();
 }
 
 bool art_from_rom(const MapMemory *mem) {
@@ -350,7 +422,7 @@ bool art_from_rom(const MapMemory *mem) {
     return from_rom;
 }
 
-void art_rom(void) { sizes(), rom_bars(), rom_heads(), rom_windows(), rom_logo(); }
+void art_rom(void) { sizes(), rom_bars(), rom_heads(), rom_windows(), keys(), rom_logo(); }
 
 // Row `ground` shows the picture's row 128, as in the title. See tools/sky.js for the table.
 static void landscape(int tex, int width, int ground, int from, int to) {

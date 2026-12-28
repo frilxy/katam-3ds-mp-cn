@@ -11,6 +11,7 @@
 #include "../source/keys.h"
 #include "../source/menu.h"
 #include "../source/pacing.h"
+#include "../source/paints.h"
 #include "../source/romread.h"
 #include "../source/savelist.h"
 #include "../source/dropped.h"
@@ -633,21 +634,67 @@ static void test_pacing(void) {
         CHECK(d <= LATE_MAX_US && (d == 0 || d + w + LATE_MARGIN_US <= PACE_VBLANK_US));
     }
 
+    // Nothing measured: every picture after a rollback is left out, but never for more than LEFT_OUT_MAX refreshes
     LeftOut o = {0};
     int row = 0, worst = 0, without = 0;
     for (int i = 0; i < 100000; i++) {
         int replays = i < 1000 ? 6 : i < 2000 ? 0 : (int)rnd(3); // always, never, now and then
-        leave_out_begin(&o);
+        leave_out_begin(&o, 0);
         CHECK(!o.now); // a refresh whose frame waits shows what it has
         o.replays = replays;
-        bool out = leave_out(&o);
+        bool out = leave_out(&o, 0);
         CHECK(out == o.now && (!out || replays)); // never without a rollback
         CHECK(out || !replays || row == LEFT_OUT_MAX);
         row = out ? row + 1 : 0, without += out;
         if (row > worst) worst = row;
         if (i == 999) CHECK(without >= 666 && without <= 667); // two of three
     }
-    CHECK(worst == LEFT_OUT_MAX);
+    CHECK(worst == LEFT_OUT_MAX && o.unknown == o.all && !o.fitted);
+
+    // Measured: a picture is drawn exactly if it fits by the second dearest of the last ones, or when its turn has come
+    LeftOut m = {0};
+    uint32_t dear[LEFT_OUT_HISTORY] = {0}, n = 0, still = 0, late = 0;
+    for (int i = 0; i < 200000; i++) {
+        uint32_t used = rnd(14000), over = rnd(10) ? 0 : 1 + rnd(3), dearest = 0, second = 0;
+        bool was_out = m.now, was_risk = !m.now && m.why == PICTURE_FITS;
+        leave_out_begin(&m, over);
+        still = was_out ? still + 1 + over : 0;
+        late += was_risk && over;
+        CHECK((uint32_t)m.in_row == still && m.late == late);
+        m.replays = (int)rnd(3);
+        int at = 0;
+        for (int k = 0; k < LEFT_OUT_HISTORY; k++) if (dear[k] > dearest) dearest = dear[k], at = k;
+        for (int k = 0; k < LEFT_OUT_HISTORY; k++) if (k != at && dear[k] > second) second = dear[k];
+        bool room = n >= LEFT_OUT_HISTORY && used + second + LEFT_OUT_MARGIN_US <= PACE_VBLANK_US;
+        bool out = leave_out(&m, used);
+        CHECK(out == (m.replays && !room && still < LEFT_OUT_MAX));
+        CHECK((m.why == PICTURE_FITS) == (m.replays && room));
+        if (out) continue;
+        uint32_t us = rnd(300) ? 6000 + rnd(2000) : rnd(16000); // now and then a dear one, as in a new room
+        dear[n++ % LEFT_OUT_HISTORY] = us;
+        leave_out_drew(&m, us);
+    }
+    CHECK(m.fitted > 1000 && m.forced > 1000 && m.all > 1000 && m.late > 10);
+
+    // A rollback of 5 ms in every refresh, pictures of 6 ms, and from refresh 1000 on some that are too dear. One door, or two
+    // soon after each other, cost no picture but their own. A dear stretch is noticed at once and soon forgotten.
+    static const struct { int length, again; uint32_t us, left, late; } doors[] = {
+        {1, 0, 60000, 0, 1}, {1, 0, 12000, 0, 1}, {1, 40, 60000, 0, 2}, {3, 0, 60000, 32, 2}, {300, 0, 12000, 232, 2}};
+    for (int c = 0; c < 5; c++) {
+        LeftOut d = {0};
+        uint32_t over = 0, before = 0;
+        for (int i = 0; i < 2000; i++) {
+            if (i == 1000) before = d.all;
+            leave_out_begin(&d, over);
+            d.replays = 6;
+            bool out = leave_out(&d, 5500), is_dear = i >= 1000 && (i < 1000 + doors[c].length || (doors[c].again && i == 1000 + doors[c].again));
+            uint32_t us = is_dear ? doors[c].us : 6000;
+            if (!out) leave_out_drew(&d, us);
+            over = (5500 + (out ? 2000 : us)) / PACE_VBLANK_US;
+        }
+        CHECK(d.all - before <= doors[c].left && d.late <= doors[c].late);
+        CHECK(d.unknown == before); // before the first door only for lack of measurements
+    }
 }
 
 // Refreshes, late game frames, and an ndsp that takes 160 output samples at a
@@ -1202,7 +1249,8 @@ static void test_menu_sound(void) {
         {SCR_LOBBY, 0, MK_START, NIF_LOBBY, true, MENU_OK},  {SCR_LOBBY, 0, MK_START, NIF_LOBBY, false, MENU_ERROR},
         {SCR_LOBBY, 0, 0, NIF_PLAYING, false, MENU_START},   {SCR_LOBBY, 0, MK_A, NIF_LOBBY, true, MENU_OK},
         {SCR_LOBBY, 0, MK_DOWN, NIF_LOBBY, true, -1},
-        {SCR_LOBBY, 0, MK_START, NIF_LOBBY, true, MENU_OK},
+        {SCR_LOBBY, 0, MK_START, NIF_LOBBY, true, MENU_OK},  {SCR_LOBBY, 1, MK_SELECT, NIF_LOBBY, true, MENU_OK},
+        {SCR_LOBBY, 0, MK_SELECT, NIF_LOBBY, true, MENU_ERROR}, {SCR_LOBBY, 1, MK_SELECT, NIF_STARTING, true, MENU_ERROR},
         {SCR_SAVES, 1, MK_A, NIF_OFF, false, MENU_START},    {SCR_SAVES, 2, MK_A, NIF_OFF, false, MENU_ERROR}, // damaged
         {SCR_SAVES, 0, MK_DOWN, NIF_OFF, false, MENU_CURSOR}, {SCR_SAVES, 0, MK_TAP, NIF_OFF, false, MENU_CURSOR},
         {SCR_SAVES, 1, MK_X, NIF_OFF, false, MENU_OK},       {SCR_SAVES, 0, MK_X, NIF_OFF, false, -1},
@@ -1217,6 +1265,7 @@ static void test_menu_sound(void) {
         strcpy(c.tag, t[i].on == SCR_ONLINE ? "" : "Me");
         menu_init(&m);
         m.screen = t[i].on, m.cursor = t[i].row;
+        m.room = m.screen == SCR_LOBBY && t[i].row;
         static SaveList l;
         some_saves(&l, 2);
         l.entry[1].damaged = true;
@@ -1264,7 +1313,7 @@ static void test_menu_local(void) {
     CHECK(menu_rows(&m, &c) == 5 && m.cursor == 1); // on the first that fits
     CHECK(DO(MK_DOWN, NIF_OFF) == 0 && m.cursor == 2 && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_NEAR);
     menu_near_text(&m, text, sizeof text);
-    CHECK(strstr(text, "Cleo's game is full"));
+    CHECK(!text[0]); // full: the row says it
     menu_near(&m, all, 4);
     CHECK(DO(MK_DOWN, NIF_OFF) == 0 && m.cursor == 3);
     menu_near(&m, cleo_gone, 3);
@@ -1419,6 +1468,20 @@ static void test_menu(void) {
     CHECK(UP(0, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
     CHECK(menu_update(&m, &c, MK_START, NIF_LOBBY, false, "") == 0);
     CHECK(UP(MK_START | MK_A, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY && menu_rows(&m, &c) == 0); // a guest
+    for (int host = 0; host < 2; host++) { // the collection room, for everybody, as soon as a save is chosen
+        m.host = host, m.room = false;
+        CHECK(UP(MK_SELECT, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
+        m.room = true;
+        CHECK(UP(MK_SELECT, NIF_STARTING) == 0 && m.screen == SCR_LOBBY);
+        CHECK(UP(MK_SELECT, NIF_LOBBY) == ACT_ROOM && m.screen == SCR_ROOM && menu_rows(&m, &c) == 0);
+        menu_room_over(&m);
+        CHECK(m.screen == SCR_LOBBY && UP(MK_SELECT | MK_B, NIF_LOBBY) == ACT_LEAVE); // B counts more
+        m.screen = SCR_LOBBY;
+        CHECK(UP(MK_SELECT, NIF_ERROR) == ACT_LEAVE && m.screen == SCR_MESSAGE); // it broke in the room
+        m.screen = SCR_LOBBY;
+        CHECK(UP(0, NIF_PLAYING) == ACT_PLAY_ONLINE); // and the game began in it
+        m.screen = SCR_LOBBY;
+    }
     m.host = true;
     CHECK(!m.save_id && UP(MK_START, NIF_LOBBY) == ACT_LOOK && m.screen == SCR_SAVES); // nothing is chosen by itself
     static SaveList none = {.next_id = 1, .next_order = 1};
@@ -1614,6 +1677,34 @@ static void test_dropped(void) {
     CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ann, Ben\nand Cleo are gone."));
 }
 
+// Whose Kirby is sprayed in the lobby, and which colours are shown meanwhile.
+static void test_paints(void) {
+    Paints p = {0};
+    NifLobby is = {.player = {{.present = true, .tag = "Ann", .colour = NIF_OWN_COLOUR, .colour_picks = 7}, {.present = true, .tag = "Ben", .colour = 3}}}, l;
+#define LOOK(seen) (l = is, paints_look(&p, &l, seen))
+    CHECK(LOOK(false) == 0 && LOOK(true) == 0); // whatever the numbers are at first
+    is.player[0].colour = 5, is.player[0].colour_picks++;
+    CHECK(LOOK(true) == 1 && l.player[0].colour == 5 && LOOK(true) == 0);
+    is.player[1].colour = 9, is.player[1].colour_picks = 255;
+    CHECK(LOOK(false) == 0 && l.player[1].colour == 3); // in the room, or the page is still dark
+    is.player[0].colour = 6, is.player[0].colour_picks += 2;
+    CHECK(LOOK(false) == 0 && l.player[0].colour == 5);
+    CHECK(LOOK(true) == 3 && l.player[0].colour == 6 && l.player[1].colour == 9 && LOOK(true) == 0);
+    is.player[1].colour_picks++; // round the end: 255, 0
+    CHECK(LOOK(true) == 2);
+    is.player[0].colour = NIF_OWN_COLOUR, is.player[1].colour = 0; // the host chose another save
+    CHECK(LOOK(true) == 0 && l.player[0].colour == NIF_OWN_COLOUR && l.player[1].colour == 0);
+    is.player[2] = (NifPlayer){.present = true, .tag = "Cleo", .colour = 8, .colour_picks = 1}; // joins
+    CHECK(LOOK(true) == 0 && l.player[2].colour == 8);
+    is.player[1] = (NifPlayer){.present = true, .tag = "Dan", .colour = 4, .colour_picks = 9}; // in the place of Ben, who left meanwhile
+    CHECK(LOOK(true) == 0 && l.player[1].colour == 4);
+    is.player[2].present = false;
+    CHECK(LOOK(true) == 0);
+    is.player[2].present = true, is.player[2].colour_picks++;
+    CHECK(LOOK(true) == 0); // again
+#undef LOOK
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "--tile")) return tile_file(argv[2], argv[3]);
     if (argc != 2) return 2;
@@ -1640,6 +1731,7 @@ int main(int argc, char **argv) {
     RUN(test_stub_and_net)();
     RUN(test_dropped)();
     RUN(test_waiting)();
+    RUN(test_paints)();
     RUN(test_menu_saves)();
     RUN(test_menu)();
     RUN(test_menu_local)();

@@ -1,0 +1,34 @@
+0 trace 6000
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+250 SELECT
+251 wait room
+300 hold DOWN
+400 hold -
+401 wait lobby
+430 shot lobby room_b_other_save
+600 SELECT
+601 wait room
+660 shot room room_b_nothing
+661 wait lobby
+700 shot lobby room_b_host_gone
+790 A
+791 wait saves
+810 A
+811 wait lobby
+840 SELECT
+841 wait room
+900 A
+960 event home
+990 event back
+991 wait message
+1030 shot message room_b_home
+1040 A
+1060 B
+1067 B
+1070 wait main
+1100 START

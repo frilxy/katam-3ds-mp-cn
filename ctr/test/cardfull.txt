@@ -9,7 +9,7 @@
 649 shot game full
 723 hold ZL+ZR+START+SELECT
 727 hold -
-734 touch 175 225
+734 touch door
 769 touch 95 145
 849 shot page not_saved
 859 A

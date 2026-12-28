@@ -49,15 +49,40 @@ uint32_t late_delay_us(const LateStart *l) {
     return d > LATE_MAX_US ? LATE_MAX_US : d;
 }
 
-void leave_out_begin(LeftOut *l) {
+void leave_out_begin(LeftOut *l, uint32_t over) {
+    if (l->now) l->in_row += (int)over;
+    if ((uint32_t)l->in_row > l->most) l->most = (uint32_t)l->in_row;
+    l->late += over && !l->now && l->why == PICTURE_FITS;
     l->replays = 0;
     l->now = false;
+    l->why = PICTURE_PLAIN;
 }
 
-bool leave_out(LeftOut *l) {
-    l->now = l->replays && l->in_row < LEFT_OUT_MAX;
+static PictureWhy fits(const LeftOut *l, uint32_t used_us) {
+    uint32_t dearest = 0, second = 0;
+    if (l->count < LEFT_OUT_HISTORY) return PICTURE_UNKNOWN;
+    for (int i = 0; i < LEFT_OUT_HISTORY; i++) {
+        const uint32_t us = l->cost[i];
+        if (us > dearest) second = dearest, dearest = us;
+        else if (us > second) second = us;
+    }
+    return (uint64_t)used_us + second + LEFT_OUT_MARGIN_US <= PACE_VBLANK_US ? PICTURE_FITS : PICTURE_TOO_DEAR;
+}
+
+bool leave_out(LeftOut *l, uint32_t used_us) {
+    if (l->replays) l->why = fits(l, used_us);
+    const bool dear = l->why == PICTURE_TOO_DEAR || l->why == PICTURE_UNKNOWN;
+    l->now = dear && l->in_row < LEFT_OUT_MAX;
     l->in_row = l->now ? l->in_row + 1 : 0;
     l->all += l->now;
+    l->fitted += l->why == PICTURE_FITS;
+    l->forced += dear && !l->now;
+    l->unknown += l->now && l->why == PICTURE_UNKNOWN;
     if ((uint32_t)l->in_row > l->most) l->most = (uint32_t)l->in_row;
     return l->now;
+}
+
+void leave_out_drew(LeftOut *l, uint32_t us) {
+    l->cost[l->count++ % LEFT_OUT_HISTORY] = us;
+    if (l->count == 2 * LEFT_OUT_HISTORY) l->count = LEFT_OUT_HISTORY;
 }

@@ -20,16 +20,21 @@ sys.path.insert(0, SERVER_DIR)
 import katam_server as ks  # noqa: E402
 
 (HELLO, WELCOME, REFUSE, LOBBY, PING, PONG, START_REQ, SAVE_CHUNK, SAVE_ACK, START,
- START_ACK, INPUT, DROP, DROP_ACK, CHECKSUM, DESYNC, BYE, INPUTS) = range(1, 19)
+ START_ACK, INPUT, DROP, DROP_ACK, CHECKSUM, DESYNC, BYE, INPUTS, COLOUR,
+ TREASURES) = range(1, 21)
+VERSION = 3
+OWN = 0xFF                              # the slot's own colour
+BUILD_DIR = os.environ.get("KATAM_NET_BUILD") or os.path.join(
+    os.path.dirname(SERVER_DIR), "build", "net")     # for the C parts, compiled as libraries
 ROM = bytes(range(20))
 BUILD = bytes(range(100, 116))
 
 
-def pack(kind, slot, token, body=b"", version=2, magic=b"KAMP", flags=0):
+def pack(kind, slot, token, body=b"", version=VERSION, magic=b"KAMP", flags=0):
     return struct.pack("<4sBBBBQ", magic, version, kind, slot, flags, token) + body
 
 
-def hello(nonce=1, rom=ROM, build=BUILD, tag=b"Kirby", tag_len=None, version=2, size=128,
+def hello(nonce=1, rom=ROM, build=BUILD, tag=b"Kirby", tag_len=None, version=VERSION, size=128,
           slot=0xFF, token=0, max_rollback=12):
     body = struct.pack("<I20s16sB12sB", nonce, rom, build,
                        len(tag) if tag_len is None else tag_len, tag, max_rollback)
@@ -59,6 +64,24 @@ def input_body(game_id, first, keys, ack=(0, 0, 0, 0), advantage=0):
         "<%dH" % len(keys), *keys)
 
 
+def treasures(*paints):
+    """The game's 36 bytes for a save with these spray paints, and a few other things."""
+    return bytes(range(1, 21)) + struct.pack("<I", sum(1 << p for p in paints)) + bytes(range(12))
+
+
+def has_paint(treasures, colour):
+    return (treasures is not None and colour < 14
+            and struct.unpack_from("<I", treasures, 20)[0] >> colour & 1 == 1)
+
+
+def colour_body(seq, colour):
+    return struct.pack("<HB", seq, colour)
+
+
+def treasures_body(seq, treasures):
+    return struct.pack("<HB36s", seq, treasures is not None, treasures or b"")
+
+
 def checksum_body(game_id, frame, value):
     return struct.pack("<IIQ", game_id, frame, value)
 
@@ -70,7 +93,7 @@ class Packet:
         assert len(data) <= 1200, "datagram too long"
         magic, version, self.type, self.slot, flags, self.token = struct.unpack_from(
             "<4sBBBBQ", data)
-        assert (magic, version, flags) == (b"KAMP", 2, 0)
+        assert (magic, version, flags) == (b"KAMP", VERSION, 0)
         self.body = b = data[16:]
         t = self.type
         if t == WELCOME:
@@ -80,10 +103,15 @@ class Packet:
             assert n <= 64 and text[n:] == bytes(64 - n)
             self.text = text[:n].decode("ascii")
         elif t == LOBBY:
-            v = struct.unpack("<IBBBB" + "B12s" * 4 + "4HI", b)
+            v = struct.unpack("<IBBBB" + "B12s" * 4 + "4HI4s4H4HB36s", b)
             self.seq, self.state, self.present, self.leader, self.loaded = v[:5]
             self.tags = [v[6 + 2 * i][:v[5 + 2 * i]] for i in range(4)]
             self.pings, self.desync = v[13:17], v[17]
+            self.colours, self.colour_seq, self.treasures_seq = list(v[18]), v[19:23], v[23:27]
+            assert v[27] < 2 and (v[27] or v[28] == bytes(36))
+            self.treasures = v[28] if v[27] else None
+            for i, colour in enumerate(self.colours):
+                assert colour == OWN or (self.present >> i & 1 and has_paint(self.treasures, colour))
         elif t in (PING, PONG):
             self.stamp, = struct.unpack("<I", b)
         elif t == SAVE_CHUNK:
@@ -94,8 +122,11 @@ class Packet:
             self.crc, bitmap = struct.unpack("<I16s", b)
             self.held = int.from_bytes(bitmap, "little")
         elif t == START:
-            self.game_id, self.seed, self.mask, pad, self.crc, *self.limits = struct.unpack(
-                "<IIB3sI4B", b)
+            self.game_id, self.seed, self.mask, pad, self.crc, *rest = struct.unpack(
+                "<IIB3sI8B", b)
+            self.limits, self.colours = rest[:4], rest[4:]
+            for i, colour in enumerate(self.colours):
+                assert colour == OWN or (self.mask >> i & 1 and colour < 14)
             assert pad == bytes(3)
         elif t == INPUT:
             v = struct.unpack_from("<II4IbB", b)
@@ -301,6 +332,8 @@ class SimClient:
 
     def __init__(self, index, send, save, players, corrupt_from=None):
         self.index, self.send, self.players = index, send, players
+        self.colour = 3 * index
+        self.treasures = treasures(0, 3, 9 - index)  # differ; the leader's are used
         self.own_save = save[index:] + save[:index]     # differs; the leader's is used
         self.save = None
         self.rng = random.Random(1000 + index)
@@ -465,6 +498,10 @@ class SimClient:
 
     def step_lobby(self):
         lobby = self.lobby
+        if lobby is None or lobby.colour_seq[self.slot] != 1:
+            self.out(COLOUR, colour_body(1, self.colour))
+        if lobby is None or lobby.treasures_seq[self.slot] != 1:
+            self.out(TREASURES, treasures_body(1, self.treasures))
         if lobby is None or lobby.leader != self.slot:
             return
         self.save = self.own_save

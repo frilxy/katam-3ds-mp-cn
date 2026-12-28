@@ -424,6 +424,7 @@ static void begin_game(void)
     m = from_server(KN_START);
     m.u.start.game_id = 42; m.u.start.player_mask = 7; m.u.start.save_crc32 = kn_crc32(save, sizeof save);
     memcpy(m.u.start.max_rollback, "\3\4\5", KN_SLOTS);
+    memset(m.u.start.colour, KN_COLOUR_OWN, KN_SLOTS);
     direct(&P[0], &m);
     CHECK(st(0) == KN_DOWNLOADING, "a START with another limit for us than ours");
     m.u.start.max_rollback[0] = KN_RB_DEFAULT_ROLLBACK;
@@ -515,6 +516,7 @@ static void server_tests(void)
 static void lobby(uint32_t seq, uint8_t state, uint8_t present, uint8_t leader)
 {
     kn_msg m = from_server(KN_LOBBY);
+    memset(m.u.lobby.colour, KN_COLOUR_OWN, KN_SLOTS);
     m.u.lobby.seq = seq; m.u.lobby.state = state; m.u.lobby.present_mask = present; m.u.lobby.leader_slot = leader;
     for (int i = 0; i < KN_SLOTS; i++)
         if (present >> i & 1) { m.u.lobby.tags[i].len = 1; m.u.lobby.tags[i].text[0] = 'x'; }
@@ -584,6 +586,244 @@ static void start_tests(void)
         now += 20; kn_client_update(c, now); now += 20; kn_client_update(c, now);
         CHECK(byes == 3 && kn_client_flushed(c) && st(0) == KN_TIMED_OUT);
     }
+}
+
+static void paints(uint8_t *treasures, unsigned mask)
+{
+    memset(treasures, 0, KN_TREASURES_SIZE);
+    treasures[0] = 9;
+    treasures[20] = (uint8_t)mask;
+    treasures[21] = (uint8_t)(mask >> 8);
+}
+
+static int sees(int who, int a, int b, int c, int d)
+{
+    const kn_client *k = &P[who].s.client;
+    return kn_client_colour(k, 0) == a && kn_client_colour(k, 1) == b && kn_client_colour(k, 2) == c && kn_client_colour(k, 3) == d;
+}
+
+enum { OWN = KN_COLOUR_OWN };
+
+/* Colours and treasures in the lobby, with and without loss. */
+static void choice_tests(uint32_t loss)
+{
+    uint8_t t[KN_TREASURES_SIZE], b = 0;
+    uint32_t wait = loss ? 3000 : 60;
+    reset(20 + loss, loss, 20);
+    make(0, "Ann", 1, 1); make(1, "Bob", 1, 1); make(2, "Cat", 1, 1);
+    kn_client *ann = &P[0].s.client, *bob = &P[1].s.client, *cat = &P[2].s.client;
+    join(0); run(500 + wait); join(1); run(500 + wait);
+    CHECK(kn_client_treasures(ann) == NULL && kn_client_treasures(bob) == NULL && sees(1, OWN, OWN, OWN, OWN));
+
+    /* No save, no paint. The wish stays. */
+    kn_client_set_colour(bob, 3, now);
+    run(wait + 200);
+    CHECK(sees(0, OWN, OWN, OWN, OWN) && sees(1, OWN, OWN, OWN, OWN) && kn_client_colour_picks(ann, 1) == 0);
+    paints(t, 0);                           /* a save with nothing in it is not the same as none */
+    kn_client_set_treasures(ann, t, now);
+    CHECK(kn_client_treasures(ann) && !memcmp(kn_client_treasures(ann), t, sizeof t));
+    run(wait + 200);
+    CHECK(kn_client_treasures(bob) && !memcmp(kn_client_treasures(bob), t, sizeof t) && sees(0, OWN, OWN, OWN, OWN));
+    paints(t, 1u << 3 | 1u << 13);
+    kn_client_set_treasures(ann, t, now);
+    run(wait + 200);
+    CHECK(sees(0, OWN, 3, OWN, OWN) && sees(1, OWN, 3, OWN, OWN) && !memcmp(kn_client_treasures(bob), t, sizeof t));
+    CHECK(kn_client_colour_picks(ann, 1) == 0 && kn_client_colour_picks(bob, 1) == 0);      /* the save did that */
+
+    /* A pick shows at once here and is on its way at once, not with the next LOBBY. */
+    uint32_t sent = bob->stats.packets_out;
+    kn_client_set_colour(bob, 13, now);
+    kn_client_set_colour(bob, 13, now);
+    CHECK(kn_client_colour(bob, 1) == 13 && kn_client_colour_picks(bob, 1) == 1 && bob->stats.packets_out == sent + 1);
+    run(wait);
+    CHECK(kn_client_colour(ann, 1) == 13 && kn_client_colour_picks(ann, 1) == 1 && kn_client_colour(bob, 1) == 13);
+    kn_client_set_colour(bob, 5, now);      /* the save does not have it */
+    CHECK(kn_client_colour(bob, 1) == OWN);
+    run(wait + 200);
+    CHECK(kn_client_colour(ann, 1) == OWN);
+    kn_client_set_colour(bob, 13, now);
+    run(wait + 200);
+
+    /* Very quick picks: few packets, and the last one wins. */
+    sent = bob->stats.packets_out;
+    for (int i = 0; i < 101; i++) {
+        kn_client_set_colour(bob, i % 2 ? 13 : 3, now);
+        run(10);
+    }
+    CHECK(bob->stats.packets_out - sent <= 20, "%u packets", bob->stats.packets_out - sent);
+    run(wait + 200);
+    CHECK(kn_client_colour(ann, 1) == 3 && kn_client_colour(bob, 1) == 3);
+
+    /* Who comes later knows all of it. Then it is the late one's turn. */
+    join(2); run(500 + wait);
+    CHECK(sees(2, OWN, 3, OWN, OWN) && !memcmp(kn_client_treasures(cat), t, sizeof t) && kn_client_colour_picks(cat, 1) == 0);
+    kn_client_set_colour(cat, 3, now);      /* equal colours are allowed */
+    run(wait + 200);
+    CHECK(sees(0, OWN, 3, 3, OWN) && sees(1, OWN, 3, 3, OWN));
+
+    /* The host picks a save without that paint, and the first one again. */
+    uint8_t picks = kn_client_colour_picks(ann, 1);
+    paints(t, 1u << 13);
+    kn_client_set_treasures(ann, t, now);
+    CHECK(sees(0, OWN, OWN, OWN, OWN));
+    run(wait + 200);
+    CHECK(sees(1, OWN, OWN, OWN, OWN) && sees(2, OWN, OWN, OWN, OWN));
+    paints(t, 1u << 3);
+    kn_client_set_treasures(ann, t, now);
+    run(wait + 200);
+    CHECK(sees(1, OWN, 3, 3, OWN) && sees(2, OWN, 3, 3, OWN) && kn_client_colour_picks(ann, 1) == picks);
+
+    /* Nobody but the host changes what the others see. Bob's save counts when Bob is the host. */
+    uint8_t all[KN_TREASURES_SIZE];
+    paints(all, 0x3FFF);
+    kn_client_set_treasures(bob, all, now);
+    run(wait + 200);
+    CHECK(!memcmp(kn_client_treasures(bob), t, sizeof t) && !memcmp(kn_client_treasures(cat), t, sizeof t));
+    kn_client_leave(ann, KN_BYE_LEFT, now);
+    run(400 + wait);
+    CHECK(kn_client_leader(bob) == 1 && !memcmp(kn_client_treasures(cat), all, sizeof all) && sees(2, OWN, 3, 3, OWN));
+
+    /* The place is taken by somebody else, who starts with the own colour and without a save. */
+    make(3, "Dan", 1, 1);
+    kn_client *dan = &P[3].s.client;
+    kn_client_set_colour(cat, 9, now);
+    run(wait + 200);
+    kn_client_leave(cat, KN_BYE_LEFT, now);
+    run(400 + wait);
+    join(3); run(500 + wait);
+    CHECK(kn_client_slot(dan) == 0 && kn_client_leader(bob) == 0 && kn_client_treasures(bob) == NULL && sees(1, OWN, OWN, OWN, OWN));
+
+    /* Start in the same moment as the last choices. All get the same colours, and nothing changes them any more. */
+    kn_client_set_treasures(dan, all, now);
+    kn_client_set_colour(dan, 8, now);
+    CHECK(kn_client_start(dan, &b, 1, now) == 0);
+    run(800 + 2 * wait);
+    CHECK(st(3) == KN_PLAYING && st(1) == KN_PLAYING && sees(3, 8, 3, OWN, OWN) && sees(1, 8, 3, OWN, OWN));
+    kn_client_set_colour(dan, 1, now);
+    kn_client_set_colour(bob, 1, now);
+    run(600 + wait);
+    CHECK(sees(3, 8, 3, OWN, OWN) && sees(1, 8, 3, OWN, OWN));
+    kn_client_leave(bob, KN_BYE_LEFT, now); /* the Kirby stays, and so does its colour */
+    run(400 + wait);
+    CHECK(sees(3, 8, 3, OWN, OWN) && st(3) == KN_PLAYING);
+}
+
+/* The limit that the others hear of may be lower than the own one, never higher. */
+static void told_limit_test(void)
+{
+    static const struct { uint8_t limit, told; int told_as; } t[] = {
+        { 8, 4, 4 }, { 8, 0, 8 }, { 8, 8, 8 }, { 8, 1, 1 }, { 8, 9, -1 }, { 4, 8, -1 }, { 0, 0, 12 }, { 0, 12, 12 }, { 0, 13, -1 }, { 12, 255, -1 },
+    };
+    static kn_session s;
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+        kn_session_config sc = { .game = { g_save, g_load, g_adv, g_sum, &P[0] }, .start = g_start, .max_rollback = t[i].limit, .told_rollback = t[i].told };
+        kn_client_config cc = { .save_buf = P[0].save_buf, .send = peer_send, .send_user = &P[0], .tag = "Ann" };
+        int r = kn_session_init(&s, &sc, &cc);
+        CHECK(r == (t[i].told_as < 0 ? -1 : 0), "%d told as %d: %d", t[i].limit, t[i].told, r);
+        if (!r) CHECK(s.client.cfg.max_rollback == t[i].told_as, "%d told as %d: %d", t[i].limit, t[i].told, s.client.cfg.max_rollback);
+    }
+}
+
+static int games_with_colours;
+
+/* What reaches the others within a moment, and how much one player can cause. */
+static void choice_rate_test(void)
+{
+    uint8_t t[KN_TREASURES_SIZE];
+    reset(31, 0, 0);
+    make(0, "Ann", 1, 1); make(1, "Bob", 1, 1);
+    join(0); run(300); join(1); run(300);
+    paints(t, 0x3FFF);
+    kn_client_set_treasures(&P[0].s.client, t, now);
+    for (int i = 0; i < 20; i++) {          /* wherever the regular LOBBY is just now */
+        run(137);
+        kn_client_set_colour(&P[1].s.client, (uint8_t)(i % 14), now);
+        run(4);
+        CHECK(kn_client_colour(&P[0].s.client, 1) == i % 14, "pick %d", i);
+    }
+    run(300);
+    uint32_t seq = Rl.seq;                  /* a client that ignores the rules */
+    uint16_t n = P[1].s.client.colour_seq;
+    for (int i = 0; i < 1000; i++) {
+        kn_msg m;
+        uint8_t buf[KN_MAX_DATAGRAM];
+        memset(&m, 0, sizeof m);
+        m.type = KN_COLOUR; m.slot = 1; m.token = P[1].s.client.token;
+        m.u.colour.seq = ++n; m.u.colour.colour = (uint8_t)(i % 14);
+        kn_host_recv(&Rl, 2, buf, kn_encode(&m, buf, sizeof buf), now);
+        run(1);
+    }
+    CHECK(Rl.seq - seq <= 16, "%u LOBBYs in a second", Rl.seq - seq);
+    run(200);
+    CHECK(kn_client_colour(&P[0].s.client, 1) == 999 % 14);
+    for (int i = 0; i < 3; i++) {           /* the last one again, late ones, all with another colour */
+        kn_msg m;
+        uint8_t buf[KN_MAX_DATAGRAM];
+        memset(&m, 0, sizeof m);
+        m.type = KN_COLOUR; m.slot = 1; m.token = P[1].s.client.token;
+        m.u.colour.seq = (uint16_t)(n - 300 * i); m.u.colour.colour = 2;
+        kn_host_recv(&Rl, 2, buf, kn_encode(&m, buf, sizeof buf), now);
+        run(4);                             /* before our own client could put it right */
+        CHECK(kn_client_colour(&P[0].s.client, 1) == 999 % 14, "%d back", 300 * i);
+        run(400);
+    }
+}
+
+/* Start right after the choices, over a very bad link: never a game without them. */
+static void choice_before_start_test(void)
+{
+    uint8_t t[KN_TREASURES_SIZE], b = 0;
+    paints(t, 0x3FFF);
+    for (int i = 0; i < 60; i++) {
+        reset(400 + (uint64_t)i, 40, 30);
+        make(0, "Ann", 1, 1); make(1, "Bob", 1, 1);
+        join(0);
+        for (int k = 0; k < 100 && st(0) != KN_LOBBY_JOINED; k++) run(100);
+        join(1);
+        for (int k = 0; k < 100 && !kn_client_can_start(&P[0].s.client); k++) run(100);
+        if (!kn_client_can_start(&P[0].s.client)) continue;     /* did not get in at all */
+        kn_client_set_treasures(&P[0].s.client, t, now);
+        kn_client_set_colour(&P[0].s.client, (uint8_t)(i % 14), now);
+        CHECK(kn_client_start(&P[0].s.client, &b, 1, now) == 0);
+        for (int k = 0; k < 200 && st(0) != KN_PLAYING; k++) run(50);
+        if (st(0) != KN_PLAYING) continue;
+        CHECK(kn_client_colour(&P[0].s.client, 0) == i % 14, "game %d: %d", i, kn_client_colour(&P[0].s.client, 0));
+        games_with_colours++;
+    }
+    CHECK(games_with_colours > 30, "%d", games_with_colours);
+}
+
+/* A guest picks a paint while the game is about to start. It is in START or it is not, and then the colour from before
+ * counts: the same for both. */
+static void last_moment_test(void)
+{
+    uint8_t t[KN_TREASURES_SIZE], b = 0;
+    int games = 0, in_time = 0, late = 0;
+    paints(t, 0x3FFF);
+    for (int i = 0; i < 150; i++) {
+        reset(900 + (uint64_t)i, 40, 30);
+        make(0, "Ann", 1, 1); make(1, "Bob", 1, 1);
+        join(0);
+        for (int k = 0; k < 100 && st(0) != KN_LOBBY_JOINED; k++) run(100);
+        join(1);
+        for (int k = 0; k < 100 && !kn_client_can_start(&P[0].s.client); k++) run(100);
+        if (!kn_client_can_start(&P[0].s.client)) continue;
+        kn_client_set_treasures(&P[0].s.client, t, now);
+        kn_client_set_colour(&P[1].s.client, 3, now);
+        run(3000);
+        if (kn_client_colour(&P[0].s.client, 1) != 3) continue;
+        CHECK(kn_client_start(&P[0].s.client, &b, 1, now) == 0);
+        run((uint32_t)i * 4);
+        kn_client_set_colour(&P[1].s.client, 9, now);
+        for (int k = 0; k < 200 && (st(0) != KN_PLAYING || st(1) != KN_PLAYING); k++) run(50);
+        if (st(0) != KN_PLAYING || st(1) != KN_PLAYING) continue;
+        int seen[2] = {kn_client_colour(&P[0].s.client, 1), kn_client_colour(&P[1].s.client, 1)};
+        CHECK(seen[0] == seen[1] && (seen[0] == 3 || seen[0] == 9), "game %d: %d %d", i, seen[0], seen[1]);
+        run(1000);
+        CHECK(kn_client_colour(&P[0].s.client, 1) == seen[0] && kn_client_colour(&P[1].s.client, 1) == seen[0], "game %d later", i);
+        games++, *(seen[0] == 9 ? &in_time : &late) += 1;
+    }
+    CHECK(games > 75 && in_time > 10 && late > 10, "%d games, %d in time, %d late", games, in_time, late);
 }
 
 /* Every DESYNC was lost: LOBBY says it as well, and it counts only once. */
@@ -735,7 +975,7 @@ static void fuzz(void)
         for (int step = 0; step < 400; step++) {
             kn_msg m;
             memset(&m, 0, sizeof m);
-            m.type = (uint8_t)(1 + rnd_below(&R, KN_INPUTS));
+            m.type = (uint8_t)(1 + rnd_below(&R, KN_TREASURES));
             if (c->state == KN_JOINING && rnd_below(&R, 2)) m.type = KN_WELCOME;
             if (c->state == KN_PLAYING && rnd_below(&R, 2)) m.type = rnd_below(&R, 4) ? KN_INPUT : KN_INPUTS;
             m.slot = KN_SLOT_NONE;
@@ -749,7 +989,10 @@ static void fuzz(void)
                 m.u.lobby.state = (uint8_t)rnd_below(&R, 3);
                 m.u.lobby.present_mask = 15;
                 m.u.lobby.leader_slot = (uint8_t)rnd_below(&R, 4);
-                for (int i = 0; i < 4; i++) { m.u.lobby.tags[i].len = 1; m.u.lobby.tags[i].text[0] = 'q'; }
+                for (int i = 0; i < 4; i++) { m.u.lobby.tags[i].len = 1; m.u.lobby.tags[i].text[0] = 'q'; m.u.lobby.colour[i] = (uint8_t)(rnd_below(&R, 2) ? rnd_below(&R, 14) : 255); }
+                for (int i = 0; i < 4; i++) m.u.lobby.colour_seq[i] = (uint16_t)rnd_below(&R, 5), m.u.lobby.treasures_seq[i] = (uint16_t)rnd_below(&R, 5);
+                m.u.lobby.has_treasures = (uint8_t)rnd_below(&R, 2);
+                memset(m.u.lobby.treasures, (int)(rnd(&R) & 255), sizeof m.u.lobby.treasures);
                 break;
             case KN_SAVE_CHUNK:
                 if (!len || !rnd_below(&R, 30)) {
@@ -767,6 +1010,7 @@ static void fuzz(void)
             case KN_SAVE_ACK: m.u.save_ack.save_crc32 = c->save_crc; memset(m.u.save_ack.bitmap, (int)(rnd(&R) & 255), 16); break;
             case KN_START: m.u.start.game_id = game; m.u.start.player_mask = (uint8_t)(1 + rnd_below(&R, 15)); m.u.start.save_crc32 = crc;
                 for (int i = 0; i < 4; i++) m.u.start.max_rollback[i] = m.u.start.player_mask >> i & 1 ? 12 : 0;
+                for (int i = 0; i < 4; i++) m.u.start.colour[i] = m.u.start.player_mask >> i & 1 ? (uint8_t)rnd_below(&R, 14) : 255;
                 break;
             case KN_INPUT:
                 m.slot = (uint8_t)rnd_below(&R, 4);
@@ -797,7 +1041,7 @@ static void fuzz(void)
                 break;
             case KN_DESYNC: m.u.desync.game_id = game; break;
             case KN_START_REQ: m.slot = 0; m.u.start_req.save_len = 1; break;
-            case KN_START_ACK: case KN_DROP_ACK: case KN_CHECKSUM: m.slot = 0; break;
+            case KN_START_ACK: case KN_DROP_ACK: case KN_CHECKSUM: case KN_COLOUR: case KN_TREASURES: m.slot = 0; break;
             case KN_BYE: if (rnd_below(&R, 20)) continue; break;
             default: break;
             }
@@ -810,6 +1054,10 @@ static void fuzz(void)
             free(exact);
             now += rnd_below(&R, 20);
             if (rnd_below(&R, 200) == 0) kn_client_start(c, data, 1 + rnd_below(&R, 1000), now);
+            if (rnd_below(&R, 30) == 0) kn_client_set_colour(c, (uint8_t)rnd(&R), now);
+            if (rnd_below(&R, 30) == 0) kn_client_set_treasures(c, rnd_below(&R, 3) ? data : NULL, now);
+            for (int i = -1; i <= KN_SLOTS; i++)
+                CHECK(kn_client_colour(c, i) < KN_PAINTS || kn_client_colour(c, i) == KN_COLOUR_OWN);
             uint16_t k = (uint16_t)rnd(&R);
             kn_session_frame(&P[0].s, now, rnd_below(&R, 8) ? &k : NULL);
 
@@ -841,6 +1089,12 @@ int main(void)
     packet_tests();
     combined_test();
     server_tests();
+    choice_tests(0);
+    choice_tests(20);
+    choice_rate_test();
+    choice_before_start_test();
+    last_moment_test();
+    told_limit_test();
     missed_desync_test();
     good_link_test();
     start_tests();

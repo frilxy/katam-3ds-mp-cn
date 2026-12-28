@@ -118,6 +118,15 @@ void katam_save_found(const uint8_t image[KATAM_SAVE_SIZE], int file, int *chest
         *chests = KATAM_CHESTS;
 }
 
+void katam_save_treasures(const uint8_t image[KATAM_SAVE_SIZE], int file, uint8_t out[KATAM_SAVE_TREASURES])
+{
+    const uint8_t *part = file < 0 || file > 2 ? NULL : pick(image + file_at(file), FILE_PART);
+
+    memset(out, 0, KATAM_SAVE_TREASURES);
+    if (part)
+        memcpy(out, part + CHECK + CHESTS, KATAM_SAVE_TREASURES);
+}
+
 static void write_head(uint8_t *image, unsigned unused, int last)
 {
     put16(image + CHECK, unused);

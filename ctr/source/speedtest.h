@@ -33,6 +33,8 @@ typedef struct {
     int heavy;                         // how many of heavy_name are there. scene(SPEED_SCENES + i) goes to them
     const char *heavy_name[SPEED_HEAVY]; // up to 10 letters
     void (*picture)(const AppPicture *); // converts a drawn frame for the screen; counts as part of the frame. May be NULL
+    void (*settle)(void);              // waits until the graphics chip is done with picture(). Never timed: in play nobody waits. May be NULL
+    void (*keep_caches)(bool on);      // picture() then writes back only the picture, not all memory, which empties the caches. May be NULL
     void (*picture_ticks)(uint32_t *convert, uint32_t *flush); // of the last picture(). May be NULL
     void (*wide_set)(bool on);         // app_wide_set() and app_picture(). NULL: a library without the wide view
     void (*get_picture)(AppPicture *);

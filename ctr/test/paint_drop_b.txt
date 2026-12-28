@@ -1,0 +1,14 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+400 SELECT
+401 wait room
+470 DOWN
+485 RIGHT
+500 A
+510 touch 160 215
+517 wait game
+700 shot game drop_b_game

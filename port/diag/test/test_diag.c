@@ -571,7 +571,9 @@ int main(int argc, char **argv)
     } else if (IS("slow")) {        /* 30 frames of 20 ms in which drawing takes 18 */
         start(0, 0);
         ses = toy_session(0);
+        diag_timer_start(DIAG_T_DRAW); port_sleep_ms(100); diag_timer_stop(DIAG_T_DRAW);    /* the menu */
         diag_session_start(&ses);
+        diag_timer_start(DIAG_T_NET); port_sleep_ms(100); diag_timer_stop(DIAG_T_NET);      /* and loading: not in a frame */
         uint32_t f = clock_frames(0, 420);
         for (int i = 0; i < 30; i++, f++) {
             diag_frame_begin(f);

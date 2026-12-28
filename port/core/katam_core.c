@@ -9,6 +9,8 @@
 #include "code_0800ECAC.h"
 #include "code_080332BC.h"
 #include "palette.h"
+#include "treasures.h"
+#include "collection_room.h"
 #include "port/dma.h"
 #include "port/backend.h"
 #include "port/port.h"
@@ -24,6 +26,9 @@ int __aeabi_idiv0(int unused) { return 0; }
 
 struct KatamSession gKatam;
 bool8 gKatamOriginalSearch; // tests only
+static struct Task *sRoom; // these two are set by KatamStartRoom(), which no snapshot is taken of
+static u8 sRoomColour;
+_Static_assert(sizeof(struct Treasures) == KATAM_TREASURES, "what the consoles tell each other");
 
 void KatamBoot(const uint8_t *sram, uint32_t len)
 {
@@ -63,14 +68,51 @@ void KatamStartMenu(void)
         UpdateSaveBufferByOffset(SAVE_BUFFER_TYPE_WORLD_PROPS, 0);
     }
     gSaveID = 0;
+    gUnk_0203ADE0 = -1; // no spray paint chosen, as in sub_08142018
     gKatam.menu = TRUE;
     sub_08138F68();
     gKatam.menu_begun = TRUE;
     gBldRegs.bldCnt = BLDCNT_TGT1_ALL | BLDCNT_EFFECT_DARKEN; // out of the black, not out of the white
 }
 
+void KatamStartRoom(const uint8_t treasures[KATAM_TREASURES], uint8_t slot, uint8_t colour)
+{
+    memset(&gKatam, 0, sizeof gKatam);
+    AwayWithEverything();
+    memcpy(&gTreasures, treasures, sizeof gTreasures);
+    gUnk_0203ADE0 = colour == KATAM_OWN_COLOUR ? -1 : colour;
+    gKatam.room = TRUE;
+    gKatam.local_slot = slot;
+    sRoomColour = colour;
+    sub_081434F8();
+    for (sRoom = gTasks; sRoom->priority != 0x1000 || !sRoom->main; sRoom++)
+        ;
+    gBldRegs.bldCnt = BLDCNT_TGT1_ALL | BLDCNT_EFFECT_DARKEN; // out of the black, not out of the white
+    gBldRegs.bldY = 0x10;
+}
+
+uint8_t KatamRoomColour(void) { return sRoomColour; }
+
+static void RoomFrame(void) // after each frame of it
+{
+    if (gBldRegs.bldCnt == (BLDCNT_TGT1_ALL | BLDCNT_EFFECT_LIGHTEN)) // B: it would now fade to white and go to the menu
+        gKatam.over = TRUE;
+    if (gKatam.over)
+        return;
+    // The game puts it into gUnk_0203ADE0 only when the spray is over, half a second after the Kirby shows it.
+    sRoomColour = ((struct Unk_081434F8 *)TaskGetStructPtr(sRoom))->unk1;
+    // The Kirby with the present colour is pink there if none was chosen. In this slot it is yellow, red or green then.
+    // This is how the room itself colours it, and in time for the picture of this frame.
+    if (gKatam.local_slot && sRoomColour == KATAM_OWN_COLOUR) {
+        struct Sprite sprite = { 0 };
+
+        SpriteInitNoPointer2(&sprite, 0, 0x7C0, 0x15, gKatam.local_slot, 0, 0xFF, 0x10, 0xA, -0x40, -0x40, 0);
+        memcpy((void *)(GBA_PLTT_BASE + 0x200 + 0xA * 0x20), &gObjPalette[0xA * 0x10], 0x20);
+    }
+}
+
 // What the lobby does once everybody is ready, minus the cable.
-void KatamStartSession(uint8_t player_mask, uint8_t local_slot, uint32_t seed)
+void KatamStartSession(uint8_t player_mask, uint8_t local_slot, uint32_t seed, const uint8_t colour[KATAM_PLAYERS])
 {
     u16 room[4], i;
     bool32 b[4];
@@ -98,7 +140,7 @@ void KatamStartSession(uint8_t player_mask, uint8_t local_slot, uint32_t seed)
         gAIKirbyState = AI_KIRBY_STATE_NORMAL;
 
     for (i = 0; i < 4; i++) {
-        gUnk_0203AD1C[i] = 0xFF; // default colours: a different one in each slot
+        gUnk_0203AD1C[i] = colour ? colour[i] : KATAM_OWN_COLOUR;
         sub_08002C98(i, &room[i], &b[i], pos[i]);
         if (player_mask >> i & 1) {
             people = i + 1;
@@ -151,7 +193,7 @@ void PortSessionOver(void)
 
 void PortTitle(void)
 {
-    gKatam.over = gKatam.online || gKatam.menu;
+    gKatam.over = gKatam.online || gKatam.menu || gKatam.room;
 }
 
 u8 PortMenuLeft(void)
@@ -200,6 +242,8 @@ void KatamFrame(const uint16_t keys[KATAM_PLAYERS], uint8_t cpu_mask, uint32_t f
     KatamGameLoopOnce();
     if (gKatam.online && gKatam.frame % 8 == 0 && !gInGameInterludeTask) // no menus with sprites of the local view
         PortSweep(0);
+    if (gKatam.room && !gKatam.over)
+        RoomFrame();
     PortVBlankEnd();
     PortRenderFrame();
     gKatam.frame++;

@@ -27,6 +27,10 @@ KatamSaveKind katam_save_files(const uint8_t image[KATAM_SAVE_SIZE], KatamSaveFi
 #define KATAM_SHARDS 8
 void katam_save_found(const uint8_t image[KATAM_SAVE_SIZE], int file, int *chests, int *shards);
 
+// All that a file has unlocked, as the game keeps it in gTreasures. All 0 if the file is not valid.
+#define KATAM_SAVE_TREASURES 36
+void katam_save_treasures(const uint8_t image[KATAM_SAVE_SIZE], int file, uint8_t out[KATAM_SAVE_TREASURES]);
+
 // Copies all progress of a file and makes dst_file the last one. Nothing else belongs to a file, and
 // nothing outside it depends on it. Every other byte of dst stays. A blank dst is formatted first, as the game does.
 // False, and dst unchanged: src file not used or not valid, dst BAD, or a number out of range.

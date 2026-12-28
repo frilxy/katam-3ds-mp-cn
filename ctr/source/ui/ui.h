@@ -15,7 +15,7 @@ typedef enum {
     UI_WINDOW, // `text` in a window, buttons below. progress >= 0: with a bar
     UI_ASK,    // the same as a question
     UI_NUMBER, // a question about `number`
-    UI_LOBBY,  // the players; `text` below them, or a bar with progress >= 0. Rows and buttons, or `below`
+    UI_LOBBY,  // the players; a bar with progress >= 0 or `alert` below them. Rows and buttons
     UI_PLAY,   // bottom screen during a game: players if there are any, `below` or `alert`, buttons. Another icon: another page
     UI_OVER,   // over the map during a game: a notice, and the question
     UI_BLACK,  // progress > 0: three dots, one of them lit
@@ -23,14 +23,15 @@ typedef enum {
 typedef enum { UI_ICON_GAME, UI_ICON_ONLINE, UI_ICON_SETTINGS, UI_ICON_NOTICE } UiIcon;
 
 #define UI_ROWS_MAX 6
-#define UI_BUTTONS 2
+#define UI_PAIR 2    // buttons side by side
+#define UI_BUTTONS 3 // and one as wide as both above them, not in UI_PLAY
 typedef struct {
     char label[28], value[24];
     bool name; // the label is what a player is called: in a field, as in the lobby
     bool dim;  // cannot be chosen
 } UiRow;
 typedef struct {
-    char key;       // A, B, S for START, or 0
+    char key;       // A, B, X, S for START, E for SELECT, or 0
     bool dim;       // cannot be used now
     char label[20]; // "" = no button
 } UiButton;
@@ -39,11 +40,12 @@ typedef struct {
     bool starts; // is the one who presses START
     char tag[MAP_TAG_MAX + 1];
     int16_t ping_ms; // -1 = not known
+    uint8_t colour;  // of the Kirby and the name, see name_colour()
 } UiPlayer;
 
 typedef struct { // a box over the middle of the bottom screen, whatever is there
     char text[40], line[48]; // line: small, what it means
-    UiButton answer[UI_BUTTONS];
+    UiButton answer[UI_PAIR];
     int cursor; // the answer with the star, -1: none
 } UiQuestion;
 
@@ -55,7 +57,7 @@ typedef struct { // set to 0 before filling it in: two views are compared as byt
     char title[40], text[256]; // title: of UI_TITLE, the version. text: with \f between two parts it is about a save, and its
                      // window has the same size and place whatever it says
     char help[72];   // one line at the foot of the top screen
-    char below[160]; // in a window on the bottom screen
+    char below[160]; // UI_PLAY and UI_OVER: in a window on the bottom screen
     char alert[200]; // something went wrong: at the foot of the top screen, in UI_PLAY instead of `below`
     UiRow row[UI_ROWS_MAX];
     UiButton button[UI_BUTTONS];
@@ -95,5 +97,8 @@ typedef struct {
     int count;
 } UiList;
 UiList ui_list(bool bottom);
+// For each picture before ui_update(): the colours of all small Kirbys, see name_colour(), and one bit for each player whose
+// Kirby is sprayed from this picture on, in UI_LOBBY. A spray that has not ended begins again.
+void ui_kirbys(const uint8_t colour[MAP_PLAYERS], unsigned sprayed);
 // Texel rows written since the last call; from == to means none.
 void ui_dirty(uint16_t from[UI_TEX_COUNT], uint16_t to[UI_TEX_COUNT]);

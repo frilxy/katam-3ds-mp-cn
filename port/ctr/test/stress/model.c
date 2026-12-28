@@ -72,6 +72,9 @@ static struct { uint32_t tag[16], stamp[16]; } l2[4096]; // 2 MB, 16 ways
 static uint32_t now4;
 static struct { uint32_t tag[2], last; } tlb[32];
 static uint64_t bus_free;
+// In a frame that starts with empty caches most lines come from the row of memory that the last one came from, which is faster than
+// the random reads above. Fitted to 2926 frames of a New 2DS XL, version 0.12.0: rest 0.13 ms a frame, 0.21 without the empty caches.
+static int in_game; static const uint32_t kSameRow = 35;
 
 static uint32_t from_l2(uint32_t line) { // cycles until the line is there
     if (!M.has_l2) return M.memory;
@@ -82,7 +85,9 @@ static uint32_t from_l2(uint32_t line) { // cycles until the line is there
     }
     l2miss++;
     l2[s].tag[old] = line; l2[s].stamp[old] = ++now4;
-    return M.memory;
+    static uint32_t row[8]; const uint32_t page = line >> 6; const int same = row[page & 7] == page; // 2 KB in each of 8 banks
+    row[page & 7] = page;
+    return in_game && same ? kSameRow : M.memory;
 }
 static void translate(uint32_t a) {
     static uint32_t micro; uint32_t p = a >> 12;
@@ -93,6 +98,11 @@ static void translate(uint32_t a) {
     if (tlb[s].tag[1] == p) { tlb[s].last = 1; return; }
     tlb[s].last ^= 1; tlb[s].tag[tlb[s].last] = p;
     tmiss++; cyc += M.walk;
+}
+// After every picture C3D_FrameEnd(0) has the system write back and empty the caches, the 2 MB of L2 included: the next refresh starts cold.
+static void flush_caches(void) {
+    memset(l1d, 0, sizeof l1d);
+    if (M.has_l2) memset(l2, 0, sizeof l2);
 }
 static uint64_t fn_c[60000], fn_n[60000], fn_i[60000], fn_d[60000], fn_calls[60000], fn_all[60000];
 static uint16_t fn_of[CODE_WORDS];
@@ -426,13 +436,13 @@ static void frame(uint32_t f, uint32_t flags) {
     }
     memcpy(mem + KEYS, guess_on ? (const void *)guessed : at[f], 8);
     timed = was;
-    call(F_frame, KEYS, at[f][8], flags, 0);
+    in_game = 1; call(F_frame, KEYS, at[f][8], flags, 0); in_game = 0;
     if (have && look) { uint64_t h = hash(); checked++; if (h != want) { printf("FAIL frame %u: state %016llx, the recording says %016llx\n", f, (unsigned long long)h, (unsigned long long)want); exit(1); } }
 }
 // From the model to a console in an online game: 41,800 frames of the logs of a New 2DS XL (three games, version 11, 2 and 3 players)
-// against the model in the same frames. Old: 335 frames of a single player's log and the speed test; its snapshots and replays while
+// against the model in the same frames; the game again from the log of version 0.12.0, see kSameRow. Old: 335 frames of a single player's log and the speed test; its snapshots and replays while
 // online are assumed. shell: what is not in the game library, that is the map, the upload, the network, the name tags.
-static const struct { double game, game_ms, convert, shell, save, load, replay; } kFit[2] = {{1.25, 0.30, 1.63, 0.73, 1.57, 1.42, 1.23}, {1.13, 0, 1.13, 0.95, 1.2, 1.2, 1.2}};
+static const struct { double game, game_ms, convert, shell, save, load, replay; } kFit[2] = {{1.27, 0, 1.63, 0.73, 1.28, 1.07, 1.20}, {1.13, 0, 1.13, 0.95, 1.2, 1.2, 1.2}};
 #define FITX(x) kFit[o_].x
 static double ms(uint64_t c) { return (double)c / (M.mhz * 1000.0); }
 static int more(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? 1 : x > y ? -1 : 0; }
@@ -477,7 +487,7 @@ static int late_game(uint32_t slot, uint32_t late, uint32_t from, uint32_t to, c
         int draw = timed && !(o_ && went && blank < 2); blank = draw ? 0 : blank + 1; // pacing.c: two in a row at most
         a = cyc; frame(i, draw ? 0 : timed ? 1 : 3); t += ms(cyc - a) * FITX(game) + FITX(game_ms);
         if (timed && !draw) t += FITX(shell);
-        if (draw) { a = cyc; call(F_convert, 0, 0, 0, 0); t += ms(cyc - a) * FITX(convert) + FITX(shell); }
+        if (draw) { a = cyc; call(F_convert, 0, 0, 0, 0); t += ms(cyc - a) * FITX(convert) + FITX(shell); flush_caches(); }
         state[i] = hash();
         if (in) { v[n++] = t; sum += t; if (t > worst) worst = t, worst_at = i; }
     }
@@ -539,7 +549,7 @@ int main(int argc, char **argv) {
         frame(i, 0);
         double all = ms(cyc - a) * FIT(game) + FIT(game_ms), draw = ms(fn_all[draw_fn] - d) * FIT(game), sound = ms(fn_all[mix_fn] - x) * FIT(game);
         if (watch_fn && ms(fn_all[watch_fn] - w) * FIT(game) > watch_ms) watch_ms = ms(fn_all[watch_fn] - w) * FIT(game), watch_at = i;
-        a = cyc; call(F_convert, 0, 0, 0, 0); double conv = ms(cyc - a) * FIT(convert) + FIT(shell);
+        a = cyc; call(F_convert, 0, 0, 0, 0); double conv = ms(cyc - a) * FIT(convert) + FIT(shell); flush_caches();
         timed = 0;
         if (states && i % 10 == 9) fprintf(states, "%u %llx\n", i, (unsigned long long)hash());
         if (!in) continue;

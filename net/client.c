@@ -5,6 +5,7 @@
 enum {
     HELLO_MS = 250,
     REQUEST_MS = 250,
+    CHOICE_MS = 100,            /* between two COLOURs or two TREASURES, new or repeated */
     PING_MS = 1000,
     QUIET_MS = 1000,            /* nothing heard for so long before the game, or no answer: ask... */
     PING_QUIET_MS = 250,        /* ...so often, so that the server learns a new address soon */
@@ -57,6 +58,8 @@ int kn_client_init(kn_client *c, const kn_client_config *cfg)
     c->cfg.tag[KN_TAG_MAX] = 0;
     c->state = KN_IDLE;
     c->slot = KN_SLOT_NONE;
+    c->colour = KN_COLOUR_OWN;
+    memset(c->start_colour, KN_COLOUR_OWN, sizeof c->start_colour);
     if (!cfg->save_buf || !cfg->send || !cfg->event || !kn_tag_valid(c->cfg.tag, strlen(c->cfg.tag)) ||
         cfg->max_rollback < 1 || cfg->max_rollback > KN_MAX_ROLLBACK)
         return -1;
@@ -75,6 +78,81 @@ int kn_client_join(kn_client *c, uint32_t nonce, uint32_t now)
     c->state = KN_JOINING;
     kn_client_update(c, now);
     return 0;
+}
+
+/* ---- choices in the lobby ---- */
+
+static int colour_known(const kn_client *c)
+{
+    return c->colour_seq == (c->have_lobby ? c->lobby.colour_seq[c->slot] : 0);
+}
+
+static int treasures_known(const kn_client *c)
+{
+    return c->treasures_seq == (c->have_lobby ? c->lobby.treasures_seq[c->slot] : 0);
+}
+
+static void send_choices(kn_client *c, uint32_t now)
+{
+    if (!is_connected(c) || c->state == KN_PLAYING)
+        return;
+    if (!treasures_known(c) && (!c->treasures_sent || now - c->treasures_at >= CHOICE_MS)) {
+        kn_msg m = new_msg(KN_TREASURES);
+        m.u.treasures.seq = c->treasures_seq;
+        m.u.treasures.present = c->has_treasures;
+        memcpy(m.u.treasures.data, c->treasures, sizeof c->treasures);
+        send_msg(c, &m);
+        c->treasures_sent = 1;
+        c->treasures_at = now;
+    }
+    if (!colour_known(c) && (!c->colour_sent || now - c->colour_at >= CHOICE_MS)) {
+        kn_msg m = new_msg(KN_COLOUR);
+        m.u.colour.seq = c->colour_seq;
+        m.u.colour.colour = c->colour;
+        send_msg(c, &m);
+        c->colour_sent = 1;
+        c->colour_at = now;
+    }
+}
+
+static int may_choose(const kn_client *c)
+{
+    return c->state == KN_JOINING || (is_connected(c) && c->state != KN_PLAYING);
+}
+
+static void count_up(uint16_t *seq)
+{
+    if (++*seq == 0)
+        *seq = 1;
+}
+
+void kn_client_set_treasures(kn_client *c, const uint8_t *treasures, uint32_t now)
+{
+    static const uint8_t none[KN_TREASURES_SIZE];
+    uint8_t has = treasures != NULL;
+    if (!has)
+        treasures = none;
+    if (!may_choose(c) || (has == c->has_treasures && !memcmp(c->treasures, treasures, sizeof c->treasures)))
+        return;
+    c->has_treasures = has;
+    memcpy(c->treasures, treasures, sizeof c->treasures);
+    count_up(&c->treasures_seq);
+    send_choices(c, now);
+}
+
+void kn_client_set_colour(kn_client *c, uint8_t colour, uint32_t now)
+{
+    if (colour >= KN_PAINTS)
+        colour = KN_COLOUR_OWN;
+    if (!may_choose(c) || colour == c->colour)
+        return;
+    int slot = kn_client_slot(c);
+    uint8_t before = kn_client_colour(c, slot);
+    c->colour = colour;
+    count_up(&c->colour_seq);
+    if (kn_client_colour(c, slot) != before)
+        c->colour_picks[slot]++;
+    send_choices(c, now);
 }
 
 /* ---- save transfer ---- */
@@ -228,6 +306,11 @@ static void on_lobby(kn_client *c, const kn_lobby_msg *l)
 {
     if (c->have_lobby && (int32_t)(l->seq - c->lobby.seq) <= 0)
         return;
+    for (int i = 0; i < KN_SLOTS && c->have_lobby; i++)     /* our own are counted when they are set */
+        if (i != c->slot && (c->lobby.present_mask & l->present_mask) >> i & 1 &&
+            strcmp(c->lobby.tags[i].text, l->tags[i].text) == 0 &&
+            (int16_t)(l->colour_seq[i] - c->lobby.colour_seq[i]) > 0 && l->colour[i] != c->lobby.colour[i])
+            c->colour_picks[i]++;
     c->lobby = *l;
     c->have_lobby = 1;
     if (l->desync_frame && l->state == KN_LOBBY_IN_GAME) {      /* we missed every DESYNC */
@@ -285,6 +368,7 @@ static void on_start(kn_client *c, const kn_msg *m, uint32_t now)
             return;
         c->game_id = m->u.start.game_id;
         c->player_mask = m->u.start.player_mask;
+        memcpy(c->start_colour, m->u.start.colour, sizeof c->start_colour);
         kn_event ev;
         memset(&ev, 0, sizeof ev);
         ev.type = KN_EV_START;
@@ -517,7 +601,9 @@ void kn_client_update(kn_client *c, uint32_t now)
             c->asked_at = now;
         }
     }
-    if (c->state == KN_REQUESTING && (!c->request_sent || now - c->last_request >= REQUEST_MS)) {
+    send_choices(c, now);
+    /* The server has to know our latest choices before the game can start with them. */
+    if (c->state == KN_REQUESTING && colour_known(c) && treasures_known(c) && (!c->request_sent || now - c->last_request >= REQUEST_MS)) {
         kn_msg m = new_msg(KN_START_REQ);
         m.u.start_req.save_len = c->save_len;
         m.u.start_req.save_crc32 = c->save_crc;
@@ -587,6 +673,36 @@ int kn_client_ping_ms(const kn_client *c, int slot)
         c->lobby.ping_ms[slot] == KN_PING_UNKNOWN)
         return -1;
     return c->lobby.ping_ms[slot];
+}
+
+const uint8_t *kn_client_treasures(const kn_client *c)
+{
+    if (!c->have_lobby)
+        return NULL;
+    if (c->lobby.leader_slot == c->slot && !treasures_known(c) && c->state != KN_PLAYING)
+        return c->has_treasures ? c->treasures : NULL;
+    return c->lobby.has_treasures ? c->lobby.treasures : NULL;
+}
+
+uint8_t kn_client_colour(const kn_client *c, int slot)
+{
+    if (slot < 0 || slot >= KN_SLOTS)
+        return KN_COLOUR_OWN;
+    if (c->state == KN_PLAYING)
+        return c->start_colour[slot];
+    if (!c->have_lobby || !(c->lobby.present_mask >> slot & 1))
+        return KN_COLOUR_OWN;
+    int own = slot == c->slot && !colour_known(c);
+    if (!own && !(c->lobby.leader_slot == c->slot && !treasures_known(c)))
+        return c->lobby.colour[slot];
+    uint8_t colour = own ? c->colour : c->lobby.colour[slot];
+    const uint8_t *treasures = kn_client_treasures(c);
+    return treasures && kn_has_paint(treasures, colour) ? colour : KN_COLOUR_OWN;
+}
+
+uint8_t kn_client_colour_picks(const kn_client *c, int slot)
+{
+    return slot >= 0 && slot < KN_SLOTS ? c->colour_picks[slot] : 0;
 }
 
 const char *kn_client_tag(const kn_client *c, int slot)

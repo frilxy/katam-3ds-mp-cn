@@ -100,7 +100,9 @@ static void Boot(void)
 {
     KatamBoot(sInit.sram, CTR_SRAM_SIZE);
     if (sInit.online)
-        KatamStartSession(sInit.player_mask, sInit.local_slot, sInit.seed);
+        KatamStartSession(sInit.player_mask, sInit.local_slot, sInit.seed, sInit.colour);
+    else if (sInit.treasures)
+        KatamStartRoom(sInit.treasures, sInit.local_slot, sInit.colour ? sInit.colour[sInit.local_slot] : APP_OWN_COLOUR);
     else if (sInit.one_file)
         KatamStartMenu();
 }
@@ -181,7 +183,7 @@ bool app_init(const AppInit *in, char *err, size_t err_size)
     diag_second_stack(sStack, sizeof sStack);
     gCtrMix = false; // booting makes no sound, also when an earlier game left this on
     OnGameStack(Boot);
-    sInit.rom = sInit.sram = NULL; // not ours to keep
+    sInit.rom = sInit.sram = sInit.colour = sInit.treasures = NULL; // not ours to keep
     CtrCleanZeroPage();
     sRunning = true;
     return true;
@@ -455,6 +457,7 @@ void app_state_load(const void *src)
 
 uint64_t app_state_hash(void) { return KatamStateHash(NULL); }
 bool app_session_over(void) { return KatamSessionOver(); }
+uint8_t app_room_colour(void) { return KatamRoomColour(); }
 
 // ---- What the shared platform code asks of its host --------------------------------------------
 

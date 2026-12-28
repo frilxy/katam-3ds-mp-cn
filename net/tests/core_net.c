@@ -45,10 +45,11 @@ static void r_send(void *user, uint64_t addr, const uint8_t *d, size_t n) { (voi
 uint8_t *net_io(void) { return io; }
 int net_slots(int who) { return kn_rb_slots_needed(&S[who].rb.cfg); }
 
+/* limit: how far it can go back, 0 = the default; + 100 * the limit that the others hear of, 0 = the same */
 int net_join(int who, uint32_t nonce, uint32_t now, int limit)
 {
-    kn_session_config sc = { .game = { g_save, g_load, g_advance, g_checksum, (void *)(intptr_t)who }, .start = g_start, .max_rollback = (uint8_t)limit,
-                             .trace = g_trace, .trace_user = (void *)(intptr_t)who };
+    kn_session_config sc = { .game = { g_save, g_load, g_advance, g_checksum, (void *)(intptr_t)who }, .start = g_start, .max_rollback = (uint8_t)(limit % 100),
+                             .told_rollback = (uint8_t)(limit / 100), .trace = g_trace, .trace_user = (void *)(intptr_t)who };
     kn_client_config cc = { .save_buf = save_buf[who], .send = c_send, .send_user = (void *)(intptr_t)who };
     snprintf(cc.tag, sizeof cc.tag, "P%d", who + 1);
     if (kn_session_init(&S[who], &sc, &cc)) return -1;

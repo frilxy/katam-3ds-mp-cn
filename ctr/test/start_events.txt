@@ -11,7 +11,7 @@
 529 shot game after_events
 539 hold ZL+ZR+START+SELECT
 543 hold -
-559 touch 175 225
+559 touch door
 599 touch 95 145
 609 wait saves
 619 B

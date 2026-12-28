@@ -4,6 +4,7 @@
 // moment, also as if HOME or sleep came. Then the measuring page, which on its own ends with "No other console".
 // With 3ds/katam/uds_page.txt on the card only the page: for two of them.
 #include "../source/console/input.h"
+#include "diag.h"
 #include "../source/console/platform.h"
 #include "../source/console/uds_link.h"
 #include "../source/console/uds_sys.h"
@@ -18,6 +19,7 @@
 
 // What the rest of the program would do
 static bool sockets;
+void diag_event(enum diag_event e, int32_t a, int32_t b, const char *text) { (void)e, (void)a, (void)b, (void)text; }
 bool platform_is_new3ds(void) { bool is = false; return R_SUCCEEDED(APT_CheckNew3DS(&is)) && is; }
 u64 platform_ms(void) { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000); }
 bool network_used(unsigned user) { return user == NET_FOR_LINK && sockets; }
@@ -80,7 +82,7 @@ static void pictures(void) {
         "2 of 3\n\nPress HOME, wait 3 seconds and come back.",
         "3 of 3\n\nClose this lid again for 5 seconds.",
         "Now look at the other console.",
-        "There and back: 133 ms, 99% 150 ms\nBy a thread: 25.5 ms, 99% 37.5 ms\nLost: 10.0% from the host, 10.0% to it\nHost of four: 0.92 ms a refresh (MUCH)\n"
+        "There and back: 133 ms, 99% 150 ms\nBy a thread: 25.5 ms, 99% 37.5 ms\nLost: 10.0% from the host, 10.0% to it\nGame slower: host 0.92 ms, guest 1.96\n"
         "Losses from 180 frames a second on\nLid not done, HOME not done, asleep not done",
         "Can't use local wireless. Is wireless switched on? (C8A113EA)",
     };

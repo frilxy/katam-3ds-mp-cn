@@ -60,6 +60,11 @@ int kn_tag_valid(const char *t, size_t len)
     return 1;
 }
 
+int kn_has_paint(const uint8_t treasures[KN_TREASURES_SIZE], uint8_t colour)
+{
+    return colour < KN_PAINTS && (treasures[20 + colour / 8] >> (colour % 8) & 1);
+}
+
 uint32_t kn_crc32(const uint8_t *data, size_t len)
 {
     static const uint32_t nibble[16] = {
@@ -96,13 +101,13 @@ static size_t body_size(unsigned type)
     case KN_HELLO:      return KN_HELLO_MIN - KN_HEADER_SIZE;
     case KN_WELCOME:    return 6;
     case KN_REFUSE:     return 6 + KN_TEXT_MAX;
-    case KN_LOBBY:      return 8 + KN_SLOTS * (1 + KN_TAG_MAX + 2) + 4;
+    case KN_LOBBY:      return 8 + KN_SLOTS * (1 + KN_TAG_MAX + 2) + 4 + KN_SLOTS * 5 + 1 + KN_TREASURES_SIZE;
     case KN_PING:
     case KN_PONG:       return 4;
     case KN_START_REQ:  return 8;
     case KN_SAVE_CHUNK: return 14;
     case KN_SAVE_ACK:   return 4 + KN_BITMAP_SIZE;
-    case KN_START:      return 16 + KN_SLOTS;
+    case KN_START:      return 16 + 2 * KN_SLOTS;
     case KN_START_ACK:  return 4;
     case KN_INPUT:      return 26;
     case KN_DROP:       return 15;
@@ -111,6 +116,8 @@ static size_t body_size(unsigned type)
     case KN_DESYNC:     return 12 + 8 * KN_SLOTS;
     case KN_BYE:        return 1;
     case KN_INPUTS:     return 5;
+    case KN_COLOUR:     return 3;
+    case KN_TREASURES:  return 3 + KN_TREASURES_SIZE;
     default:            return 0;
     }
 }
@@ -178,6 +185,7 @@ static int get_tag(const uint8_t **p, kn_tag *t, int may_be_empty)
     return t->len ? kn_tag_valid(t->text, t->len) : may_be_empty;
 }
 
+static int colour_ok(uint8_t colour) { return colour < KN_PAINTS || colour == KN_COLOUR_OWN; }
 static int limit_ok(uint8_t frames) { return frames >= 1 && frames <= KN_MAX_ROLLBACK; }
 
 kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
@@ -249,6 +257,19 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
         for (int i = 0; i < KN_SLOTS; i++)
             m->u.lobby.ping_ms[i] = GET16(&p);
         m->u.lobby.desync_frame = GET32(&p);
+        for (int i = 0; i < KN_SLOTS; i++) {
+            m->u.lobby.colour[i] = GET8(&p);
+            if (!colour_ok(m->u.lobby.colour[i]))
+                return KN_ERR_FIELD;
+        }
+        for (int i = 0; i < KN_SLOTS; i++)
+            m->u.lobby.colour_seq[i] = GET16(&p);
+        for (int i = 0; i < KN_SLOTS; i++)
+            m->u.lobby.treasures_seq[i] = GET16(&p);
+        m->u.lobby.has_treasures = GET8(&p);
+        if (m->u.lobby.has_treasures > 1)
+            return KN_ERR_FIELD;
+        get_bytes(&p, m->u.lobby.treasures, KN_TREASURES_SIZE);
         break;
     case KN_PING:
     case KN_PONG:
@@ -290,6 +311,10 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
         get_bytes(&p, m->u.start.max_rollback, KN_SLOTS);
         for (int i = 0; i < KN_SLOTS; i++)
             if (m->u.start.player_mask >> i & 1 ? !limit_ok(m->u.start.max_rollback[i]) : m->u.start.max_rollback[i] != 0)
+                return KN_ERR_FIELD;
+        get_bytes(&p, m->u.start.colour, KN_SLOTS);
+        for (int i = 0; i < KN_SLOTS; i++)
+            if (m->u.start.player_mask >> i & 1 ? !colour_ok(m->u.start.colour[i]) : m->u.start.colour[i] != KN_COLOUR_OWN)
                 return KN_ERR_FIELD;
         break;
     case KN_START_ACK:
@@ -366,6 +391,17 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len)
         break;
     case KN_BYE:
         m->u.bye.reason = GET8(&p);
+        break;
+    case KN_COLOUR:
+        m->u.colour.seq = GET16(&p);
+        m->u.colour.colour = GET8(&p);
+        break;
+    case KN_TREASURES:
+        m->u.treasures.seq = GET16(&p);
+        m->u.treasures.present = GET8(&p);
+        if (m->u.treasures.present > 1)
+            return KN_ERR_FIELD;
+        get_bytes(&p, m->u.treasures.data, KN_TREASURES_SIZE);
         break;
     }
     return m->version == KN_VERSION ? KN_OK : KN_ERR_VERSION;
@@ -477,6 +513,13 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap)
         for (int i = 0; i < KN_SLOTS; i++)
             put(&p, m->u.lobby.ping_ms[i], 2);
         put(&p, m->u.lobby.desync_frame, 4);
+        put_bytes(&p, m->u.lobby.colour, KN_SLOTS);
+        for (int i = 0; i < KN_SLOTS; i++)
+            put(&p, m->u.lobby.colour_seq[i], 2);
+        for (int i = 0; i < KN_SLOTS; i++)
+            put(&p, m->u.lobby.treasures_seq[i], 2);
+        put(&p, m->u.lobby.has_treasures, 1);
+        put_bytes(&p, m->u.lobby.treasures, KN_TREASURES_SIZE);
         break;
     case KN_PING:
     case KN_PONG:
@@ -506,6 +549,7 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap)
         put_zero(&p, 3);
         put(&p, m->u.start.save_crc32, 4);
         put_bytes(&p, m->u.start.max_rollback, KN_SLOTS);
+        put_bytes(&p, m->u.start.colour, KN_SLOTS);
         break;
     case KN_START_ACK:
         put(&p, m->u.start_ack.game_id, 4);
@@ -551,6 +595,15 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap)
         break;
     case KN_BYE:
         put(&p, m->u.bye.reason, 1);
+        break;
+    case KN_COLOUR:
+        put(&p, m->u.colour.seq, 2);
+        put(&p, m->u.colour.colour, 1);
+        break;
+    case KN_TREASURES:
+        put(&p, m->u.treasures.seq, 2);
+        put(&p, m->u.treasures.present, 1);
+        put_bytes(&p, m->u.treasures.data, KN_TREASURES_SIZE);
         break;
     }
 

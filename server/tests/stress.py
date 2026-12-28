@@ -39,7 +39,7 @@ QUEUE_UP, QUEUE_DOWN = 60, 1200         # packets that wait in front of a radio
 
 
 def load_library():
-    folder = os.path.join(ROOT, "build", "net")
+    folder = BUILD_DIR
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "consoles.so")
     headers = [os.path.join(NET, name) for name in os.listdir(NET) if name.endswith(".h")]
@@ -63,9 +63,10 @@ class Console:
     """
 
     def __init__(self, delay=25, jitter=0, loss=0.0, radio=None, gone=None, still=None, speed=1.0,
-                 limit=12, leaves=None, vanishes=None, moves=(), deaf=None, way=None):
+                 limit=12, told=0, leaves=None, vanishes=None, moves=(), deaf=None, way=None):
         self.delay, self.jitter, self.loss, self.radio = delay, jitter, loss, radio
         self.gone, self.still, self.speed, self.limit = gone, still, speed, limit
+        self.told = told                # the limit that the others hear of, 0 = the same
         self.leaves, self.vanishes, self.moves, self.deaf = leaves, vanishes, list(moves), deaf
         self.way = way
         self.up, self.down = collections.deque(), collections.deque()       # on the wire
@@ -96,7 +97,7 @@ class Game:
         for i, c in enumerate(consoles):
             c.number, c.addr = i, ("10.0.0.%d" % (i + 1), 1000)
             c.next_tick = 1.0 + 40 * i
-            assert self.lib.cs_open(i, c.limit, self.clock()) == 0
+            assert self.lib.cs_open(i, c.limit, c.told, self.clock()) == 0
 
     def clock(self):
         return (CLOCK + int(self.now)) & 0xFFFFFFFF
@@ -395,16 +396,19 @@ def routes(r, long):
             "for good": lambda t: 130 if t > 5 else 0}
     seconds, brake = 60 if long else 35, ks.Forwarding.judge
     for what, way in ways.items():
-        for n, limit in ((2, 12), (3, 12), (2, 4), (3, 4)):
+        for n, limit, told in ((2, 12, 0), (3, 12, 0), (2, 4, 0), (3, 4, 0), (2, 8, 4), (3, 8, 4)):
             def play():
                 return Game([Console(delay=15, jitter=4, way=way)]
-                            + others(n - 1, 20, jitter=4, limit=limit)).play(seconds)
+                            + others(n - 1, 20, jitter=4, limit=limit, told=told)).play(seconds)
             try:                        # the same game if nothing is ever held back
                 ks.Forwarding.judge = lambda self, late, took, now: None
                 best = play().fps(5)
             finally:
                 ks.Forwarding.judge = brake
-            r.game("%s, %d players, limit %d" % (what, n, limit), play(), fps=best - 1, during=(5, None))
+            # The longer way is just beyond 8 frames. The game is not at full speed then, and the server takes that
+            # for a jam until it has seen a few answers: about 2 fps, with or without a told limit.
+            r.game("%s, %d players, limit %d" % (what, n, limit), play(), fps=best - (3 if limit == 8 else 1),
+                   during=(5, None))
             r.lines[-1] += ", %.1f without the brake" % best
 
 
@@ -450,7 +454,7 @@ def heavy(r, long):
 @scenario()
 def slow_console(r, long):
     """One console runs at half speed for the whole game: the others follow it evenly."""
-    g = Game([Console(speed=.5, limit=4)] + others(2)).play(30)
+    g = Game([Console(speed=.5, limit=8, told=4)] + others(2)).play(30)
     r.game("30 ticks a second", g, fps=27, during=(3, None), standstill=.6)
 
 
@@ -683,6 +687,8 @@ def random_links(r, long):
                 # Some come back with a new address, as after a new socket. Local wireless has none.
                 moves=[start + length * rng.random()] if bad and rng.random() < .5 and not HOST else (),
                 limit=rng.choice([4, 6, 12, 12, 12])))
+            if players[-1].limit == 6:  # an Old 3DS
+                players[-1].limit, players[-1].told = 8, 4
         g = Game(players, seed).play(40)
         slowest = sum(sorted((c.delay + c.jitter / 2 for c in players))[-2:])
         limit = min(c.limit for c in players)

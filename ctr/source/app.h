@@ -19,6 +19,8 @@
 #define APP_PLAYERS 4
 #define APP_FB_W 240
 #define APP_FB_H 160
+#define APP_OWN_COLOUR 0xFF // of a Kirby: the one that its slot has without a spray paint
+#define APP_TREASURES 36    // bytes of what a save has unlocked, as the game keeps it
 #define APP_KEYS_MASK 0x3FF // GBA KEYINPUT order, 1 = pressed: A B Sel Start R L U D RB LB
 
 enum {
@@ -37,6 +39,9 @@ typedef struct {
     bool online;
     bool one_file; // offline: sram holds one game, in its first file. Begins behind the page with the files, and is over
                    // (app_session_over) when the game would go back there or to the title screen
+    const uint8_t *colour; // online: of the Kirby in each slot, 0..13 as the game counts them, or APP_OWN_COLOUR. NULL: their own
+    const uint8_t *treasures; // offline: only the collection room, with these APP_TREASURES. It is for local_slot, who has
+                              // colour[local_slot], and over (app_session_over) when the player leaves it. See app_room_colour()
 } AppInit;
 
 typedef struct {
@@ -83,6 +88,8 @@ const uint8_t *app_sram(void);
 uint32_t app_sram_version(void) __attribute__((weak));
 // Online: the game has reached its end and only its own menus would follow. Part of the state, so it can be rolled back.
 bool app_session_over(void) __attribute__((weak));
+// In the collection room: the colour that was chosen last. Weak: a game library without it has no such room either.
+uint8_t app_room_colour(void) __attribute__((weak));
 
 // Whole simulation state, for rollback. The size is constant after app_init().
 size_t app_state_size(void);
@@ -94,7 +101,7 @@ uint64_t app_state_hash(void); // leaves out anything that may differ per consol
 
 // Music and sounds for the menus, from the ROM. Uses the game's own sound driver and memory: only before
 // app_init() and after app_exit(), and never at the same time as another function above. One thread at a time.
-typedef enum { MENU_MUSIC, MENU_CURSOR, MENU_OK, MENU_BACK, MENU_ERROR, MENU_JOIN, MENU_START, MENU_SOUNDS } MenuSound;
+typedef enum { MENU_MUSIC, MENU_CURSOR, MENU_OK, MENU_BACK, MENU_ERROR, MENU_JOIN, MENU_START, MENU_SPRAY, MENU_SOUNDS } MenuSound;
 bool app_menu_sound_begin(const uint8_t *rom, size_t rom_size) __attribute__((weak)); // false: there is none
 void app_menu_sound_play(MenuSound s) __attribute__((weak)); // from its start; what played before is cut off
 // The next game frame of it, as app_audio(), at app_audio_rate(). 0: the sound is over. The music never is.

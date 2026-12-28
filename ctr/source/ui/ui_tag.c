@@ -7,7 +7,7 @@ enum { ROW_SMALL = 12, ROW_LARGE = 18, POINT_W = 7, POINT_H = 5, KIRBY_H = 22 };
 
 static uint16_t *texels;
 static char shown[4][NAMETAG_MAX + 1];
-static uint8_t width[4][2];
+static uint8_t width[4][2], paint[4];
 
 static Box place(int slot, int large) {
     return large ? (Box){0, 4 * ROW_SMALL + slot * ROW_LARGE, 160, ROW_LARGE} : (Box){0, slot * ROW_SMALL, 160, ROW_SMALL};
@@ -30,31 +30,40 @@ static void clear(Box b) {
 static uint16_t colour(int slot) {
     // The red of the player lists is too dark for letters one pixel wide over a cave.
     static const uint8_t red[3] = {255, 128, 100};
-    const uint8_t *c = slot == 2 ? red : player_colour[slot];
+    const uint8_t *c = name_colour(slot, paint[slot]);
+    if (c == name_colour(2, 0xFF)) c = red;
     return RGB5(c[0] >> 3, c[1] >> 3, c[2] >> 3);
 }
 
-void tag_init(uint16_t *t) {
+static void draw_pointer(int slot) {
     static const char down[POINT_H][POINT_W + 1] = {"#######", "#ooooo#", ".#ooo#.", "..#o#..", "...#..."};
+    for (int up = 0; up < 2; up++)
+        for (int y = 0; y < POINT_H; y++)
+            for (int x = 0; x < POINT_W; x++) {
+                char c = down[up ? POINT_H - 1 - y : y][x];
+                if (c != '.') dot(pointer(slot, up).x + x, pointer(slot, up).y + y, c == '#' ? EDGE : colour(slot));
+            }
+}
+
+void tag_init(uint16_t *t) {
     texels = t;
     memset(texels, 0, 2 * TAG_TEX_W * TAG_TEX_H);
     memset(shown, 0, sizeof shown);
     memset(width, 0, sizeof width);
-    for (int s = 0; s < 4; s++)
-        for (int up = 0; up < 2; up++)
-            for (int y = 0; y < POINT_H; y++)
-                for (int x = 0; x < POINT_W; x++) {
-                    char c = down[up ? POINT_H - 1 - y : y][x];
-                    if (c != '.') dot(pointer(s, up).x + x, pointer(s, up).y + y, c == '#' ? EDGE : colour(s));
-                }
+    memset(paint, 0xFF, sizeof paint);
+    for (int s = 0; s < 4; s++) draw_pointer(s);
 }
 
-bool tag_set(const char *const tag[4]) {
+bool tag_set(const char *const tag[4], const uint8_t paints[4]) {
     bool any = false;
     for (int s = 0; s < 4; s++) {
         const char *t = tag[s] ? tag[s] : "";
-        if (!strncmp(t, shown[s], NAMETAG_MAX)) continue;
+        const uint8_t p = paints ? paints[s] : 0xFF;
+        const bool painted = p != paint[s];
+        if (!painted && !strncmp(t, shown[s], NAMETAG_MAX)) continue;
         any = true;
+        paint[s] = p;
+        if (painted) draw_pointer(s);
         strncpy(shown[s], t, NAMETAG_MAX);
         for (int large = 0; large < 2; large++) {
             Box b = place(s, large);

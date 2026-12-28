@@ -22,7 +22,7 @@ bool netaddr_parse(const char *text, NetAddr *out, const char **why) {
     uint32_t v;
     const char *p = text;
     while (*p == ' ') p++;
-    *why = "It has to look like 203.0.113.5 or 203.0.113.5:27885.";
+    *why = "Enter it like 203.0.113.5.";
     for (int i = 0; i < 4; i++) {
         if (i && *p++ != '.') return false;
         if (!number(&p, 3, 255, &v)) return false;
@@ -31,7 +31,7 @@ bool netaddr_parse(const char *text, NetAddr *out, const char **why) {
     if (*p == ':') {
         p++;
         if (!number(&p, 5, 65535, &v) || v == 0) {
-            *why = "The number after the colon goes from 1 to 65535.";
+            *why = "The port goes up to 65535.";
             return false;
         }
         a.port = (uint16_t)v;
@@ -39,7 +39,7 @@ bool netaddr_parse(const char *text, NetAddr *out, const char **why) {
     while (*p == ' ') p++;
     if (*p) return false;
     if (a.ip[0] == 0 || a.ip[0] >= 224) {
-        *why = "That address can't be right. Ask the host again.";
+        *why = "That address can't be right.";
         return false;
     }
     *out = a;

@@ -15,7 +15,7 @@
 125 shot game local_plays
 130 hold ZL+ZR+START+SELECT
 134 hold -
-145 touch 175 225
+145 touch door
 165 shot game local_leave
 175 touch 95 145
 185 wait local

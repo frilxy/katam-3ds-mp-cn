@@ -67,6 +67,12 @@ async function ends(what, sram, keys, check) {
 
 (async () => {
     const some = S.image([S.visited(100)]), P = await S.program();
+    { // no paint is chosen, as after the original's own menu: the collection room compares with it
+        const a = await short(null), b = await long(null);
+        until(a, () => state(a) === INTERACTIVE);
+        const [x, y] = [a, b].map((c) => c.u16(0x0203ADE0) << 16 >> 16);
+        say(x === -1 && y === -1, `spray paint before the first choice: ${x}, through the title screen ${y}`);
+    }
     await same('a new save', null);
     await same('a save in play', some);
     await same('a save in the tutorial', S.image([S.story(100)]));

@@ -56,7 +56,7 @@ int NodeWarp(int slot, int room, int x, int y)
 #include "malloc_ewram.h"
 #include "malloc_vram.h"
 #include "functions.h"
-void NodeLink(int people, int slot, u32 seed, int mode)
+void NodeLink(int people, int slot, u32 seed, int mode, u32 colours)
 {
     static u16 room[4];
     static bool32 b[4];
@@ -77,7 +77,7 @@ void NodeLink(int people, int slot, u32 seed, int mode)
     ClearSaveBuffer(SAVE_BUFFER_TYPE_WORLD_PROPS);
     gAIKirbyState = AI_KIRBY_STATE_NORMAL;
     for (i = 0; i < 4; i++) {
-        gUnk_0203AD1C[i] = 0xFF;
+        gUnk_0203AD1C[i] = colours >> 8 * i;
         sub_08002C98(i, &room[i], &b[i], pos[i]);
     }
     gRngVal = seed;

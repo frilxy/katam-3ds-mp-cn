@@ -8,6 +8,7 @@
 static void begin(UiView *v, UiKind kind, UiIcon icon, const char *title) {
     memset(v, 0, sizeof *v);
     v->kind = kind, v->icon = icon, v->progress = -1, v->number = -1;
+    for (int i = 0; i < APP_PLAYERS; i++) v->player[i].colour = NIF_OWN_COLOUR;
     SET(title, "%s", title);
 }
 
@@ -44,22 +45,18 @@ static void main_menu(UiView *v, const char *version) {
     button(v, 0, 'S', "Quit", false);
 }
 
-static void multi(UiView *v, int cursor) {
-    static const char *const text[] = {"One of you has to run the server.", "For players in the same room. No internet needed.", ""};
+static void multi(UiView *v) {
     begin(v, UI_ROWS, UI_ICON_ONLINE, "Multiplayer");
     row(v, "INTERNET", "");
     row(v, "LOCAL PLAY", "");
     row(v, "BACK", "");
-    SET(text, "%s", text[cursor]);
 }
 
-static void local(UiView *v, int cursor) {
-    static const char *const text[] = {"You pick the save, the others join.", "Play on someone else's save.", ""};
+static void local(UiView *v) {
     begin(v, UI_ROWS, UI_ICON_ONLINE, "Local play");
     row(v, "HOST A GAME", "");
     row(v, "JOIN A GAME", "");
     row(v, "BACK", "");
-    SET(text, "%s", text[cursor]);
 }
 
 static void nearby(UiView *v, const Menu *m) {
@@ -82,12 +79,11 @@ static void connecting(UiView *v, const Menu *m, const Config *cfg) {
     button(v, 0, 'B', "Cancel", false);
 }
 
-static void online(UiView *v, const Config *cfg, int cursor) {
+static void online(UiView *v, const Config *cfg) {
     begin(v, UI_ROWS, UI_ICON_ONLINE, "Internet");
     row(v, cfg->server[0] ? "JOIN" : "ENTER ADDRESS", cfg->server);
     if (cfg->server[0]) row(v, "EDIT ADDRESS", "");
     row(v, "BACK", "");
-    if (cursor == v->rows - 2) SET(text, "Ask the host for the address."); // to enter or to edit it
 }
 
 static void save_row(UiView *v, const char *name, const SaveEntry *e) { // e NULL: not a save
@@ -161,26 +157,13 @@ static void lobby(UiView *v, const Menu *m, const UiState *s) {
     if (m->host) {
         const SaveEntry *e = menu_chosen(m);
         save_row(v, e ? e->name : unchosen ? "CHOOSE SAVE" : "NEW SAVE", e);
-    } else {
-        if (l->leader_slot >= 0 && l->player[l->leader_slot].present)
-            SET(text, "Playing on %s's save.", l->player[l->leader_slot].tag);
-        if (m->way == NIF_INTERNET) SET(below, "Server: %s", s->cfg->server);
     }
     button(v, 0, 'S', "Begin", !l->can_start || starting);
     button(v, 1, 'B', "Leave", false);
+    button(v, 2, 'E', "Collection", !m->room || starting);
 }
 
-static void settings(UiView *v, const UiState *s, int cursor) {
-    static const char *const text[] = {
-        "Shown above your Kirby in multiplayer.",
-        NULL,
-        "Only for testing.",
-        "Checks if this console is fast enough for online play. Takes about two minutes.",
-        "Unofficial fan project. Contains no game data."};
-    static const char *const picture[] = {
-        [PICTURE_WIDE] = "Fills the screen and shows more of the room.",
-        [PICTURE_BIG] = "The original view, enlarged.",
-        [PICTURE_SMALL] = "The original view and size."};
+static void settings(UiView *v, const UiState *s) {
     const Config *cfg = s->cfg;
     begin(v, UI_ROWS, UI_ICON_SETTINGS, "Settings");
     row(v, "NAME", cfg->tag[0] ? cfg->tag : "Not set");
@@ -188,26 +171,22 @@ static void settings(UiView *v, const UiState *s, int cursor) {
     row(v, "DEBUG", cfg->mac_link ? "On" : "Off");
     row(v, "SPEED TEST", "");
     row(v, "BACK", "");
-    SET(text, "%s", cursor == 1 ? picture[cfg->picture] : text[cursor]);
     SET(help, "%s", s->version ? s->version : "");
 }
 
-static void debug_link(UiView *v, const UiState *s, int cursor) {
+static void debug_link(UiView *v, const UiState *s) {
     begin(v, UI_ROWS, UI_ICON_SETTINGS, "Debug");
     row(v, "DEBUG LINK", s->cfg->mac_link ? "On" : "Off");
     if (s->cfg->mac_link) row(v, "FORGET COMPUTER", "");
     row(v, "WIRELESS TEST", "");
     row(v, "BACK", "");
-    const bool test = cursor == v->rows - 2;
-    if (test) SET(text, "Start it on two consoles.");
-    else if (!strcmp(s->link, "Off") || !strncmp(s->link, "Looking for", 11)) SET(text, "Sends logs to your computer.\nRun devlink.py pair there first.");
-    else SET(text, "%s", s->link);
+    if (strcmp(s->link, "Off")) SET(text, "%s", s->link); // the row says so already
 }
 
 void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     int cursor = m->cursor;
     if (s->number >= 0) {
-        begin(v, UI_NUMBER, UI_ICON_NOTICE, "Pair with this computer?");
+        begin(v, UI_NUMBER, UI_ICON_NOTICE, "Pairing");
         v->number = s->number;
         SET(text, "Does the computer show this number?");
         button(v, 0, 'A', "Yes", s->number_early);
@@ -216,17 +195,17 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     }
     switch (m->screen) {
     case SCR_MAIN: case SCR_GAME: main_menu(v, s->version); break;
-    case SCR_MULTI: multi(v, cursor < 3 ? cursor : 0); break;
-    case SCR_ONLINE: online(v, s->cfg, cursor); break;
-    case SCR_LOCAL: local(v, cursor < 3 ? cursor : 0); break;
+    case SCR_MULTI: multi(v); break;
+    case SCR_ONLINE: online(v, s->cfg); break;
+    case SCR_LOCAL: local(v); break;
     case SCR_NEAR: nearby(v, m); break;
     case SCR_CONNECTING: connecting(v, m, s->cfg); break;
-    case SCR_LOBBY: lobby(v, m, s); cursor = 0; break;
-    case SCR_SETTINGS: settings(v, s, cursor < 5 ? cursor : 0); break;
-    case SCR_LINK: debug_link(v, s, cursor); break;
+    case SCR_LOBBY: case SCR_ROOM: lobby(v, m, s); cursor = 0; break;
+    case SCR_SETTINGS: settings(v, s); break;
+    case SCR_LINK: debug_link(v, s); break;
     case SCR_FORGET:
-        begin(v, UI_ASK, UI_ICON_NOTICE, "Forget computer?");
-        SET(text, "You'll have to pair again.");
+        begin(v, UI_ASK, UI_ICON_SETTINGS, "Debug");
+        SET(text, "Forget this computer?");
         button(v, 0, 'A', "Forget", false);
         button(v, 1, 'B', "Keep", false);
         break;
@@ -240,7 +219,6 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     }
     v->cursor = cursor;
     if (s->alert) SET(alert, "%s", s->alert);
-    if (v->kind == UI_LOBBY && v->alert[0]) v->text[0] = 0; // they share the place
 }
 
 void ui_page(UiView *v, const char *title, const char *text, const char *a, const char *b) {
@@ -282,6 +260,7 @@ void ui_over(UiView *v, const UiOver *o) {
         const int i = o->waiting - 1;
         SET(before, "Waiting for");
         SET(player[i].tag, "%s", o->lobby->player[i].tag);
+        v->player[i].colour = o->lobby->player[i].colour;
         SET(news[i], "...");
     }
     if (o->waiting) return;
@@ -292,6 +271,7 @@ void ui_over(UiView *v, const UiOver *o) {
         const NifPlayer *p = &o->lobby->player[i];
         if (!(o->dropped >> i & 1)) continue;
         SET(player[i].tag, "%s", p->tag);
+        v->player[i].colour = p->colour;
         SET(news[i], "%s", p->gone == NIF_LEFT ? "left." : "dropped out.");
     }
 }
@@ -313,6 +293,13 @@ void ui_players(UiView *v, const NifLobby *l, uint8_t cpu_mask, int ping_ms, con
     if (alert) SET(alert, "%s", alert);
 }
 
+void ui_room(UiView *v, const NifLobby *l, const char *alert) {
+    begin(v, UI_PLAY, UI_ICON_ONLINE, "");
+    players(v, l, 0, -1, true);
+    button(v, 0, 'B', "Back", false);
+    if (alert) SET(alert, "%s", alert);
+}
+
 unsigned ui_keys(const UiView *v, int tapped, Menu *m) {
     if (v->ask) { // delete a save?
         if (tapped == UI_BUTTON) m->ask_cursor = 0;
@@ -320,7 +307,7 @@ unsigned ui_keys(const UiView *v, int tapped, Menu *m) {
     }
     if (tapped >= UI_BUTTON && tapped < UI_BUTTON + UI_BUTTONS) {
         char key = v->button[tapped - UI_BUTTON].key;
-        return key == 'A' ? MK_A : key == 'B' ? MK_B : key == 'S' ? MK_START : key == 'X' ? MK_X : 0;
+        return key == 'A' ? MK_A : key == 'B' ? MK_B : key == 'S' ? MK_START : key == 'X' ? MK_X : key == 'E' ? MK_SELECT : 0;
     }
     if (tapped < UI_ROW || tapped >= UI_ROW + v->rows) return 0;
     if (m->screen == SCR_SAVES && m->cursor != m->first + tapped - UI_ROW) { // the first tap chooses, the second one plays

@@ -26,7 +26,7 @@
 162 stats
 170 hold ZL+ZR+START+SELECT
 174 hold -
-195 touch 175 225
+195 touch door
 235 touch 95 145
 245 wait online
 265 B

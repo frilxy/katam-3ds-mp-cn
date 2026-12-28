@@ -11,6 +11,8 @@
 #endif
 enum { MAGIC = 0xA5, SEQ_MAX = 8192, FIND_MS = 90000 / MEASURE_SHORT, SILENT_MS = 12000 / MEASURE_SHORT, AGAIN_MS = 40000 / MEASURE_SHORT, DRAIN = 20, DEED_MS = 25000 / MEASURE_SHORT };
 enum { K_SYNC, K_DATA, K_ECHO };
+enum { CALL = 50, AIR = 100 }; // steps of the tables: 5 us for calls, up to 10 ms; 100 us for what is on the way, up to 200 ms
+enum { WORK_US = 5000, ALONE = 60 }; // the work beside the thread, and how many refreshes of it alone
 
 // --- Numbers ----------------------------------------------------------------------
 
@@ -49,6 +51,8 @@ typedef struct {
     uint32_t got, twice, late;
     Sum gap, trip;                 // between two arrivals; there and back
     Sum send, empty, full, frame;  // calls into the system, and all of them in one refresh
+    Sum begin;                     // from asking the thread to send until it begins the call
+    Sum alone, beside;             // the same work without and with a thread that sends and fetches beside it
     uint32_t note[4];
 } Result;
 
@@ -71,13 +75,16 @@ static struct Measure {
     // the step
     int at, peer_at;
     bool running, threaded, quit; // quit: atomic
+    bool apart;        // the thread sends too, as in a game (uds_link.c), and answers nothing
+    int to_send;       // atomic
+    uint64_t asked;    // atomic: when
     Result mine, theirs, kept, coming;
     uint32_t seq, highest;
     bool any;
     uint8_t seen[SEQ_MAX / 8];
     uint32_t arrived_us, arrived_ms, echo_us;
     double used;       // us in calls during this refresh
-    Hist gap, trip, send, empty, full, frame; // calls in tenths of a microsecond
+    Hist gap, trip, send, empty, full, frame, alone, beside, begin; // calls and work in tenths of a microsecond
     uint8_t in[UDS_FRAME_MAX + 2] __attribute__((aligned(4))), out[UDS_FRAME_MAX + 2] __attribute__((aligned(4))); // the system copies whole words
     int percent;
     char text[200];
@@ -152,7 +159,7 @@ static void transmit(const void *data, size_t len, bool count) {
     UsysResult rc = usys_send(m->peer, data, len);
     uint32_t took = tenths(t);
     if (!count) return;
-    add(&m->send, took, 10);
+    add(&m->send, took, CALL);
     m->used += took;
     m->mine.sent++;
     if (rc == USYS_NOT_NOW) m->mine.not_now++;
@@ -166,7 +173,7 @@ static void sync_out(bool answer) {
 
 static void data_in(const Head *d, uint32_t now) {
     if (d->seq >= SEQ_MAX) return;
-    if (m->any) add(&m->gap, now - m->arrived_us, 100);
+    if (m->any) add(&m->gap, now - m->arrived_us, AIR);
     m->arrived_us = now;
     if (m->seen[d->seq / 8] >> (d->seq % 8) & 1) {
         m->mine.twice++;
@@ -189,7 +196,7 @@ static void fetch(void) {
         UsysResult rc = usys_pull(m->in, UDS_FRAME_MAX, &len, &from);
         uint32_t took = tenths(t), now = now_us();
         if (rc < 0) return;
-        add(len ? &m->full : &m->empty, took, 10);
+        add(len ? &m->full : &m->empty, took, CALL);
         if (!m->threaded) m->used += took;
         if (!len) return;
         if (len < sizeof d || !m->peer || from != m->peer) continue;
@@ -206,19 +213,19 @@ static void fetch(void) {
         if (d.step != m->at) continue;
         if (d.kind == K_DATA) {
             data_in(&d, now);
-            if (m->threaded) {
+            if (m->threaded && !m->apart) {
                 Head e = {MAGIC, K_ECHO, d.step, 0, 0, 0, d.sent_us};
                 transmit(&e, sizeof e, false);
             }
         }
-        if (d.echo_us && (d.kind == K_ECHO || (d.kind == K_DATA && !m->threaded))) add(&m->trip, now - d.echo_us, 100);
+        if (d.echo_us && (d.kind == K_ECHO || (d.kind == K_DATA && (!m->threaded || m->apart)))) add(&m->trip, now - d.echo_us, AIR);
     }
 }
 
 static void data_out(size_t size, int times) {
     for (int i = 0; i < times && on_air() && m->peer && m->seq < SEQ_MAX; i++) {
-        Head d = {MAGIC, K_DATA, (uint8_t)m->at, 0, m->seq++, now_us() | 1, i ? 0 : m->echo_us};
-        if (!i && !m->threaded) m->echo_us = 0;
+        Head d = {MAGIC, K_DATA, (uint8_t)m->at, 0, m->seq++, now_us() | 1, 0};
+        if (!i && (!m->threaded || m->apart)) d.echo_us = m->echo_us, m->echo_us = 0; // else each one is answered by itself
         memcpy(m->out, &d, sizeof d);
         transmit(m->out, size, true);
     }
@@ -245,7 +252,8 @@ static bool join_seen(bool *other) { // one that can be joined is in the list, a
     return false;
 }
 
-// Looks and hosts in turn, for lengths of time that differ, until one of the two sees the other.
+// Looks and hosts in turn, for lengths of time that differ, until one of the two sees the other. If that one has another
+// version, this console hosts once more, for longer than the other one does without looking, so that both can say why.
 static bool find(void) {
     uint32_t begun = usys_ms();
     bool other = false;
@@ -253,7 +261,7 @@ static bool find(void) {
     while (usys_ms() - begun < FIND_MS) {
         uint32_t from = uds_link_scans(), looks = 2 + some(3) + (m->h->fast ? 0 : 3);
         if (!uds_link_scan()) return stop(uds_link_error());
-        while (uds_link_scans() - from < looks) {
+        while (uds_link_scans() - from < looks && !other) {
             if (!tick()) return false;
             if (uds_link_state() == UDS_ERROR) return stop(uds_link_error());
             if (!join_seen(&other)) continue;
@@ -267,7 +275,7 @@ static bool find(void) {
             break;
         }
         UdsInfo info = about();
-        uint32_t wait = 6000 + some(4000), since = usys_ms();
+        uint32_t wait = (other ? 15000 : 6000 + some(4000)) / MEASURE_SHORT, since = usys_ms();
         if (!uds_link_host(&info)) return stop(uds_link_error());
         while (usys_ms() - since < wait || m->peer) {
             if (!tick()) return false;
@@ -278,6 +286,7 @@ static bool find(void) {
             say("Found after %.1f s. This console hosts, network open in %.0f ms, channel %d", (usys_ms() - begun) / 1000.0, uds_link_took_us() / 1e3, usys_channel());
             return true;
         }
+        if (other) break;
     }
     return stop(other ? "You have different versions. Both need the same one."
                       : "No other console found. Start the test on both.");
@@ -323,9 +332,10 @@ static bool back_again(uint32_t note[2]) {
 
 static void finish(void) { // the numbers of the step
     Result *r = &m->mine;
-    r->gap = sum_of(&m->gap, 100, 1), r->trip = sum_of(&m->trip, 100, 1);
-    r->send = sum_of(&m->send, 10, 0.1f), r->empty = sum_of(&m->empty, 10, 0.1f);
-    r->full = sum_of(&m->full, 10, 0.1f), r->frame = sum_of(&m->frame, 10, 0.1f);
+    r->gap = sum_of(&m->gap, AIR, 1), r->trip = sum_of(&m->trip, AIR, 1);
+    r->send = sum_of(&m->send, CALL, 0.1f), r->empty = sum_of(&m->empty, CALL, 0.1f);
+    r->full = sum_of(&m->full, CALL, 0.1f), r->frame = sum_of(&m->frame, CALL, 0.1f);
+    r->alone = sum_of(&m->alone, CALL, 0.1f), r->beside = sum_of(&m->beside, CALL, 0.1f), r->begin = sum_of(&m->begin, CALL, 0.1f);
 }
 
 // Both have finished the last step and begin the next one. Afterwards m->kept is what this console measured in it,
@@ -338,6 +348,7 @@ static bool together(void) {
     memset(m->seen, 0, sizeof m->seen);
     memset(&m->gap, 0, sizeof m->gap), memset(&m->trip, 0, sizeof m->trip), memset(&m->send, 0, sizeof m->send);
     memset(&m->empty, 0, sizeof m->empty), memset(&m->full, 0, sizeof m->full), memset(&m->frame, 0, sizeof m->frame);
+    memset(&m->alone, 0, sizeof m->alone), memset(&m->beside, 0, sizeof m->beside), memset(&m->begin, 0, sizeof m->begin);
     m->seq = m->highest = m->echo_us = 0;
     m->any = m->running = false;
     m->at++;
@@ -371,23 +382,58 @@ static void thread(void) {
         if (usys_wait_data(20000)) fetch();
 }
 
+static void thread_apart(void) { // like air() in uds_link.c
+    while (!__atomic_load_n(&m->quit, __ATOMIC_ACQUIRE)) {
+        int times = __atomic_exchange_n(&m->to_send, 0, __ATOMIC_ACQ_REL);
+        if (times) add(&m->begin, tenths(__atomic_load_n(&m->asked, __ATOMIC_RELAXED)), CALL);
+        data_out(50, times);
+        fetch();
+        usys_radio_wait(20);
+    }
+}
+
+// Something to do, in the processor and in memory, like a game.
+static uint32_t work(uint32_t rounds) {
+    static uint32_t field[2048];
+    uint32_t x = rounds;
+    while (rounds--) x = x * 1664525u + field[x >> 21], field[rounds & 2047] = x;
+    return x;
+}
+static volatile uint32_t worked; // so that the work is really done
+static uint32_t work_rounds(void) { // for WORK_US, by the fastest of a few times
+    uint32_t best = UINT32_MAX;
+    for (int i = 0; i < 8; i++) {
+        uint64_t t = usys_ticks();
+        worked = work(20000);
+        uint32_t took = tenths(t);
+        if (took < best) best = took;
+    }
+    return best ? (uint32_t)(20000ull * WORK_US * 10 / best) : 20000;
+}
+static void timed_work(uint32_t rounds, Hist *h) {
+    uint64_t t = usys_ticks();
+    worked = work(rounds);
+    add(h, tenths(t), CALL);
+}
+
 typedef struct {
     const char *name;
     int seconds;
     int down, up; // frames per refresh, from the host and to it
     int size;
-    bool threaded;
+    bool threaded, apart;
 } Step;
 static const Step steps[] = {
-    {"60 a second each way, 50 bytes", 15, 1, 1, 50, false},
-    {"180 a second from the host, 50 bytes", 5, 3, 1, 50, false},
-    {"360 a second from the host, 50 bytes", 5, 6, 1, 50, false},
-    {"60 a second each way, 600 bytes", 5, 1, 1, 600, false},
-    {"180 a second from the host, 600 bytes", 5, 3, 1, 600, false},
-    {"60 a second each way, 1200 bytes", 5, 1, 1, 1200, false},
-    {"60 a second each way, a thread answers at once", 8, 1, 1, 50, true},
+    {"60 a second each way, 50 bytes", 15, 1, 1, 50, false, false},
+    {"180 a second from the host, 50 bytes", 5, 3, 1, 50, false, false},
+    {"360 a second from the host, 50 bytes", 5, 6, 1, 50, false, false},
+    {"60 a second each way, 600 bytes", 5, 1, 1, 600, false, false},
+    {"180 a second from the host, 600 bytes", 5, 3, 1, 600, false, false},
+    {"60 a second each way, 1200 bytes", 5, 1, 1, 1200, false, false},
+    {"60 a second each way, a thread answers at once", 8, 1, 1, 50, true, false},
+    {"60 a second each way, by a thread beside the game", 10, 1, 1, 50, true, true},
 };
-enum { STEPS = sizeof steps / sizeof steps[0] };
+enum { STEPS = sizeof steps / sizeof steps[0], ECHOES = STEPS - 2, BESIDE = STEPS - 1 };
 
 static void drain(void) {
     for (int i = 0; i < DRAIN && tick(); i++) fetch();
@@ -398,27 +444,40 @@ static bool run(const Step *s) {
     uint32_t begun = usys_ms();
     int times = m->host ? s->down : s->up;
     show("Measuring. Don't move the consoles.\n\n%s", s->name);
+    uint32_t rounds = 0;
+    if (s->apart) { // first the work alone. What arrives meanwhile waits
+        rounds = work_rounds();
+        for (int i = 0; i < ALONE && tick(); i++) timed_work(rounds, &m->alone);
+        begun = usys_ms();
+    }
     if (s->threaded) {
-        m->threaded = true;
-        m->quit = false;
-        if (!usys_thread(1, thread, true)) m->threaded = false, say("  no memory for the thread");
+        m->threaded = true, m->apart = s->apart;
+        m->quit = false, m->to_send = 0;
+        if (!usys_thread(USYS_MEASURE, s->apart ? thread_apart : thread, true)) m->threaded = m->apart = false, say("  no memory for the thread");
     }
     while (usys_ms() - begun < (uint32_t)s->seconds * 1000 / MEASURE_SHORT) {
         if (!tick()) break;
         m->used = 0;
+        if (m->apart) {
+            __atomic_store_n(&m->asked, usys_ticks(), __ATOMIC_RELAXED);
+            __atomic_store_n(&m->to_send, times, __ATOMIC_RELEASE);
+            usys_radio_wake();
+            timed_work(rounds, &m->beside);
+            continue;
+        }
         if (!m->threaded) fetch();
         data_out((size_t)s->size, times);
-        add(&m->frame, (uint32_t)m->used, 10);
+        add(&m->frame, (uint32_t)m->used, CALL);
     }
     if (m->threaded) {
         for (int i = 0; i < DRAIN && tick(); i++) {}
         __atomic_store_n(&m->quit, true, __ATOMIC_RELEASE);
-        if (!usys_join(1, 3000)) { // it hangs in a call. Its memory has to stay
+        if (!usys_join(USYS_MEASURE, 3000)) { // it hangs in a call. Its memory has to stay
             say("  the thread did not end");
-            m->threaded = false;
+            m->threaded = m->apart = false;
             return stop("The wireless stopped answering. Restart the console.");
         }
-        m->threaded = false;
+        m->threaded = m->apart = false;
         if (m->over) return false;
         finish();
         return true;
@@ -442,6 +501,11 @@ static void costs(const char *name, const Result *r) {
     say("  %s: send %.0f us (99%% %.0f, worst %.0f), fetch %.0f (%.0f, %.0f), nothing there %.0f (%.0f, %.0f), a refresh %.0f (%.0f, %.0f)", name, r->send.avg, r->send.p99,
         r->send.worst, r->full.avg, r->full.p99, r->full.worst, r->empty.avg, r->empty.p99, r->empty.worst, r->frame.avg, r->frame.p99, r->frame.worst);
 }
+static void beside(const char *name, const Result *r) {
+    say("  %s: work of %.2f ms takes %.0f us longer beside the thread; 99%% %.2f -> %.2f ms, worst %.2f -> %.2f", name, r->alone.avg / 1e3, r->beside.avg - r->alone.avg,
+        r->alone.p99 / 1e3, r->beside.p99 / 1e3, r->alone.worst / 1e3, r->beside.worst / 1e3);
+    say("  %s: the call begins %.0f us after the game asks for it, 99%% %.0f, worst %.0f", name, r->begin.avg, r->begin.p99, r->begin.worst);
+}
 static void tell(const char *name) {
     const Result *host = m->host ? &m->kept : &m->theirs, *guest = m->host ? &m->theirs : &m->kept;
     say("%s", name);
@@ -451,6 +515,7 @@ static void tell(const char *name) {
     way("to the host", guest, host);
     costs("calls on the host", host);
     costs("calls on the guest", guest);
+    if (host->beside.n && guest->beside.n) beside("host", host), beside("guest", guest);
 }
 
 // The guest leaves without a word to the host's program, and comes back.
@@ -536,12 +601,13 @@ static bool deed(Deed d) {
         while (usys_ms() - begun < DEED_MS || after) {
             if (!tick()) break;
             fetch(), data_out(50, 1);
-            if (!after && m->h->done(d) != before) after = usys_ms() | 1;
+            if (!after && m->h->done(d) > before) after = usys_ms() | 1;
             if (after && usys_ms() - after > 1500) break;
         }
         m->h->allow(false, false);
         uds_link_hold(false);
         m->mine.note[0] = after != 0;
+        m->mine.note[3] = before < 0;
         if (m->over) return false;
     }
     m->mine.note[1] = m->lost, m->mine.note[2] = m->lost_ms;
@@ -551,12 +617,15 @@ static bool deed(Deed d) {
 
 // Returns the word for the screen.
 static const char *deed_text(char *out, size_t size, const char *name, const Result *host, const Result *guest) {
-    if (!guest->note[0]) snprintf(out, size, "%s: not done", name);
+    if (!guest->note[0]) snprintf(out, size, "%s: not done%s", name, guest->note[3] ? ", the lid cannot be read" : "");
     else if (host->note[1]) snprintf(out, size, "%s: lost, told after %.1f s", name, host->note[2] / 1e3);
     else if (guest->note[1]) snprintf(out, size, "%s: lost", name);
     else snprintf(out, size, "%s: kept", name);
     return !guest->note[0] ? "not done" : host->note[1] || guest->note[1] ? "lost" : "kept";
 }
+
+enum { MUCH_LOST = 5 }; // percent. 1 to 2.4 from the host are usual, and no matter: each input is sent several times
+static double slower(const Result *r) { return (r->beside.avg - r->alone.avg) / 1e3; }
 
 static bool all(void) {
     Result host[STEPS], guest[STEPS];
@@ -578,21 +647,24 @@ static bool all(void) {
         (unsigned long)h->note[0], (unsigned long)g->note[0], (unsigned long)g->note[1], (unsigned long)g->note[2] / 1000);
     m->percent = 88;
     if (!end() || !together()) return false;
-    say("The host ends the game: free after %lu ms; %s after %lu ms; the guest is back %lu ms later", (unsigned long)h->note[2],
+    say("The host ends the game: free after %lu ms; %s after %lu ms; the guest is back %lu ms later, 2500 of them on purpose", (unsigned long)h->note[2],
         g->note[3] ? "told to the guest" : "NOT told to the guest", (unsigned long)g->note[2], (unsigned long)g->note[1]);
 
     // The numbers first: what follows may go wrong.
-    const Result *a = &host[0], *b = &guest[0];
-    double calls = (3 * a->send.avg + 3 * a->full.avg + a->empty.avg) / 1e3, calls99 = (3 * a->send.p99 + 3 * a->full.p99 + a->empty.p99) / 1e3;
+    const Result *a = &host[0], *b = &guest[0], *echo = &host[ECHOES];
     int bad = -1;
     for (int i = 0; i < 3 && bad < 0; i++)
-        if (lost_of(&host[i], &guest[i]) >= 2 || lost_of(&guest[i], &host[i]) >= 2) bad = i;
+        if (lost_of(&host[i], &guest[i]) >= MUCH_LOST || lost_of(&guest[i], &host[i]) >= MUCH_LOST) bad = i;
     size_t n = (size_t)snprintf(verdict, sizeof verdict, "There and back: %.0f ms, 99%% %.0f ms\nBy a thread: %.1f ms, 99%% %.1f ms\nLost: %.1f%% from the host, %.1f%% to it\n",
-                                a->trip.p50 / 1e3, a->trip.p99 / 1e3, host[STEPS - 1].trip.p50 / 1e3, host[STEPS - 1].trip.p99 / 1e3, lost_of(a, b), lost_of(b, a));
-    n += (size_t)snprintf(verdict + n, sizeof verdict - n, "Host of four: %.2f ms a refresh%s\n", calls, calls > 0.5 ? " (MUCH)" : "");
+                                a->trip.p50 / 1e3, a->trip.p99 / 1e3, echo->trip.p50 / 1e3, echo->trip.p99 / 1e3, lost_of(a, b), lost_of(b, a));
+    n += (size_t)snprintf(verdict + n, sizeof verdict - n, "Game slower: host %.2f ms, guest %.2f\n", slower(&host[BESIDE]), slower(&guest[BESIDE]));
     n += (size_t)snprintf(verdict + n, sizeof verdict - n, bad < 0 ? "Up to 360 frames a second: good\n" : "Losses from %d frames a second on\n", 60 * steps[bad < 0 ? 0 : bad].down);
-    say("Host of four players, calculated: %.2f ms a refresh in calls, 99%% %.2f. Limit 0.5", calls, calls99);
-    say("%s", bad < 0 ? "Less than 2% lost with 60, 180 and 360 frames a second" : "2% lost or more, first with:");
+    for (int i = 0; i < 2; i++) {
+        const Result *r = i ? b : a;
+        say("The %s as host of four, calculated: %.2f ms of calls a refresh, by the thread", i ? "guest" : "host", (3 * r->send.avg + 3 * r->full.avg + r->empty.avg) / 1e3);
+    }
+    if (bad < 0) say("Less than %d%% lost with 60, 180 and 360 frames a second", MUCH_LOST);
+    else say("%d%% lost or more, first with:", MUCH_LOST);
     if (bad >= 0) say("  %s", steps[bad].name);
 
     for (int d = 0; d < 3; d++) {

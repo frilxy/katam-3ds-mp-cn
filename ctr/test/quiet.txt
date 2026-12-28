@@ -7,7 +7,7 @@
 3909 stats
 3999 hold ZL+ZR+START+SELECT
 4003 hold -
-4019 touch 175 225
+4019 touch door
 4069 touch 95 145
 4129 B
 4159 shot main menu2

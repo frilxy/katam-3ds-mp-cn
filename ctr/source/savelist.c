@@ -101,6 +101,7 @@ static Look look_at(const uint8_t *image, SaveEntry *e) {
     e->damaged = !k.usable;
     e->percent = k.first >= 0 ? f[k.first].percent : 0;
     e->chests = (uint8_t)chests, e->shards = (uint8_t)shards;
+    katam_save_treasures(image, k.first, e->treasures);
     return k;
 }
 

@@ -30,7 +30,7 @@
 1827 shot game old_103
 1927 hold L+R+START+SELECT
 1931 hold -
-1957 touch 175 225
+1957 touch door
 1987 shot paused old_leave
 1997 touch 95 145
 2007 wait saves

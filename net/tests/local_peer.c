@@ -68,9 +68,12 @@ static void nap(int t) { usleep((useconds_t)t * 1000); }
 
 static void poll_for(int t) { for (uint64_t end = ms() + (uint64_t)t; ms() < end; nap(5)) nif_poll(ms()); }
 
+/* As the app does it: an Old 3DS (8) says 4. */
+static int told(int limit) { return limit == 8 ? 4 : limit; }
+
 static NifConnect config(NifWay way, uint32_t id, int limit)
 {
-    NifConnect c = { .way = way, .near_id = id, .max_rollback = (uint8_t)limit };
+    NifConnect c = { .way = way, .near_id = id, .max_rollback = (uint8_t)limit, .told_rollback = (uint8_t)told(limit) };
     snprintf(c.tag, sizeof c.tag, "P%d", fake_me);
     memcpy(c.rom_sha1, ROM, sizeof ROM);
     memcpy(c.build_id, BUILD, sizeof BUILD);
@@ -123,6 +126,11 @@ static void run(const uint16_t keys[APP_PLAYERS], uint8_t cpu, uint32_t flags)
     app_run_frame(keys, cpu, flags | APP_NO_VIDEO);
 }
 
+/* What the host's save has unlocked: colours 0 to 7. Everyone wants one, the last player one that is not there. */
+static uint8_t treasures[NIF_TREASURES] = { [0] = 1, [20] = 0xFF };
+static int wanted(int i) { return i == 3 ? 9 : 2 * i + 1; }
+static int colour_for(int i) { return i >= G->players || i == 3 ? NIF_OWN_COLOUR : wanted(i); }
+
 static void play(int out)
 {
     static const NifGame game = { run, app_state_size, app_state_save, app_state_load, app_state_hash };
@@ -140,6 +148,8 @@ static void play(int out)
     if (!host) nif_scan_stop();
     NifConnect c = config(host ? NIF_LOCAL_HOST : NIF_LOCAL_JOIN, id, G->limit[fake_me]);
     CHECK(nif_connect(&c, ms()), "%s", nif_last_error());
+    nif_set_colour((uint8_t)wanted(fake_me));       /* before there is a connection */
+    if (host) nif_set_treasures(treasures);
     for (;;) {
         next += PACE_VBLANK_US;
         uint64_t t = now_us();
@@ -153,13 +163,16 @@ static void play(int out)
         int present = 0;
         for (int i = 0; i < APP_PLAYERS; i++) present += l.player[i].present;
         if (s == NIF_LOBBY) CHECK(l.local_slot == fake_me && l.leader_slot <= 0, "slot %d, leader %d", l.local_slot, l.leader_slot);
-        if (l.can_start && present == G->players) CHECK(nif_request_start(save, size), "no start");
+        int known = l.has_treasures && !memcmp(l.treasures, treasures, sizeof treasures);
+        for (int i = 0; i < G->players; i++) known &= l.player[i].colour == colour_for(i);
+        if (l.can_start && present == G->players && known) CHECK(nif_request_start(save, size), "no start");
         if (s == NIF_PLAYING && was != NIF_PLAYING) {
             NifStart start;
             char err[100];
             CHECK(nif_start_info(&start), "no start");
             for (int i = 0; i < APP_PLAYERS; i++)
-                CHECK(start.max_rollback[i] == (i >= G->players ? 0 : G->limit[i] ? G->limit[i] : NIF_ROLLBACK_MAX), "limit of %d: %d", i, start.max_rollback[i]);
+                CHECK(start.max_rollback[i] == (i >= G->players ? 0 : G->limit[i] ? told(G->limit[i]) : NIF_ROLLBACK_MAX), "limit of %d: %d", i, start.max_rollback[i]);
+            for (int i = 0; i < APP_PLAYERS; i++) CHECK(start.colour[i] == colour_for(i), "colour of %d: %d", i, start.colour[i]);
             memcpy(sram, start.save, size);
             AppInit in = { .sram = sram, .sram_size = size, .seed = start.seed, .player_mask = start.player_mask,
                            .local_slot = (uint8_t)start.local_slot, .online = true };
@@ -392,10 +405,10 @@ int main(int argc, char **argv)
     printf("looking, joining, a full game, another ROM and build, changing one's mind: ok\n");
     static const Game games[] = {
         { .name = "New hosts New", .players = 2, .loss = 10000, .delay = 3000, .jitter = 2000 },
-        { .name = "Old hosts New", .players = 2, .limit = { 4 }, .loss = 10000, .delay = 3000, .jitter = 2000 },
-        { .name = "New hosts New, 2 Old", .players = 4, .limit = { 0, 0, 4, 4 }, .loss = 10000, .delay = 3000, .jitter = 2000 },
-        { .name = "Old hosts 3 Old, 5% loss", .players = 4, .limit = { 4, 4, 4, 4 }, .loss = 50000, .delay = 3000, .jitter = 2000 },
-        { .name = "a player leaves", .players = 3, .limit = { 0, 4, 0 }, .quit = 2, .loss = 10000, .delay = 3000, .jitter = 2000 },
+        { .name = "Old hosts New", .players = 2, .limit = { 8 }, .loss = 10000, .delay = 3000, .jitter = 2000 },
+        { .name = "New hosts New, 2 Old", .players = 4, .limit = { 0, 0, 8, 8 }, .loss = 10000, .delay = 3000, .jitter = 2000 },
+        { .name = "Old hosts 3 Old, 5% loss", .players = 4, .limit = { 8, 8, 8, 8 }, .loss = 50000, .delay = 3000, .jitter = 2000 },
+        { .name = "a player leaves", .players = 3, .limit = { 0, 8, 0 }, .quit = 2, .loss = 10000, .delay = 3000, .jitter = 2000 },
         { .name = "a player vanishes", .players = 3, .kill = 3, .loss = 10000, .delay = 3000, .jitter = 2000 },
         { .name = "the host leaves", .players = 3, .host_quits = 1, .loss = 10000, .delay = 3000, .jitter = 2000 },
         { .name = "the host vanishes", .players = 2, .host_dies = 1, .loss = 10000, .delay = 3000, .jitter = 2000 },

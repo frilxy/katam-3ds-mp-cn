@@ -50,6 +50,8 @@ static unsigned to_saves(Menu *m, SavesFor what) { // the list, read again: the 
     return ACT_LOOK;
 }
 
+void menu_room_over(Menu *m) { go(m, SCR_LOBBY); }
+
 unsigned menu_game_over(Menu *m, bool online, const char *why) {
     if (!online) m->list = NULL; // out of date
     if (why) menu_message(m, online ? origin(m) : SCR_SAVES, why);
@@ -133,18 +135,16 @@ const char *menu_near_value(const NifNear *n, char *out, size_t size) {
 
 void menu_near_text(const Menu *m, char *out, size_t size) {
     static const char *const why[] = {
-        [NIF_NEAR_ROM] = "%s has a different ROM.\nYou both need the same one.",
-        [NIF_NEAR_BUILD] = "%s has a different version.\nYou both need the same one.",
-        [NIF_NEAR_FULL] = "%s's game is full.",
-        [NIF_NEAR_STARTED] = "%s's game has already started."};
+        [NIF_NEAR_ROM] = "%s has a different ROM.",
+        [NIF_NEAR_BUILD] = "%s has a different version."};
     if (m->nears <= 0) {
-        snprintf(out, size, "Looking for games...%s", m->nears ? "" : "\nOne of you has to host.");
+        snprintf(out, size, "Looking for games...");
     } else if (m->cursor >= m->nears) {
         out[0] = 0;
     } else {
         const NifNear *n = &m->near[m->cursor];
-        if (n->fit == NIF_NEAR_FITS) out[0] = 0; // nothing to add
-        else snprintf(out, size, why[n->fit], n->tag);
+        if (n->fit == NIF_NEAR_ROM || n->fit == NIF_NEAR_BUILD) snprintf(out, size, why[n->fit], n->tag);
+        else out[0] = 0; // the row says it all
     }
 }
 
@@ -377,6 +377,10 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
             return ACT_LEAVE;
         }
         m->screen = net == NIF_CONNECTING ? SCR_CONNECTING : SCR_LOBBY;
+        if (net == NIF_LOBBY && keys & MK_SELECT && m->room) {
+            go(m, SCR_ROOM);
+            return ACT_ROOM;
+        }
         if (net != NIF_LOBBY || !m->host) return 0;
         if (keys & MK_A || (keys & MK_START && !m->save_id)) return to_saves(m, SAVES_LOBBY);
         return keys & MK_START && can_start ? ACT_REQUEST_START : 0;
@@ -440,7 +444,7 @@ int menu_sound(const Menu *was, const Menu *now, const Config *cfg, unsigned key
     if (keys & MK_X && moved) return MENU_OK;
     if (was->ask_delete != now->ask_delete) return now->ask_delete ? MENU_OK : MENU_BACK;
     if (keys & MK_A && (was->screen == SCR_NEAR || was->screen == SCR_SAVES || was->screen == SCR_SAVE_EDIT) && !was->save_busy) return MENU_ERROR; // greyed out
-    if (keys & MK_START && was->screen == SCR_LOBBY) return actions ? MENU_OK : MENU_ERROR;
+    if (keys & (MK_START | MK_SELECT) && was->screen == SCR_LOBBY) return actions ? MENU_OK : MENU_ERROR;
     if (!rows || moved) return -1;
     return keys & MK_TAP || was->cursor != now->cursor || was->ask_cursor != now->ask_cursor ? MENU_CURSOR : -1;
 }

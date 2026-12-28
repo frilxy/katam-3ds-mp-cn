@@ -1,4 +1,4 @@
-# Relay protocol, version 2
+# Relay protocol, version 3
 
 "Server" below is `server/katam_server.py`, or `net/host.c` on a console that hosts over local wireless
 (`net/LOCAL_WIRELESS.md`). There a node number takes the place of the address; it never changes.
@@ -13,7 +13,7 @@ change it first, then both sides.
 | off | type | field |
 |---|---|---|
 | 0 | u8[4] | magic `KAMP` |
-| 4 | u8 | version = 2 |
+| 4 | u8 | version = 3 |
 | 5 | u8 | type |
 | 6 | u8 | sender slot; 0xFF for the server or before a slot is assigned |
 | 7 | u8 | flags = 0 |
@@ -37,13 +37,13 @@ there. Clients must therefore answer PING in every state after WELCOME.
 | 1 | HELLO | c>s | u32 nonce; u8 rom_sha1[20]; u8 build_hash[16]; u8 tag_len; u8 tag[12]; u8 max_rollback (1..24); zero padding to at least 128 bytes in total |
 | 2 | WELCOME | s>c | u32 nonce; u8 slot; u8 max_players=4 (token is in the header) |
 | 3 | REFUSE | s>c | u32 nonce; u8 reason; u8 text_len; u8 text[64] |
-| 4 | LOBBY | s>c | u32 seq; u8 state; u8 present_mask; u8 leader_slot; u8 loaded_mask; then 4 x {u8 tag_len; u8 tag[12]}; u16 ping_ms[4]; u32 desync_frame |
+| 4 | LOBBY | s>c | u32 seq; u8 state; u8 present_mask; u8 leader_slot; u8 loaded_mask; then 4 x {u8 tag_len; u8 tag[12]}; u16 ping_ms[4]; u32 desync_frame; u8 colour[4]; u16 colour_seq[4]; u16 treasures_seq[4]; u8 has_treasures; u8 treasures[36] |
 | 5 | PING | both | u32 stamp |
 | 6 | PONG | both | u32 stamp (echo) |
 | 7 | START_REQ | c>s | u32 save_len; u32 save_crc32 |
 | 8 | SAVE_CHUNK | both | u32 save_crc32; u32 save_len; u16 index; u16 count; u16 data_len; data (1024 bytes, last may be shorter) |
 | 9 | SAVE_ACK | both | u32 save_crc32; u8 bitmap[16] (bit i of byte i/8 = chunk i held) |
-| 10 | START | s>c | u32 game_id; u32 seed; u8 player_mask; u8 pad[3]; u32 save_crc32; u8 max_rollback[4] |
+| 10 | START | s>c | u32 game_id; u32 seed; u8 player_mask; u8 pad[3]; u32 save_crc32; u8 max_rollback[4]; u8 colour[4] |
 | 11 | START_ACK | c>s | u32 game_id |
 | 12 | INPUT | c>s>c | u32 game_id; u32 first_frame; u32 ack[4]; i8 advantage; u8 count (1..64); u16 keys[count] |
 | 13 | DROP | s>c | u32 game_id; u32 cpu_frame; u32 first_frame; u8 slot; u8 reason; u8 count (0..64); u16 keys[count] |
@@ -52,6 +52,8 @@ there. Clients must therefore answer PING in every state after WELCOME.
 | 16 | DESYNC | s>c | u32 game_id; u32 frame; u8 present_mask; u8 pad[3]; u64 hash[4] |
 | 17 | BYE | both | u8 reason |
 | 18 | INPUTS | s>c | u32 game_id; u8 count (1..3); then for each player: u8 slot; and an INPUT body without its game_id |
+| 19 | COLOUR | c>s | u16 seq; u8 colour |
+| 20 | TREASURES | c>s | u16 seq; u8 has_treasures; u8 treasures[36] |
 
 REFUSE reasons: 1 protocol version, 2 wrong ROM, 3 wrong build, 4 session full,
 5 game already started, 6 bad nametag. LOBBY states: 0 waiting, 1 sending save, 2 in game.
@@ -68,7 +70,9 @@ REFUSE reasons: 1 protocol version, 2 wrong ROM, 3 wrong build, 4 session full,
 - The first confirmed client fixes the ROM and build hashes; the server resets them when it becomes
   empty.
 - Nametag: 1..12 bytes from `A-Z a-z 0-9 space - _ .`, no leading or trailing space.
-- max_rollback is how many frames this console can go back in time. The server only passes it on, in START.
+- max_rollback is the number of frames that the others are to plan with for this console. It may be lower than what the
+  console can really go back. Only the pacing and the sending over slow connections use it. The server only passes it
+  on, in START.
 - Lowest free slot is assigned. The leader is the lowest occupied slot; only it may START_REQ, and
   only with 2 or more players present.
 - LOBBY is sent on every change and every 250 ms. Clients use the newest seq.
@@ -96,13 +100,39 @@ For display only: it never influences inputs, pacing, snapshots or checksums.
 - Clients show ping_ms for the others and their own measurement, which takes the same way, for themselves.
 - On a console that hosts over local wireless the host's own value is 0.
 
+## Colours and the Collection Room
+
+In the lobby everybody can look at the game's Collection Room with what the leader's save has unlocked, and choose a
+spray paint for their own Kirby.
+
+- treasures is `gTreasures` of the game, byte for byte. Bit n of the u32 at byte 20 is spray paint n, 0..13.
+  has_treasures is 0 while the leader has not chosen a save; the 36 bytes are 0 then and mean nothing.
+- colour is 0..13, or 0xFF for the slot's own colour. Two players may have the same one.
+- A client sends COLOUR and TREASURES the moment its choice changes, and repeats the latest one every 100 ms until
+  LOBBY carries its seq in colour_seq[slot] or treasures_seq[slot]. New values also leave no more often than that.
+  seq counts from 1 for every new choice of its kind and skips 0, which means none yet. The server takes only a newer
+  seq (as a signed 16 bit difference), so copies and late packets do no harm.
+- The server keeps what each player chose. LOBBY shows the treasures of the leader, and of each player the chosen colour
+  if it is 0..13 and those treasures hold that paint, otherwise 0xFF. If the leader or the leader's save changes, so does this,
+  and a colour that is allowed again comes back. Treasures from another player have no effect until that player leads.
+  A slot without a player has colour 0xFF, and whoever comes after starts with 0xFF.
+- A new colour, or new treasures of the leader, go out to everybody in a LOBBY at once. One player causes at most one
+  such LOBBY in 100 ms; the latest choice of the time between follows after that.
+- After START_REQ the treasures are those of the player who sends the save, also if that player leaves meanwhile. The
+  leader sends START_REQ only when LOBBY has confirmed its own choices.
+- **START** carries the colours as they are at that moment. Only these count for the game, on every console and until its
+  end, also for a Kirby that becomes computer-controlled. COLOUR and TREASURES are ignored from then on. During the game
+  LOBBY repeats the colours of START for the players still there.
+- A change of colour with a newer colour_seq was chosen by the player. One with the same colour_seq comes from the
+  treasures.
+
 ## Starting
 
 1. Leader repeats START_REQ until state is 1, then uploads SAVE_CHUNKs. The server answers with
    SAVE_ACK. save_len is 1..131072.
 2. Server checks the CRC, then sends the chunks to every other client, resending what is not acked.
    A SAVE_ACK with an empty bitmap asks for every chunk again, for example after a wrong CRC.
-3. Once every client holds the save, the server picks game_id and seed and repeats START every
+3. Once every client holds the save, the server picks game_id and seed and repeats the same START every
    100 ms to each client until its START_ACK or first INPUT.
    max_rollback[slot] is what that player's HELLO said, 0 for a slot without a player.
 4. New HELLOs are refused with reason 5 from state 1 on. A client lost in state 1 is removed; the
@@ -170,6 +200,7 @@ more saves: its last one stays, and the players start again from it.
 |---|---|
 | 1 | first one |
 | 2 | HELLO and START carry each console's rollback limit; LOBBY carries every player's latency and a DESYNC; DROP and BYE say why a player was removed, also BYE 5 after a restart; INPUTS; timeout in the game 12 s |
+| 3 | COLOUR and TREASURES; LOBBY carries both for everybody, START the colours |
 
 ## Clarifications
 

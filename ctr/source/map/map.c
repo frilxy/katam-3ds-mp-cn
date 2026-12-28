@@ -16,6 +16,7 @@ enum {
     LIST_ROW = BAR_H / 2,
     BTN_W = 41, // the door, WORLD and ZOOM; the rest is for the own Kirby, who needs less
     WORLD_X = LIST_W + BTN_W,
+    ALONE_X = 320 - BTN_W, // the door where there are no other buttons
     BTN_Y = WIN_Y + WIN_H,
     HAT_H = 16, // a head with the highest hat above its origin, 16 wide
     TAG_H = 11,
@@ -59,13 +60,12 @@ static struct {
     int alone; // frames until the map is automatic again, 0 = it is
     bool moved_on; // the player changed areas while an area without them was open
     uint8_t my_area; // last area of the player that has a place on a map
-    bool opening; // before the first area: no map yet
     int chosen; // room, or -1
     Label label[20];
     int labels;
     uint8_t local, people;
     char tag[MAP_PLAYERS][MAP_TAG_MAX + 1];
-    uint8_t tag_w[MAP_PLAYERS], tag_new; // bits
+    uint8_t tag_w[MAP_PLAYERS], paint[MAP_PLAYERS], tag_new; // bits
     uint8_t note_new; // bits
     char note[2][28];
     uint8_t note_w[2];
@@ -286,8 +286,10 @@ static List list_layout(void) {
 
 enum { HIT_NONE, HIT_MAP, HIT_LEFT, HIT_RIGHT, HIT_LIST, HIT_WORLD = HIT_LIST + MAP_PLAYERS, HIT_ZOOM, HIT_FIND, HIT_LEAVE };
 
+int map_door_x(void) { return m.shown.kind == VIEW_IDLE ? ALONE_X : LIST_W; }
+
 static int hit(Point p) {
-    if (p.x >= LIST_W && p.x < WORLD_X && p.y >= BTN_Y && p.y < 240) return HIT_LEAVE; // in every view, also without the bars
+    if (p.x >= map_door_x() && p.x < map_door_x() + BTN_W && p.x < 320 && p.y >= BTN_Y && p.y < 240) return HIT_LEAVE; // in every view
     if (m.shown.kind == VIEW_IDLE || p.x < 0 || p.x >= 320 || p.y < 0 || p.y >= 240) return HIT_NONE;
     if (p.y >= WIN_Y && p.y < WIN_Y + WIN_H) return HIT_MAP;
     if (p.y < WIN_Y) {
@@ -832,11 +834,23 @@ static void draw_note(void) {
         if (!(m.note_new >> i & 1)) cell_part(cell_note(i), 0, 0, m.note_w[i], TAG_H, 42, BTN_Y + 9 + i * 13, 0);
 }
 
-static void draw_opening(void) {
-    int x = (LIST_W - (m.note_w[0] + 3 + m.note_w[1])) / 2; // beside the door
-    if (m.note_new) return;
-    cell_part(cell_note(0), 0, 0, m.note_w[0], 11, x, BTN_Y + (BAR_H - 9) / 2, 0);
-    cell_part(cell_note(1), 0, 0, m.note_w[1], 11, x + m.note_w[0] + 3, BTN_Y + (BAR_H - 9) / 2, 0);
+// Where there is no map, before the first area and without a game: the four Kirbys in the picture, side by side with their
+// names. No bars, because there is nothing for them to hold. The picture stands on the lower edge, and its first rows,
+// all sky, go on up to the upper one.
+static void draw_idle(void) {
+    enum { SKY = 8, GROUND = 184 };
+    static const int8_t hop[8] = {0, 2, 3, 3, 2, 0, 0, 0};
+    int w[MAP_PLAYERS], gap = 320 - 2 * 4;
+    for (int y = 0; y < 240 - WIN_H; y += SKY) back_band(y, 0, SKY, 0);
+    back_band(240 - WIN_H, 0, WIN_H, 0);
+    for (int s = 0; s < MAP_PLAYERS; s++) w[s] = m.tag_w[s] > 16 ? m.tag_w[s] : 16, gap -= w[s];
+    gap = gap / 3 > 16 ? 16 : gap / 3;
+    int x = (320 - w[0] - w[1] - w[2] - w[3] - 3 * gap) / 2;
+    for (int s = 0; s < MAP_PLAYERS; x += w[s++] + gap) {
+        const int mid = x + w[s] / 2;
+        head(s, mid, GROUND - hop[((m.clock >> 2) + 24 - (unsigned)s * 2) & 7] * ((m.clock >> 5) % 4 == 0));
+        if (m.tag_w[s]) cell_part(cell_tag(s), 0, 0, m.tag_w[s], TAG_H, mid - m.tag_w[s] / 2, GROUND - HAT_H - TAG_H - 4, 0);
+    }
 }
 
 static void draw_button(int what, int b, int x) {
@@ -847,38 +861,31 @@ static void draw_button(int what, int b, int x) {
 }
 
 static void draw_all(void) {
-    bool level = m.shown.kind != VIEW_IDLE;
     quads = 0;
-    if (m.fade < FADE) {
+    if (m.fade < FADE && m.shown.kind == VIEW_IDLE) {
+        draw_idle();
+    } else if (m.fade < FADE) {
         back_band(WIN_Y, 0, WIN_H, 0);
         if (m.shown.kind == VIEW_AREA) draw_area();
         if (m.shown.kind == VIEW_WORLD) draw_world();
         back_band(0, 0, WIN_Y, MAP_FLIP_Y);
         back_band(WIN_Y + WIN_H, WIN_H - BAR_H, BAR_H, MAP_FLIP_Y);
-        if (level) {
-            plain(0, 0, 320, WIN_Y, 0x70FFFFFF);
-            plain(0, WIN_Y + WIN_H, 320, BAR_H, 0x70FFFFFF);
-            Box title = cell_title(m.shown.kind == VIEW_WORLD), v = tex_title_box(m.shown.kind == VIEW_WORLD);
-            cell_part(title, v.x, v.y, v.w, v.h, MID_X - v.w / 2, (WIN_Y - v.h + 1) / 2, 0);
-            if (m.shown.kind == VIEW_AREA && areas_known() > 1) {
-                cell(cell_side(false), 4 - (m.press_time && m.pressed == HIT_LEFT), 2);
-                cell(cell_side(true), 284 + (m.press_time && m.pressed == HIT_RIGHT), 2);
-            }
-            if (m.chosen >= 0) draw_note();
-            else draw_list();
-            draw_button(HIT_WORLD, m.shown.kind == VIEW_WORLD ? BTN_AREA : BTN_WORLD, WORLD_X);
-            if (m.shown.kind == VIEW_AREA) draw_button(HIT_ZOOM, BTN_ZOOM, WORLD_X + BTN_W);
-            draw_button(HIT_FIND, BTN_FIND, WORLD_X + 2 * BTN_W);
-        } else {
-            plain(0, WIN_Y + WIN_H, 320, BAR_H, 0x70FFFFFF);
-            if (m.opening) draw_opening();
-            static const int8_t hop[8] = {0, 2, 3, 3, 2, 0, 0, 0};
-            for (int s = 0; s < MAP_PLAYERS; s++)
-                head(s, 112 + s * 32, 160 - hop[((m.clock >> 2) + 24 - (unsigned)s * 2) & 7] * ((m.clock >> 5) % 4 == 0));
+        plain(0, 0, 320, WIN_Y, 0x70FFFFFF);
+        plain(0, WIN_Y + WIN_H, 320, BAR_H, 0x70FFFFFF);
+        Box title = cell_title(m.shown.kind == VIEW_WORLD), v = tex_title_box(m.shown.kind == VIEW_WORLD);
+        cell_part(title, v.x, v.y, v.w, v.h, MID_X - v.w / 2, (WIN_Y - v.h + 1) / 2, 0);
+        if (m.shown.kind == VIEW_AREA && areas_known() > 1) {
+            cell(cell_side(false), 4 - (m.press_time && m.pressed == HIT_LEFT), 2);
+            cell(cell_side(true), 284 + (m.press_time && m.pressed == HIT_RIGHT), 2);
         }
+        if (m.chosen >= 0) draw_note();
+        else draw_list();
+        draw_button(HIT_WORLD, m.shown.kind == VIEW_WORLD ? BTN_AREA : BTN_WORLD, WORLD_X);
+        if (m.shown.kind == VIEW_AREA) draw_button(HIT_ZOOM, BTN_ZOOM, WORLD_X + BTN_W);
+        draw_button(HIT_FIND, BTN_FIND, WORLD_X + 2 * BTN_W);
     }
     if (m.fade) plain(0, 0, 320, 240, (uint32_t)(m.fade * 255 / FADE) << 24 | 0xFFFFFF);
-    draw_button(HIT_LEAVE, BTN_LEAVE, LIST_W); // always there
+    draw_button(HIT_LEAVE, BTN_LEAVE, map_door_x()); // always there
 }
 
 // --- Every frame --------------------------------------------------------------------------------
@@ -903,15 +910,17 @@ static bool players_step(const MapPlayers *pl) {
     }
     for (int s = 0; s < MAP_PLAYERS; s++) {
         const char *tag = pl->tag[s] ? pl->tag[s] : none;
-        if (!strncmp(tag, m.tag[s], MAP_TAG_MAX)) continue;
+        const uint8_t paint = pl->colour ? pl->colour[s] : 0xFF;
+        if (paint == m.paint[s] && !strncmp(tag, m.tag[s], MAP_TAG_MAX)) continue;
         strncpy(m.tag[s], tag, MAP_TAG_MAX);
+        m.paint[s] = paint;
         m.tag_new |= (uint8_t)(1 << s);
     }
     // One piece of lettering or one head per frame.
     for (int s = 0; s < MAP_PLAYERS; s++) {
         if (!(m.tag_new >> s & 1)) continue;
         m.tag_new &= (uint8_t)~(1 << s);
-        m.tag_w[s] = (uint8_t)tex_text(cell_tag(s), m.tag[s], player_colour[s]);
+        m.tag_w[s] = (uint8_t)tex_text(cell_tag(s), m.tag[s], name_colour(s, m.paint[s]));
         return true;
     }
     for (int i = 0; i < 2; i++) {
@@ -948,19 +957,6 @@ static bool view_step(void) {
         return true;
     }
     return !tex_step(); // a map found just now is drawn in without a fade
-}
-
-// Before the first area the game has no map. Says so instead of looking broken.
-static bool opening_step(void) {
-    bool now = known.playing && known.kirby[m.local].area == 0 && !mapped(0) && m.shown.kind == VIEW_IDLE;
-    if (now == m.opening) return false;
-    m.opening = now;
-    if (now) {
-        strcpy(m.note[0], "THE MAP STARTS IN");
-        strcpy(m.note[1], "RAINBOW ROUTE");
-        m.note_new = 3;
-    }
-    return true;
 }
 
 static void notice_new_area(void) {
@@ -1001,7 +997,6 @@ bool map_update(const MapInput *in, const MapPlayers *players) {
         m.moved_on = false;
     }
     change |= view_step();
-    change |= opening_step();
     if (m.prepared) camera_step();
     change |= tex_animate();
     // The hopping frame, arrows and idle Kirbys move in steps of 8 or 4 frames.
@@ -1027,6 +1022,7 @@ bool map_leave_tapped(void) {
 void map_reset(void) {
     bool ready = m.ready;
     memset(&m, 0, sizeof m);
+    memset(m.paint, 0xFF, sizeof m.paint);
     memset(&t, 0, sizeof t);
     leave_tapped = false;
     state_reset();

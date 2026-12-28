@@ -11,7 +11,7 @@ O ?= $(R)/build/core
 JOBS ?= 2
 export KATAM_CORE := $(abspath $(O))
 export TMPDIR := $(R)/tmp/core
-TESTS := rom reach slots cpu rollback solo draw save memory null past leave over bounds four held one_file
+TESTS := rom reach slots cpu rollback solo draw save memory null past leave over bounds four held one_file room
 
 all:
 	@printf '%s\n' $(TESTS) | xargs -P$(JOBS) -I{} sh -c 'MAKEFLAGS= $(MAKE) -s --no-print-directory O=$(KATAM_CORE) {} || { echo "FAILED: {}"; exit 1; }' && echo "all $(words $(TESTS)) tests passed"
@@ -32,6 +32,7 @@ bounds:   ; @node bounds.js
 four:     ; @node four.js 1 12000 15 cpu pause
 held:     ; @node wide_held.js # what waits outside of the original view
 one_file: ; @node one_file.js 1 # from KatamStartMenu() on
+room:     ; @node room.js # from KatamStartRoom() on
 soak:     ; @node rollback.js 9 107000 15 12
 viewpair:
 	@{ printf '%s 12000\n' 1 2 3 4 5 6; printf '%s 12000 pause\n' 11 12 13 14 15 16; } | xargs -P$(JOBS) -L1 node viewpair.js

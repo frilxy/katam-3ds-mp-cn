@@ -67,8 +67,9 @@ int kn_session_init(kn_session *s, const kn_session_config *cfg, const kn_client
     kn_client_config cc = *net;
     cc.event = on_event;
     cc.event_user = s;
-    cc.max_rollback = cfg->max_rollback ? cfg->max_rollback : KN_RB_DEFAULT_ROLLBACK;
-    if (!cfg->start)
+    uint8_t limit = cfg->max_rollback ? cfg->max_rollback : KN_RB_DEFAULT_ROLLBACK;
+    cc.max_rollback = cfg->told_rollback ? cfg->told_rollback : limit;
+    if (!cfg->start || cc.max_rollback > limit)
         return -1;
     return kn_client_init(&s->client, &cc);
 }

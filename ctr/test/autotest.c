@@ -6,6 +6,7 @@
 //   90 hold A     keep it down until "90 hold -"
 //   92 mash A 900   press it over and over until frame 900
 //   95 touch 30 200
+//   95 touch door         the button with the door, wherever it stands now
 //   99 type 1.2.3.4       answer to the next keyboard; without one it is cancelled
 //   120 drag 100 60 6      a finger from there, 6 pixels down per frame, for 20 frames
 //   0 trace 900           first line only: brightness of the first 900 frames, in brightness.txt: top mean, most, bottom mean, most, top sides
@@ -23,6 +24,7 @@
 //   500 glide 8          pictures of 8 frames in a row, from the next one in which somebody glides at least 6 pixels
 //   100 picture classic_1x   another picture during the game, by its name in config.txt. No button does that
 //   100 card slow 1300     every write and every load takes that many ms longer
+//   500 chip deaf          the graphics chip does not answer from now on: the processor has to make the pictures
 //   0 clean              removes the saves and pictures of earlier runs, then a file put-X becomes X. Here and not in the script
 //                       that starts the emulator, because only here nobody else is using the card
 //   0 black              the frames in which the program waits behind black count too. Else the time stands still then,
@@ -54,10 +56,12 @@
 #include "../source/app_wide.h"
 #include "../source/menu.h"
 #include "../source/dropped.h"
+#include "../source/map/map.h"
 #include "../source/net_if.h"
 #include "../source/picture.h"
 #include "../source/console/speedtest_ctr.h"
 #include "../source/console/sound.h"
+#include "../source/console/video.h"
 
 #define DIR "sdmc:/3ds/katam/"
 
@@ -81,7 +85,7 @@ static int loudest;
 static const char *on = "black"; // before the menu
 static const char *const screens[] = {
     [SCR_MAIN] = "main", [SCR_MULTI] = "multi", [SCR_ONLINE] = "online", [SCR_LOCAL] = "local", [SCR_NEAR] = "near", [SCR_CONNECTING] = "connecting", [SCR_LOBBY] = "lobby",
-    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_FORGET] = "forget", [SCR_SAVES] = "saves", [SCR_SAVE_EDIT] = "edit", [SCR_MESSAGE] = "message", [SCR_GAME] = "game"};
+    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_FORGET] = "forget", [SCR_SAVES] = "saves", [SCR_SAVE_EDIT] = "edit", [SCR_MESSAGE] = "message", [SCR_GAME] = "game", [SCR_ROOM] = "room"};
 static u32 next_game_frame, route_left, route_keys;
 static FILE *route;
 static bool in_game;
@@ -364,6 +368,9 @@ void input_scan(void) {
         if (sscanf(w, "drag %d %d %d", &x, &y, &drag) == 3) {
             touch = (touchPosition){(u16)x, (u16)y};
             pulse = KEY_TOUCH, pulse_end = frame + 20;
+        } else if (!strncmp(w, "touch door", 10)) {
+            touch = (touchPosition){(u16)(map_door_x() + 24), 225};
+            pulse = KEY_TOUCH, pulse_end = frame + 4;
         } else if (sscanf(w, "touch %d %d", &x, &y) == 2) {
             touch = (touchPosition){(u16)x, (u16)y};
             pulse = KEY_TOUCH, pulse_end = frame + 4;
@@ -405,6 +412,7 @@ void input_scan(void) {
             picture_parse(&to, w + 8), autotest_picture = (int)to;
         }
         else if (sscanf(w, "card slow %d", &autotest_card_slow) == 1) {}
+        else if (!strcmp(w, "chip deaf")) video_chip_deaf();
         else if (!strcmp(w, "event home")) platform_test_event(APTHOOK_ONSUSPEND);
         else if (!strcmp(w, "event back")) platform_test_event(APTHOOK_ONRESTORE);
         else if (!strcmp(w, "event lid")) platform_test_event(APTHOOK_ONSLEEP);

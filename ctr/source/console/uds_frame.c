@@ -103,7 +103,7 @@ void uds_box_clear(UdsBox *b) {
 bool uds_box_put(UdsBox *b, const uint8_t *packet, size_t len) {
     uint32_t w = b->w, used = w - __atomic_load_n(&b->r, __ATOMIC_ACQUIRE);
     uint8_t head[2] = {(uint8_t)len, (uint8_t)(len >> 8)};
-    if (!len || len > UDS_PACKET_MAX || UDS_BOX_BYTES - used < 2 + len) return false;
+    if (!len || len > UDS_BOX_ITEM || UDS_BOX_BYTES - used < 2 + len) return false;
     copy_in(b, w, head, 2);
     copy_in(b, w + 2, packet, len);
     __atomic_store_n(&b->w, w + 2 + (uint32_t)len, __ATOMIC_RELEASE);

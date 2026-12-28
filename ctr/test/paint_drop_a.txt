@@ -1,0 +1,33 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+80 A
+81 wait saves
+95 A
+96 wait lobby
+130 SELECT
+131 wait room
+200 DOWN
+215 A
+225 touch 160 215
+232 wait lobby
+900 shot lobby drop_1_lobby
+910 START
+920 wait game
+1220 shot game drop_2_both
+1230 wait left 1
+1260 shot game drop_3_left
+1500 shot game drop_4_cpu
+1510 START
+1610 shot game drop_5_paused
+1620 START
+1700 touch door
+1730 touch 95 145
+1740 wait online
+1800 B
+1807 B
+1810 wait main
+1820 START

@@ -15,12 +15,20 @@ export TMPDIR := $(abspath $(TMP))
 export ASAN_OPTIONS := abort_on_error=0
 
 .PHONY: test threads
-test: $(TMP)/uds_link_test $(TMP)/uds_measure_test
+test: $(TMP)/uds_air_test $(TMP)/uds_link_test $(TMP)/uds_measure_test
+	$(TMP)/uds_air_test
 	$(TMP)/uds_link_test $(QUICK)
 	$(TMP)/uds_measure_test
-threads: $(TMP)/uds_link_threads $(TMP)/uds_measure_threads
+threads: $(TMP)/uds_air_threads $(TMP)/uds_link_threads $(TMP)/uds_measure_threads
+	$(TMP)/uds_air_threads
 	$(TMP)/uds_link_threads quick
 	$(TMP)/uds_measure_threads 0
+$(TMP)/uds_air_test: test/uds_air_test.c $(LINK) $(HEAD)
+	@mkdir -p $(TMP)
+	$(HOSTCC) $(FLAGS) $(SAFE) test/uds_air_test.c $(LINK) -o $@
+$(TMP)/uds_air_threads: test/uds_air_test.c $(LINK) $(HEAD)
+	@mkdir -p $(TMP)
+	$(HOSTCC) $(FLAGS) -fsanitize=thread test/uds_air_test.c $(LINK) -o $@
 $(TMP)/uds_link_test: test/uds_link_test.c $(LINK) $(NET) $(HEAD)
 	@mkdir -p $(TMP)
 	$(HOSTCC) $(FLAGS) $(SAFE) test/uds_link_test.c $(LINK) $(NET) -o $@

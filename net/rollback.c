@@ -221,10 +221,11 @@ static void update_skew(kn_rollback *rb)
  * back as many frames as the network delay plus our lead. If one console can go
  * back less far than the other, the other runs ahead by half the difference, but
  * by no more than the delay: with that lead its inputs arrive just in time and
- * the slower one has nothing left to correct. 0 between equal consoles. */
+ * the slower one has nothing left to correct. 0 between equal consoles. Both sides work
+ * with the limits in peer_rollback, our own among them, so that their plans match. */
 static int32_t planned_lead(const kn_rollback *rb, int s)
 {
-    int32_t half = (rb->cfg.max_rollback - rb->cfg.peer_rollback[s]) * (SKEW_ONE / 2);
+    int32_t half = (rb->cfg.peer_rollback[rb->cfg.local_slot] - rb->cfg.peer_rollback[s]) * (SKEW_ONE / 2);
     int32_t most = rb->delay[s] > 0 ? rb->delay[s] : 0;
     return half > most ? most : half < -most ? -most : half;
 }

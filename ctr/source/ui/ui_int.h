@@ -13,6 +13,10 @@ enum { ANIM_FILE_BARS = 0x350, ANIM_CURSOR = 0x355, ANIM_MENU_BARS = 0x357, ANIM
 enum { ICON_GAME, ICON_ONLINE, ICON_SETTINGS, ICON_NOTICE, ICONS };
 enum { BAR_CAP = 34, BAR_END = 8, BAR_H = 24, HEAD_CAP = 46, HEAD_END = 18, HEAD_H = 23 };
 
+enum { KEY_A, KEY_B, KEY_X, KEY_START, KEY_SELECT, KEYS };
+enum { KEY_H = 16, KEY_W = 16, START_W = 44, SELECT_W = 51 }; // larger than in the game, to go with our heavier words
+enum { KEY_EDGE = 1, KEY_FIELD, KEY_SOFT, KEY_WHITE, KEY_COLOURS }; // colour numbers: the letter's edge, the field, its corners, ring and letter
+
 typedef struct {
     Pic bar;            // the left end, one column to repeat, the right end
     Pic number[4];      // dots and P1 to P4, for the left end of a bar
@@ -21,6 +25,8 @@ typedef struct {
     Pic box;            // window for texts
     Pic progress;       // the checkered field of a file bar
     Pic filled[10];     // what lies over it, 8 pixels more each time
+    Pic key[KEYS];      // the signs of the console's buttons: ring, field, and a letter with an edge
+    uint16_t key_pal[2][KEY_COLOURS]; // as in the game, and grey for a button that does nothing now
     uint16_t bar_pal[2][16]; // grey, gold
     uint16_t head_pal[16], box_pal[16], progress_pal[16];
 } Art;
@@ -48,6 +54,8 @@ void put_row(int tex, int x, int y, const uint16_t *colour, int n); // the same 
 void fill(int tex, Box b, uint16_t colour);
 void wipe(int tex, Box b); // to see-through
 void blit(int tex, const Pic *p, Box from, int x, int y, const uint16_t *pal);
+void to_tiles(uint8_t *to, const Pic *p);
+void lay_tiles(int tex, Box b, const uint8_t *px, const uint16_t pal[16]);
 void stretch_bar(int tex, const Pic *p, int cap, int end, int x, int y, int w, const uint16_t *pal);
 void stretch_box(int tex, const Pic *p, int side, int top, int bottom, Box to, const uint16_t *pal);
 

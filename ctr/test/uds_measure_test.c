@@ -52,6 +52,7 @@ static int done(Deed d) { return count[d]; }
 static void console(int me) {
     char path[300];
     fake_me = me;
+    cost = me ? cost_old : cost_new;
     snprintf(path, sizeof path, "%s/wireless%d%d.txt", getenv("TMPDIR"), room, me);
     CHECK((report = fopen(path, "w")));
     MeasureHost h = {.fast = me == 0, .build = {7, (uint8_t)(now.other_build ? me : 0)}, .frame = frame, .write = write_line, .allow = allow, .done = done};
@@ -72,6 +73,21 @@ static void console(int me) {
         int breaks = 0;
         for (const char *p = v; *p; p++) breaks += *p == '\n';
         CHECK(breaks == 5 && strlen(v) < 250);
+        // The tables reach far enough: with one call in a hundred at 4 ms, 99 % of the usual ones do not become the worst.
+        double all, p99, worst, more[2];
+        const char *line = NULL, *first = NULL;
+        int found = 0;
+        for (int i = 0; i < uds_measure_line_count(); i++) {
+            line = uds_measure_line(i);
+            if (!first && strstr(line, "calls on the guest")) first = line;
+            const char *late = strstr(line, " ms takes ");
+            if (late && found < 2) CHECK(sscanf(late, " ms takes %lf us longer", &more[found++]) == 1);
+        }
+        CHECK(first && sscanf(strstr(first, "a refresh "), "a refresh %lf (%lf, %lf)", &all, &p99, &worst) == 3);
+        CHECK(all > 1500 && all < 4000 && p99 < 9000 && worst > 2047);
+        // Two threads on two processors of this computer: the work hardly notices.
+        CHECK(found == 2 && more[0] < 1500 && more[1] < 1500);
+        CHECK(strstr(v, "Game slower: host "));
         if (now.no_deeds) CHECK(strstr(v, "Lid not done, HOME not done, asleep not done"));
         else CHECK(strstr(v, now.sleep_kept ? "Lid kept, HOME kept, asleep kept" : "Lid kept, HOME kept, asleep lost"));
     }
@@ -81,6 +97,7 @@ static void console(int me) {
 static void play(Case c, uint32_t loss, uint32_t delay, uint32_t jitter) {
     pid_t pid[2];
     fake_air();
+    fake_like_consoles();
     air->loss_ppm = loss, air->delay_us = delay, air->jitter_us = jitter, air->twice_ppm = 2000;
     now = c;
     fflush(stdout);

@@ -8,6 +8,7 @@
 #include "../link_if.h"
 #include "../menu.h"
 #include "../net_if.h"
+#include "../paints.h"
 #include "../pacing.h"
 #include "../roms.h"
 #include "../savetrack.h"
@@ -60,7 +61,8 @@ static Config cfg;
 static Menu menu;
 static bool old_model; // an Old 3DS
 static bool as_old;    // this game runs on a New 3DS as slowly as on an Old one, see old_wanted()
-#define OLD_ROLLBACK 4 // frames that an Old 3DS can roll back
+#define OLD_ROLLBACK 8 // frames that an Old 3DS can roll back
+#define OLD_TOLD 4 // what it tells the others: a console that can go back further then runs ahead of it, and it has less to correct
 static bool slow(void) { return old_model || as_old; }
 static uint8_t *rom;
 static size_t rom_size;
@@ -330,7 +332,7 @@ static bool link_ending; // it was told to stop
 
 static bool local_wireless(void) { // it is on, or about to be
     if (uds_link_state() != UDS_OFF || menu.screen == SCR_NEAR) return true;
-    return (menu.screen == SCR_CONNECTING || menu.screen == SCR_LOBBY) && menu.way != NIF_INTERNET;
+    return (menu.screen == SCR_CONNECTING || menu.screen == SCR_LOBBY || menu.screen == SCR_ROOM) && menu.way != NIF_INTERNET;
 }
 
 static void link_apply(void) {
@@ -371,7 +373,15 @@ typedef struct {
     float sum_us, worst_us;
 } MapView;
 
+// Of the last 10 seconds, for the log
+typedef struct {
+    uint64_t since, replay_ticks;
+    int replays, rollbacks, deepest, still;
+    LeftOut had;
+} Judged;
+
 static struct {
+    bool room; // not a game but the collection room
     bool online, asking; // asking: "Leave the current game?" is shown
     int answer;    // the one with the star, 0 = Yes. Only a paused game has it
     u32 swallowed; // buttons that answered and are still down: not for the game
@@ -391,6 +401,8 @@ static struct {
     uint32_t frames, work_us;
     bool worked; // the last refresh ran a frame, so work_us is new
     LeftOut left_out; // the picture of a frame that came after a rollback
+    u64 decided; // when it was decided about the picture of this refresh
+    Judged judged;
     bool other_view; // the bottom screen showed something else than draw_play_bottom()
     int tapped;      // button of draw_play_bottom(), -1 = none
     u64 reported_until;
@@ -427,11 +439,16 @@ static void run_timed(const uint16_t keys[APP_PLAYERS], uint8_t cpu_mask, uint32
 #ifdef AUTOTEST
     autotest_frame();
 #endif
+    const u64 begun = svcGetSystemTick();
     if (t == DIAG_T_REPLAY) g.left_out.replays++;
-    else if (!(flags & APP_NO_VIDEO) && slow() && leave_out(&g.left_out)) flags |= APP_NO_VIDEO;
+    else if (!(flags & APP_NO_VIDEO)) {
+        g.decided = begun;
+        if (slow() && leave_out(&g.left_out, (uint32_t)(ms_since(video_refreshed_at()) * 1000.0f))) flags |= APP_NO_VIDEO;
+    }
     diag_timer_start(t);
     app_run_frame(keys, cpu_mask, flags);
     diag_timer_stop(t);
+    if (t == DIAG_T_REPLAY) g.judged.replays++, g.judged.replay_ticks += svcGetSystemTick() - begun;
     over_ran(&g.over, app_session_over && app_session_over());
     savetrack_ran(&g.track, sram_version(), app_sram());
 }
@@ -505,7 +522,7 @@ static void came_back(void) {
     net_drop();
     if (near_on) near_end(); // begins again if it is still wanted
     link_ending = network_used(NET_FOR_LINK); // sockets do not survive sleep
-    if (menu.screen == SCR_GAME) restart_timing(), g.map.again = true;
+    if (menu.screen == SCR_GAME || menu.screen == SCR_ROOM) restart_timing(), g.map.again = true;
     else video_forget_refreshes();
 }
 
@@ -736,12 +753,13 @@ static void diag_news(void) {
     diag_wait = false;
     if (ready < 0) notice("No problem reports: the SD card is full or locked.");
     else if (diag_last_run_failed())
-        last_run = "The game didn't close properly last time. There's a report in /3ds/katam/diag on the SD card.";
+        last_run = "The game didn't close properly last time.\nReport: /3ds/katam/diag";
 }
 
 static void diag_play(const AppInit *in) {
-    char settings[80];
-    snprintf(settings, sizeof settings, "picture=%s\nlate_input=%d\none_file=%d\n", picture_key[cfg.picture], cfg.late_input, in->one_file);
+    char settings[120];
+    int n = snprintf(settings, sizeof settings, "picture=%s\nlate_input=%d\none_file=%d\n", picture_key[cfg.picture], cfg.late_input, in->one_file);
+    if (in->colour) snprintf(settings + n, sizeof settings - (size_t)n, "colours=%d,%d,%d,%d\n", in->colour[0], in->colour[1], in->colour[2], in->colour[3]);
     const struct diag_session s = {.rom_sha1 = rom_sha1, .save = app_sram(), .save_size = (uint32_t)app_sram_size(), .seed = in->seed,
                                    .player_mask = in->player_mask, .local_slot = in->local_slot, .online = in->online,
                                    .regions = gKatamHashRegionNames, .region_count = KatamStateHash ? HASH_PARTS : 0, .settings = settings};
@@ -799,21 +817,22 @@ static void play_start(bool online) {
     AppInit in = {.rom = rom, .rom_size = rom_size, .online = online, .player_mask = 1};
     g.past = online ? malloc(SAVEPAST_COUNT * size) : NULL;
     bool ok = g.saved && g.copy && (g.past || !online);
+    NifStart st;
     if (ok && online) {
-        NifStart st;
         ok = nif_start_info(&st);
         if (!ok) snprintf(err, sizeof err, "%s", nif_last_error()[0] ? nif_last_error() : "The game ended before it started.");
         nif_lobby(&g.lobby);
         dropped_begin(&g.dropped);
         g.waiting = (Waiting){0}, g.waits = 0;
         if (ok && st.save_len != size) {
-            snprintf(err, sizeof err, "The host's save is damaged. Pick a different one.");
+            snprintf(err, sizeof err, "The host's save is damaged.");
             ok = false;
         }
         if (ok) {
             in.sram = st.save, in.sram_size = size, in.seed = st.seed;
-            in.player_mask = st.player_mask, in.local_slot = (uint8_t)st.local_slot;
+            in.player_mask = st.player_mask, in.local_slot = (uint8_t)st.local_slot, in.colour = st.colour;
             g.leader = g.lobby.leader_slot;
+            ui_kirbys(st.colour, 0);
             if (g.leader == st.local_slot) g.save = begin.save, name_players();
         }
     } else if (ok) {
@@ -911,8 +930,7 @@ static void write_or_ask(void) {
         if (!writer_failed() && taken) return;
         if (g.online) net_close_now(); // nobody polls while a page is up
         menu_sound_play(MENU_ERROR);
-        if (!(page("Not saved", "Can't save. The SD card may be full or locked.\n\n"
-                   "Close the game before you take it out.", "Try again", "Leave anyway", KEY_B, NULL, 0) & KEY_A)) return;
+        if (!(page("Not saved", "Is the SD card full or locked?", "Try again", "Leave anyway", KEY_B, NULL, 0) & KEY_A)) return;
     }
 }
 
@@ -944,11 +962,12 @@ static void play_stop(const char *why) {
 #ifdef AUTOTEST
     SoundStats a = sound_stats();
     autotest_play_over(frame_now(), a.gaps, a.skips, a.overflows, g.cpu_misses, g.gpu_misses);
-    char left[60];
-    snprintf(left, sizeof left, "pictures left out: %lu, most in a row %lu", g.left_out.all, g.left_out.most);
+    char left[120];
+    snprintf(left, sizeof left, "pictures left out: %lu, most refreshes in a row %lu; drawn as there was room: %lu, too late %lu",
+             g.left_out.all, g.left_out.most, g.left_out.fitted, g.left_out.late);
     autotest_note(left);
 #endif
-    if (g.online && slow()) diag_event(DIAG_E_NOTE, (s32)g.left_out.all, (s32)g.left_out.most, "pictures left out after rollbacks: in all, most in a row");
+    if (g.online && slow()) diag_event(DIAG_E_NOTE, (s32)g.left_out.all, (s32)g.left_out.most, "pictures left out after rollbacks: in all, most refreshes in a row");
     diag_pause(1);
     left_at = platform_ms();
     if (g.online) end_session();
@@ -1016,15 +1035,17 @@ static const char *log_header(void) {
 static void draw_nametags(PicturePlace place) {
     const char *tag[APP_PLAYERS] = {0};
     TagHead head[APP_PLAYERS] = {0};
+    uint8_t colour[APP_PLAYERS];
     for (int i = 0; i < APP_PLAYERS; i++) {
         AppPlayerPos p;
+        colour[i] = g.lobby.player[i].colour;
         tag[i] = name_here(&g.lobby, g.net.cpu_mask, i);
         if (!app_player_pos(i, &p)) continue;
         int dx = 0, dy = 0;
         if (PpuGlideOffset) PpuGlideOffset(i, &dx, &dy);
         head[i] = (TagHead){p.x + dx, p.y + dy, p.visible};
     }
-    ui_draw_tags(tag, head, place);
+    ui_draw_tags(tag, colour, head, place);
 }
 
 static UiOver over_now(void) {
@@ -1044,7 +1065,9 @@ static void ask_to_leave(void) {
 static void draw_play_bottom(const MapInput *touch, float black) {
     static UiView v;
     static bool faded;
-    if (g.asking) {
+    if (g.room) {
+        ui_room(&v, &g.lobby, current_notice());
+    } else if (g.asking) {
         const UiOver o = over_now();
         ui_leave(&v, &o);
     } else {
@@ -1084,10 +1107,12 @@ static void draw_map(void) {
     else m->ignore = false;
     const MapInput in = {down && !m->ignore, (int16_t)t.px, (int16_t)t.py}, none = {0};
     MapPlayers who = {.people = 1};
+    uint8_t colour[APP_PLAYERS];
     if (g.online) {
         who.people = people_here(&g.lobby, g.net.cpu_mask);
         who.local = (uint8_t)g.lobby.local_slot;
-        for (int i = 0; i < APP_PLAYERS; i++) who.tag[i] = name_here(&g.lobby, g.net.cpu_mask, i);
+        for (int i = 0; i < APP_PLAYERS; i++) who.tag[i] = name_here(&g.lobby, g.net.cpu_mask, i), colour[i] = g.lobby.player[i].colour;
+        who.colour = colour;
     }
     static UiView v;
     const UiOver o = over_now();
@@ -1257,8 +1282,8 @@ static void draw_play(bool fresh) {
     PicturePlace place = video_show_picture(cfg.picture);
     if (g.online) draw_nametags(place);
     draw_shade(400, black);
-    const bool map = have_map && (g.asking || !g.log_view);
-    bool page = !have_map && (g.asking || !g.log_view);
+    const bool map = have_map && !g.room && (g.asking || !g.log_view);
+    bool page = !map && (g.asking || !g.log_view);
     if (page) {
         MapInput t = finger();
         if (!t.down) g.map.ignore = false;
@@ -1308,6 +1333,29 @@ static void people_step(void) {
 #endif
 }
 
+// For the log, every 10 seconds and only if there was a rollback: how deep they went, what a replayed frame took, and what became
+// of the pictures after them (pacing.h).
+static void judge_rollbacks(void) {
+    Judged *j = &g.judged;
+    const LeftOut *l = &g.left_out;
+    if (l->replays > 0) j->rollbacks++;
+    if (l->replays > j->deepest) j->deepest = l->replays;
+    if (l->in_row > j->still) j->still = l->in_row;
+    if (!j->since) j->since = platform_ms();
+    if (platform_ms() - j->since < 10000) return;
+    if (j->rollbacks) {
+        diag_event(DIAG_E_NOTE, j->rollbacks, j->deepest, "rollbacks in 10 s: how many, most frames replayed in one refresh");
+        if (j->replays)
+            diag_event(DIAG_E_NOTE, (s32)((double)j->replay_ticks * 1000000.0 / SYSCLOCK_ARM11 / j->replays), j->replays, "replayed frames in 10 s: us each, how many");
+    }
+    if (j->rollbacks && slow()) {
+        diag_event(DIAG_E_NOTE, (s32)(l->all - j->had.all), (s32)(l->unknown - j->had.unknown), "pictures left out in 10 s: no room, of these for lack of measurements");
+        diag_event(DIAG_E_NOTE, (s32)(l->fitted - j->had.fitted), (s32)(l->late - j->had.late), "pictures after rollbacks in 10 s: drawn as there was room, of these too late");
+        diag_event(DIAG_E_NOTE, (s32)(l->forced - j->had.forced), j->still, "pictures after rollbacks in 10 s: drawn without room, most refreshes left out in a row");
+    }
+    *j = (Judged){.since = platform_ms(), .had = *l};
+}
+
 // One refresh. False when the game has ended and the menu takes over.
 static bool play_refresh(void) {
     diag_timer_start(DIAG_T_IDLE);
@@ -1353,7 +1401,7 @@ static bool play_refresh(void) {
 
     u64 start = svcGetSystemTick();
     bool fresh = false, leave = false;
-    leave_out_begin(&g.left_out);
+    leave_out_begin(&g.left_out, refreshes - 1 + !gpu_in_time);
     for (int i = 0; i < n; i++) {
         if (simulate(i + 1 < n ? APP_NO_VIDEO : 0)) {
             g.fps_frames++;
@@ -1376,6 +1424,8 @@ static bool play_refresh(void) {
     g.late_ms = (float)wait / 1000.0f;
     const float gpu_ms = shown ? video_gpu_ms() : 0;
     g.work_us = (uint32_t)((g.cpu_ms + gpu_ms) * 1000.0f);
+    if (fresh && shown) leave_out_drew(&g.left_out, (uint32_t)((ms_since(g.decided) + gpu_ms) * 1000.0f));
+    if (g.online) judge_rollbacks();
     g.worked = !paused;
 
     SoundStats a = sound_stats();
@@ -1412,15 +1462,108 @@ static bool play_refresh(void) {
         submit_save())
         savetrack_written(&g.track);
     if (aptCheckHomePressRejected()) {
-        tell("No HOME Menu in multiplayer.\nTouch the door on the map to leave.");
+        tell("No HOME Menu in multiplayer.");
         g.header_age = 0;
     }
     leave = bottom_buttons() || leave;
     bool end = g.over.from && g.net.confirmed >= g.over.from; // the same on every console
     if (!g.online && app_session_over && app_session_over()) leave = true; // back to the list of saves
     went_well = end;
-    if (leave || end) play_stop(leave ? NULL : "The End! Thanks for playing.");
+    if (leave || end) play_stop(leave ? NULL : "Thanks for playing!");
     return !leave && !end;
+}
+
+// --- The collection room ------------------------------------------------------
+// The game's own, opened from the lobby, with what the host's save has unlocked. The session goes on meanwhile, and what
+// is chosen there is the colour of this player's Kirby. Nothing of it is written anywhere.
+
+#define ROOM_LOADS 8 // frames in which it builds its page, without a picture and without sound
+static uint8_t my_colour = NIF_OWN_COLOUR; // the last choice, until the program ends
+static struct {
+    uint8_t treasures[NIF_TREASURES], colour;
+} room;
+
+static void room_paint(void) { // tells the others if there is a new one
+    if (app_room_colour() == room.colour) return;
+    room.colour = my_colour = app_room_colour();
+    nif_set_colour(my_colour);
+}
+
+static void room_close(const char *why) {
+    room_paint();
+    play_fade_out();
+    sound_stop();
+    app_exit();
+    input_scan(); // B once more during the fade is not meant for the lobby
+    menu_room_over(&menu);
+    fade_begin(&menu_fade, false);
+    menu_music_start(rom, rom_size);
+    diag_event(DIAG_E_NOTE, my_colour, nif_state(), why);
+}
+
+static void room_open(void) {
+    const u64 since = platform_ms();
+    char err[160];
+    uint8_t colour[APP_PLAYERS];
+    NifLobby l;
+    nif_lobby(&l);
+    menu_music_fade();
+    menu_fade_out();
+    menu_music_stop(); // it uses the memory of the game
+    memset(&g, 0, sizeof g);
+    g.room = true;
+    g.tapped = -1;
+    g.drag_y = -1;
+    scroll_reset(&g.scroll);
+    log_draw_reset();
+    g.lobby = l;
+    memcpy(room.treasures, l.treasures, sizeof room.treasures);
+    for (int i = 0; i < APP_PLAYERS; i++) colour[i] = l.player[i].colour;
+    const AppInit in = {.rom = rom, .rom_size = rom_size, .player_mask = 1, .local_slot = (uint8_t)(l.local_slot > 0 ? l.local_slot : 0),
+                        .colour = colour, .treasures = room.treasures};
+    if (!app_init(&in, err, sizeof err)) {
+        menu_room_over(&menu);
+        notice(err);
+        fade_begin(&menu_fade, false);
+        menu_music_start(rom, rom_size);
+        return;
+    }
+    room.colour = app_room_colour();
+    sound_start(app_audio_rate());
+    app_wide_set(cfg.picture == PICTURE_WIDE);
+    video_forget_picture();
+    g.map.ignore = true;
+    const uint16_t none[APP_PLAYERS] = {0};
+    for (int i = 0; i < ROOM_LOADS; i++) app_run_frame(none, 0xE, APP_NO_VIDEO | APP_NO_AUDIO);
+    restart_timing();
+    diag_event(DIAG_E_NOTE, (s32)(platform_ms() - since), room.colour, "collection room opened: ms, colour");
+}
+
+// One refresh.
+static void room_refresh(void) {
+    const u32 refreshes = video_wait_refresh();
+    net_poll();
+    nif_lobby(&g.lobby);
+    // The game begins, the connection is gone, or the host has changed the save.
+    const bool shut = nif_state() != NIF_LOBBY || !g.lobby.has_treasures || memcmp(g.lobby.treasures, room.treasures, sizeof room.treasures);
+    const int n = shut ? 0 : pacer_step(&g.pacer, refreshes);
+    if (n) video_begin();
+    for (int i = 0; i < n; i++) {
+        const uint16_t keys[APP_PLAYERS] = {read_buttons()};
+        const int16_t *pcm;
+        app_run_frame(keys, 0xE, i + 1 < n ? APP_NO_VIDEO : 0);
+        const size_t samples = app_audio(&pcm);
+        sound_write(pcm, samples);
+        g.frames++;
+    }
+    if (n) {
+        if (g.log_view) log_touch();
+        draw_play(true);
+        video_end();
+    }
+    room_paint();
+    if (shut) room_close("collection room closed by the session: colour, state of the session");
+    else if (app_session_over() || g.tapped >= 0 || g.asking) room_close("collection room left: colour, state of the session");
 }
 
 // --- Menus ------------------------------------------------------------------
@@ -1463,7 +1606,7 @@ static void old_wanted(void) { as_old = !old_model && cfg.mac_link && input_held
 
 static void speed_step(void) { // for each round of run()
     static bool now;
-    if (menu.screen != SCR_GAME && menu.screen != SCR_CONNECTING && menu.screen != SCR_LOBBY) as_old = false;
+    if (menu.screen != SCR_GAME && menu.screen != SCR_CONNECTING && menu.screen != SCR_LOBBY && menu.screen != SCR_ROOM) as_old = false;
     if (now == as_old) return;
     now = as_old;
     osSetSpeedupEnable(!now); // stays so after HOME and sleep
@@ -1508,8 +1651,10 @@ static void connect_now(void) {
     snprintf(c.tag, sizeof c.tag, "%s", cfg.tag);
     memcpy(c.rom_sha1, rom_sha1, sizeof c.rom_sha1);
     c.max_rollback = slow() ? OLD_ROLLBACK : 0;
+    c.told_rollback = slow() ? OLD_TOLD : 0;
     platform_set_online(true, false);
     nif_connect(&c, platform_ms()); // a failure shows up as NIF_ERROR
+    nif_set_colour(my_colour);
 }
 
 static void join(void) {
@@ -1525,7 +1670,7 @@ static void start_ready(void) {
     // Else the lobby was left meanwhile, or another save was chosen
     if (!begin.stale && menu.screen == SCR_LOBBY && nif_state() == NIF_LOBBY && menu.save_id == begin.chosen) {
         diag_event(DIAG_E_NOTE, begin.save.id, begin.trouble != NULL, "online game from save: number; 1 = trouble");
-        if (!begin.trouble && !nif_request_start(begin.data, KATAM_SAVE_SIZE)) begin.trouble = "Couldn't start the game. Try again.";
+        if (!begin.trouble && !nif_request_start(begin.data, KATAM_SAVE_SIZE)) begin.trouble = "Couldn't start the game.";
         if (begin.trouble) notice(begin.trouble), menu_sound_play(MENU_ERROR), saves_known = false;
     }
     free(begin.data);
@@ -1588,6 +1733,7 @@ static bool act(unsigned a) {
         if (ready) play_start(false);
         else free(begin.data), begin.data = NULL, chosen_at = 0, music_due = rom_at == ROM_LOADING, game_over(false, NULL);
     }
+    if (a & ACT_ROOM) room_open();
     if (a & ACT_PLAY_ONLINE) wait_for_work(), play_start(true);
     if (!(a & ACT_EXIT)) return true;
     menu_music_fade();
@@ -1612,10 +1758,23 @@ static bool menu_frame(void) {
     net_poll();
     nif_lobby(&lobby);
     menu.host = lobby.leader_slot >= 0 && lobby.leader_slot == lobby.local_slot;
+    static Paints paints;
+    static u64 sprayed_at;
+    uint8_t colour[APP_PLAYERS];
+    const unsigned sprayed = paints_look(&paints, &lobby, menu.screen == SCR_LOBBY && last_view.kind == UI_LOBBY && menu_fade.last <= 0);
+    for (int i = 0; i < APP_PLAYERS; i++) colour[i] = lobby.player[i].colour;
+    ui_kirbys(colour, sprayed);
+    if (sprayed && platform_ms() >= sprayed_at + 200) menu_sound_play(MENU_SPRAY), sprayed_at = platform_ms(); // one for all who are sprayed at once
+    static const uint8_t nothing[NIF_TREASURES];
+    if (menu_in_lobby(&menu)) nif_set_treasures(menu.save_id > 0 ? menu.save.treasures : menu.save_id == SAVE_NEW ? nothing : NULL);
+    menu.room = lobby.has_treasures && app_room_colour && !begin.data; // begin: the game is about to start
     input_scan();
-    u32 d = input_down();
+    static Combo combo; // held on the way into the menu or by habit, it neither begins the game nor opens anything
+    bool fired;
+    u32 d = input_down() & combo_step(&combo, input_held(), old_model ? KEY_L | KEY_R : KEY_ZL | KEY_ZR, KEY_START | KEY_SELECT, &fired);
+    if (input_held() & (KEY_START | KEY_L | KEY_R | KEY_ZL | KEY_ZR)) d &= ~KEY_SELECT; // on the way to one of the combinations
     unsigned k = (d & KEY_UP ? MK_UP : 0) | (d & KEY_DOWN ? MK_DOWN : 0) | (d & KEY_A ? MK_A : 0) | (d & KEY_B ? MK_B : 0) |
-                 (d & KEY_START ? MK_START : 0) | (d & KEY_X ? MK_X : 0) | (d & KEY_LEFT ? MK_LEFT : 0) | (d & KEY_RIGHT ? MK_RIGHT : 0);
+                 (d & KEY_START ? MK_START : 0) | (d & KEY_SELECT ? MK_SELECT : 0) | (d & KEY_X ? MK_X : 0) | (d & KEY_LEFT ? MK_LEFT : 0) | (d & KEY_RIGHT ? MK_RIGHT : 0);
     const char *closed = nif_missing();
     platform_cut_off(); // the menu explains a closed session by itself
     diag_news();
@@ -1642,7 +1801,7 @@ static bool menu_frame(void) {
     else if (heard < 0 && here > people) heard = MENU_JOIN;
     if (heard >= 0) menu_sound_play((MenuSound)heard);
     people = here, last_screen = menu.screen, went_well = false;
-    if (menu.screen != SCR_GAME) {
+    if (menu.screen != SCR_GAME && menu.screen != SCR_ROOM) {
         static bool shown;
         bool asking = answer == LINK_ASKING;
         const UiState st = {.cfg = &cfg, .lobby = &lobby, .net = nif_state(), .number = asking ? pairing.number : -1,
@@ -1656,7 +1815,7 @@ static bool menu_frame(void) {
             const char *tag[APP_PLAYERS];
             const TagHead nowhere[APP_PLAYERS] = {0};
             for (int i = 0; i < APP_PLAYERS; i++) tag[i] = lobby.player[i].present ? lobby.player[i].tag : NULL;
-            ui_draw_tags(tag, nowhere, (PicturePlace){0});
+            ui_draw_tags(tag, colour, nowhere, (PicturePlace){0});
         }
         video_end();
         if (left_at) diag_event(DIAG_E_NOTE, (s32)(platform_ms() - left_at), 0, "from the game to the first menu picture: ms");
@@ -1714,7 +1873,7 @@ static void run(void) {
         log_clock((uint32_t)platform_ms(), menu.screen == SCR_GAME ? frame_now() : 0);
         watch();
 #ifdef AUTOTEST
-        if (menu.screen != SCR_GAME) autotest_state(menu.screen == SCR_SAVES && !menu.list ? -1 : (int)menu.screen, false, 0, NULL); // the list is still read
+        if (menu.screen != SCR_GAME && menu.screen != SCR_ROOM) autotest_state(menu.screen == SCR_SAVES && !menu.list ? -1 : (int)menu.screen, false, 0, NULL); // the list is still read
 #endif
         if (menu.screen == SCR_GAME) {
             diag_frame_begin(frame_now());
@@ -1724,6 +1883,13 @@ static void run(void) {
             AppPicture seen;
             app_picture(&seen);
             if (menu.screen == SCR_GAME) autotest_state(SCR_GAME, g.asking && !g.online, frame_now(), seen.pixels);
+#endif
+        } else if (menu.screen == SCR_ROOM) {
+            room_refresh();
+#ifdef AUTOTEST
+            AppPicture seen;
+            app_picture(&seen);
+            if (menu.screen == SCR_ROOM) autotest_state(SCR_ROOM, false, g.frames, seen.pixels);
 #endif
         } else {
             if (!look_wait()) return;
@@ -1783,6 +1949,7 @@ int main(void) {
 #endif
 
     // Reached by START in the menu, and when the system closes the program.
+    if (menu.screen == SCR_ROOM) room_close("collection room closed with the program: colour, state of the session");
     if (menu.screen == SCR_GAME) play_stop(NULL);
     else end_session();
     net_close_now();

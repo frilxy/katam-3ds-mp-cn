@@ -80,6 +80,17 @@ API(int, pc_start, peer *p, const uint8_t *save, uint32_t len, uint32_t now)
     return kn_client_start(&p->s.client, save, len, now);
 }
 API(int, pc_can_start, peer *p) { return kn_client_can_start(&p->s.client); }
+API(void, pc_set_treasures, peer *p, const uint8_t *t, uint32_t now) { kn_client_set_treasures(&p->s.client, t, now); }
+API(void, pc_set_colour, peer *p, int colour, uint32_t now) { kn_client_set_colour(&p->s.client, (uint8_t)colour, now); }
+API(int, pc_colour, peer *p, int slot) { return kn_client_colour(&p->s.client, slot); }
+API(int, pc_picks, peer *p, int slot) { return kn_client_colour_picks(&p->s.client, slot); }
+API(int, pc_treasures, peer *p, uint8_t *out)
+{
+    const uint8_t *t = kn_client_treasures(&p->s.client);
+    if (t)
+        memcpy(out, t, KN_TREASURES_SIZE);
+    return t != NULL;
+}
 API(void, pc_leave, peer *p, uint32_t now) { kn_client_leave(&p->s.client, KN_BYE_LEFT, now); }
 API(int, pc_flushed, peer *p) { return kn_client_flushed(&p->s.client); }
 API(void, pc_recv, peer *p, const uint8_t *data, size_t len, uint32_t now)

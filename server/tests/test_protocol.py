@@ -17,6 +17,230 @@ class Case(unittest.TestCase):
         return sum(text in line for line in self.b.lines)
 
 
+class Choices(Case):
+    """Colours, and what the leader's save has unlocked."""
+
+    def setUp(self):
+        super().setUp()
+        self.players = [self.b.join() for _ in range(3)]
+        self.a, self.b1, self.c = self.players
+        self.b.run(.3, self.players)
+
+    def colour(self, player, seq, colour):
+        return self.b.send(player, COLOUR, colour_body(seq, colour))
+
+    def save(self, player, seq, treasures):
+        return self.b.send(player, TREASURES, treasures_body(seq, treasures))
+
+    def lobby(self, wait=.3):
+        """What everybody sees by now."""
+        alive = [p for p in self.players if self.b.relay.slots[p.slot]]
+        out = self.b.run(wait, alive)
+        last = [of_type(out, LOBBY, p.addr)[-1] for p in alive]
+        self.assertEqual(len({p.body for p in last}), 1)
+        return last[0]
+
+    def test_no_save_chosen_is_not_a_save_with_nothing(self):
+        self.colour(self.a, 1, 2)
+        seen = self.lobby()
+        self.assertEqual((seen.treasures, seen.colours, seen.colour_seq), (None, [OWN] * 4, (1, 0, 0, 0)))
+        self.save(self.a, 1, bytes(36))
+        seen = self.lobby()
+        self.assertEqual((seen.treasures, seen.colours, seen.treasures_seq), (bytes(36), [OWN] * 4, (1, 0, 0, 0)))
+        self.save(self.a, 2, None)
+        self.assertIsNone(self.lobby().treasures)
+
+    def test_everybody_hears_of_a_change_at_once(self):
+        t = treasures(1, 5)
+        for change in (lambda: self.save(self.a, 1, t), lambda: self.colour(self.b1, 1, 5)):
+            self.b.run(.17, self.players)
+            out = change()
+            self.assertEqual({p.type for p, _ in out}, {LOBBY})
+            self.assertEqual({a for _, a in out}, {p.addr for p in self.players})
+            self.assertEqual({p.treasures for p, _ in out}, {t})
+        self.assertEqual({tuple(p.colours) for p, _ in out}, {(OWN, 5, OWN, OWN)})
+
+    def test_only_paints_that_the_save_holds(self):
+        for n, held in enumerate(((), (0,), (13,), (0, 4, 13), tuple(range(14))), 1):
+            t = bytearray(treasures(*held))
+            t[22:24] = b"\xff\xff"          # bits that are no paint
+            t[21] |= 0xC0
+            self.save(self.a, n, bytes(t))
+            for colour in range(256):
+                self.b.now += .11
+                out = self.colour(self.b1, n * 256 + colour, colour)
+                self.assertEqual(out[0][0].colours, [OWN, colour if colour in held else OWN, OWN, OWN])
+
+    def test_equal_colours_are_allowed(self):
+        self.save(self.a, 1, treasures(7))
+        for p in self.players:
+            self.colour(p, 1, 7)
+        self.assertEqual(self.lobby().colours, [7, 7, 7, OWN])
+
+    def test_another_save(self):
+        self.save(self.a, 1, treasures(7, 8))
+        self.colour(self.b1, 1, 7)
+        self.colour(self.c, 1, 8)
+        self.assertEqual(self.lobby().colours, [OWN, 7, 8, OWN])
+        self.save(self.a, 2, treasures(8))
+        seen = self.lobby()
+        self.assertEqual((seen.colours, seen.colour_seq), ([OWN, OWN, 8, OWN], (0, 1, 1, 0)))
+        self.save(self.a, 3, None)
+        self.assertEqual(self.lobby().colours, [OWN] * 4)
+        self.save(self.a, 4, treasures(7, 8))
+        self.assertEqual(self.lobby().colours, [OWN, 7, 8, OWN])
+
+    def test_only_the_leader_decides_what_is_unlocked(self):
+        self.save(self.a, 1, treasures(2))
+        self.lobby()
+        for p in (self.b1, self.c):
+            self.assertEqual(self.save(p, 1, treasures(3)), [])     # nobody hears of it at once
+        seen = self.lobby()
+        self.assertEqual((seen.treasures, seen.treasures_seq), (treasures(2), (1, 1, 1, 0)))
+        out = self.b.send(self.a, BYE, b"\0")                       # now B leads
+        self.assertEqual({p.treasures for p in of_type(out, LOBBY)}, {treasures(3)})
+        new = self.b.join()
+        self.assertEqual(new.slot, 0)
+        self.players = [new, self.b1, self.c]
+        self.assertIsNone(self.lobby().treasures)
+        self.save(new, 1, treasures(4))
+        self.assertEqual(self.lobby().treasures, treasures(4))
+
+    def test_who_leaves_takes_the_colour_along(self):
+        self.save(self.a, 1, treasures(1, 2, 3))
+        self.colour(self.b1, 9, 3)
+        self.assertEqual(self.lobby().colours, [OWN, 3, OWN, OWN])
+        out = self.b.send(self.b1, BYE, b"\0")
+        self.assertEqual({tuple(p.colours) for p in of_type(out, LOBBY)}, {(OWN,) * 4})
+        new = self.b.join()
+        self.assertEqual(new.slot, 1)
+        self.players[1] = new
+        seen = self.lobby()
+        self.assertEqual((seen.colours, seen.colour_seq), ([OWN] * 4, (0,) * 4))
+        self.colour(new, 1, 2)                                      # counts from 1 again
+        self.assertEqual(self.lobby().colours, [OWN, 2, OWN, OWN])
+
+    def test_late_joiner_sees_everything(self):
+        self.save(self.a, 1, treasures(6))
+        self.colour(self.c, 1, 6)
+        late = self.b.knock()
+        lobby = only(self.b.send(late, PING, bytes(4)), LOBBY, late.addr)
+        self.assertEqual((lobby.treasures, lobby.colours), (treasures(6), [OWN, OWN, 6, OWN]))
+
+    def test_may_be_the_first_packet_after_welcome(self):
+        self.save(self.a, 1, treasures(6))
+        late = self.b.knock()
+        out = self.colour(late, 1, 6)
+        self.assertEqual(of_type(out, LOBBY, late.addr)[-1].colours, [OWN, OWN, OWN, 6])
+
+    def test_copies_and_late_packets_change_nothing(self):
+        self.save(self.a, 5, treasures(1, 2, 3))
+        self.colour(self.b1, 5, 1)
+        for seq, colour in ((5, 2), (4, 2), (0, 2), (5 - 0x7FFF & 0xFFFF, 2)):
+            self.b.now += .2
+            self.assertEqual(self.colour(self.b1, seq, colour), [])
+            self.assertEqual(self.save(self.a, seq, treasures(9)), [])
+        seen = self.lobby()
+        self.assertEqual((seen.colours, seen.treasures), ([OWN, 1, OWN, OWN], treasures(1, 2, 3)))
+        for seq in (0x7000, 0xE000, 0xFFFF, 1):                     # goes round
+            self.b.now += .2
+            self.colour(self.b1, seq, 1 + seq % 3)
+            self.assertEqual(self.lobby().colours[1], 1 + seq % 3)
+
+    def test_malformed(self):
+        self.save(self.a, 1, treasures(1))
+        before = self.lobby()
+        for has in (2, 255):
+            self.assertEqual(self.b.send(self.a, TREASURES, struct.pack("<HB36s", 9, has, treasures(2))), [])
+        out = self.b.raw(pack(COLOUR, 1, self.a.token, colour_body(9, 1)), self.a.addr)
+        self.assertEqual({p.type for p, _ in out} - {BYE}, set())   # a token for another slot
+        after = self.lobby()
+        self.assertEqual((after.body[4:60], after.colours, after.treasures),
+                         (before.body[4:60], before.colours, before.treasures))
+        self.save(self.a, 2, None)                                  # bytes without a save are not passed on
+        self.b.send(self.a, TREASURES, struct.pack("<HB36s", 3, 0, treasures(2)))
+        self.assertIsNone(self.lobby().treasures)
+
+    def test_quick_changes_cost_little_and_the_last_one_wins(self):
+        self.save(self.a, 1, treasures(*range(14)))
+        self.b.run(.3, self.players)
+        for player in (self.a, self.b1):
+            count = 0
+            for i in range(1000):                                   # 1 s
+                self.b.now += .001
+                got = self.b.send(player, COLOUR, colour_body(i + 1, i % 14))
+                got += self.b.send(player, TREASURES, treasures_body(i + 2, treasures(*range(i % 2, 14))))
+                got += self.b.tick()
+                count += len(of_type(got, LOBBY, self.c.addr))
+            self.assertLessEqual(count, 15)
+            self.assertGreaterEqual(count, 9)
+            out = self.b.run(.11, self.players)                     # not only with the next regular one
+            self.assertEqual(of_type(out, LOBBY, self.c.addr)[0].colours[player.slot], 999 % 14)
+
+    def start(self, change=lambda: None):
+        save = b"x" * 1500
+        self.b.send(self.a, START_REQ, start_req_body(save))
+        change()
+        for i in range(2):
+            self.b.send(self.a, SAVE_CHUNK, chunk_body(save, i))
+        out = []
+        for p in self.players[1:]:
+            if self.b.relay.slots[p.slot]:
+                out += self.b.send(p, SAVE_ACK, save_ack_body(zlib.crc32(save), 3))
+        return of_type(out, START)
+
+    def test_start_fixes_the_colours(self):
+        self.save(self.a, 1, treasures(1, 2, 3))
+        self.colour(self.a, 1, 1)
+        self.colour(self.b1, 1, 9)                                  # not unlocked
+        self.colour(self.c, 1, 2)
+        first = self.start(lambda: self.colour(self.c, 2, 3))       # changed in the last moment
+        self.assertEqual({tuple(p.colours) for p in first}, {(1, OWN, 3, OWN)})
+        self.assertEqual(len(first), 3)
+        for seq, colour in ((3, 1), (4, 2)):
+            self.assertEqual(self.colour(self.c, seq, colour), [])
+            self.assertEqual(self.save(self.a, seq, treasures()), [])
+        out = self.b.run(1, self.players)
+        again = of_type(out, START)
+        self.assertGreaterEqual(len(again), 24)                     # nobody has acknowledged it
+        self.assertEqual({p.body for p in again}, {first[0].body})
+        seen = of_type(out, LOBBY)[-1]
+        self.assertEqual((seen.state, seen.colours, seen.treasures), (2, [1, OWN, 3, OWN], treasures(1, 2, 3)))
+        self.b.send(self.c, BYE, b"\0")
+        self.assertEqual(self.lobby().colours, [1, OWN, OWN, OWN])
+        for p in (self.a, self.b1):
+            self.b.send(p, BYE, b"\0")
+        self.players = [self.b.join(), self.b.join()]               # the next session knows nothing of it
+        seen = self.lobby()
+        self.assertEqual((seen.colours, seen.treasures), ([OWN] * 4, None))
+
+    def test_the_save_that_is_played_decides(self):
+        """Its owner leaves once it is here: the others start with it, not with the next one's."""
+        self.save(self.a, 1, treasures(1))
+        self.save(self.b1, 1, treasures(2))
+        self.colour(self.b1, 1, 1)
+        self.colour(self.c, 1, 2)
+        save = b"x" * 1500
+        self.b.send(self.a, START_REQ, start_req_body(save))
+        for i in range(2):
+            self.b.send(self.a, SAVE_CHUNK, chunk_body(save, i))
+        out = self.b.send(self.a, BYE, b"\0")
+        seen = of_type(out, LOBBY)[-1]
+        self.assertEqual((seen.state, seen.treasures, seen.colours), (1, treasures(1), [OWN, 1, OWN, OWN]))
+        for p in (self.b1, self.c):
+            out = self.b.send(p, SAVE_ACK, save_ack_body(zlib.crc32(save), 3))
+        self.assertEqual({tuple(p.colours) for p in of_type(out, START)}, {(OWN, 1, OWN, OWN)})
+
+    def test_abandoned_start(self):
+        """Back in the lobby the leader's treasures count again."""
+        self.save(self.a, 1, treasures(1))
+        self.save(self.b1, 1, treasures(2))
+        self.b.send(self.a, START_REQ, start_req_body(b"x" * 1500))
+        out = self.b.send(self.a, BYE, b"\0")
+        seen = of_type(out, LOBBY)[-1]
+        self.assertEqual((seen.state, seen.leader, seen.treasures), (0, 1, treasures(2)))
+
+
 class Header(Case):
     def test_malformed_packets_are_dropped_silently(self):
         p = self.b.join()
@@ -26,7 +250,7 @@ class Header(Case):
             "empty": b"", "short header": good[:15], "no body": good[:16],
             "too short": good[:-1], "too long": good + b"\0",
             "magic": b"KAMQ" + good[4:],
-            "version": good[:4] + b"\1" + good[5:],
+            "version": good[:4] + b"\2" + good[5:],
             "type 0": pack(0, p.slot, p.token), "type 18": pack(18, p.slot, p.token),
             "type 255": pack(255, p.slot, p.token, bytes(4)),
             "slot 4": pack(PING, 4, p.token, bytes(4)),
@@ -66,7 +290,8 @@ class Header(Case):
     def test_exact_length_for_every_client_type(self):
         p = self.b.join()
         for kind, size in {PING: 4, PONG: 4, START_REQ: 8, SAVE_ACK: 20, START_ACK: 4,
-                           DROP_ACK: 5, CHECKSUM: 16, BYE: 1}.items():
+                           DROP_ACK: 5, CHECKSUM: 16, BYE: 1, COLOUR: 3,
+                           TREASURES: 39}.items():
             for wrong in (size - 1, size + 1):
                 self.b.now += 0.001
                 self.b.send(p, kind, bytes(wrong))
@@ -136,7 +361,7 @@ class Joining(Case):
         return p
 
     def test_refuse_version(self):
-        for old_or_new in (1, 3):
+        for old_or_new in (1, 2, 4, 255):
             p = self.refused(1, hello(42, version=old_or_new))
         self.refused(1, hello(42, version=1, max_rollback=0))   # as version 1 sends it
         self.assertEqual(p.nonce, 42)

@@ -45,7 +45,7 @@ typedef struct { double avg, p99, worst; int n; } Stats;
 typedef struct { uint32_t t[SAMPLES]; int n; } Samples;
 // S_ROLL is used by one kind of rollback at a time, the last five by one picture size.
 enum { S_FRAME, S_FRAME_LAST = S_FRAME + 2, S_REPLAY, S_SAVE, S_LOAD, S_SAVE_LEAN, S_LOAD_LEAN, S_CHECK, S_ZERO, S_ROLL,
-       S_GAME, S_DRAW, S_CONVERT, S_FLUSH, S_SOUND, S_KINDS };
+       S_GAME, S_DRAW, S_CONVERT, S_FLUSH, S_SOUND, S_EMPTIED, S_KEPT, S_KINDS };
 // The picture sizes. The wide view draws the middle one in rooms too small for the large one.
 enum { CLASSIC, MIDDLE, LARGE, SIZES };
 static const char *const size_name[SIZES] = {"classic", "268x160", "400x240"};
@@ -72,6 +72,7 @@ static struct {
     Stage stage;
     int at;            // step or round within the stage
     uint64_t began;    // of the stage
+    bool by_chip;      // the graphics chip makes the texture of the last picture
     bool in_game;      // app.h has a game: the running one or our own
     size_t state;      // size of a snapshot, rounded up
     uint8_t *pool, *original, *block, *ring[RING];
@@ -194,6 +195,7 @@ static void show_picture(AppPicture *p) {
     *p = (AppPicture){.width = APP_FB_W, .height = APP_FB_H, .stride = APP_FB_W, .reason = APP_WIDE_OFF};
     if (t.host.get_picture) t.host.get_picture(p);
     else p->pixels = app_framebuffer();
+    t.by_chip = p->for_chip;
     if (t.host.picture) t.host.picture(p);
 }
 
@@ -205,6 +207,10 @@ static int run_full(uint32_t frame) {
     app_audio(&pcm);
     show_picture(&p);
     return size_of(&p);
+}
+
+static void settle(void) {
+    if (t.host.settle) t.host.settle();
 }
 
 static void run_heard(uint32_t frame) { // the same without a picture
@@ -307,6 +313,7 @@ static bool step_play(void) {
         uint64_t a = t.host.ticks();
         int size = run_full(t.frame++);
         a = t.host.ticks() - a;
+        settle();
         t.scene_at++;
         t.block_of[size]++;
         if (t.there) add(S_FRAME + size, a);
@@ -394,6 +401,7 @@ static void step_size(void) {
     uint64_t took[3];
     const int16_t *pcm;
     AppPicture p;
+    settle();
     set_view(t.size != CLASSIC);
     for (int i = 0; i < 3; i++) {
         app_state_load(b->state);
@@ -411,12 +419,25 @@ static void step_size(void) {
     t.host.picture_ticks(&convert, &flush);
     add(S_CONVERT, convert);
     add(S_FLUSH, flush);
+    if (!t.host.keep_caches || t.game.old) return; // without an L2 cache there is next to nothing to lose
+    for (int kept = 0; kept < 2; kept++) { // the same frame after one whose picture emptied the caches, and after one that did not
+        app_state_load(b->state);
+        t.host.keep_caches(kept);
+        run_full(b->frame);
+        settle();
+        t.host.keep_caches(false);
+        uint64_t a = t.host.ticks();
+        run_full(b->frame + 1);
+        add(S_EMPTIED + kept, t.host.ticks() - a);
+        settle();
+    }
 }
 
 static void say_size(void) {
-    static const char *const what[] = {"game", "drawing", "conversion", "cache flush", "sound"};
-    char s[40];
-    for (int i = 0; i < 5; i++) {
+    const char *const what[] = {"game", "drawing", t.by_chip ? "to the chip" : "conversion", "cache flush", "sound", "frame, caches emptied", "frame, caches kept"};
+    char s[48];
+    for (int i = 0; i < 7; i++) {
+        if (!t.s[S_GAME + i].n) continue;
         snprintf(s, sizeof s, "%s, %s", size_name[t.size], what[i]);
         say_stats(false, s, S_GAME + i);
         t.s[S_GAME + i].n = 0;
@@ -473,6 +494,7 @@ static void step_roll(void) {
     }
     app_state_load(t.block);
     run_full(b->frame + (uint32_t)n - 1);
+    settle();
     uint64_t a = t.host.ticks();
     app_state_load(b->state);
     for (int i = 0; i < n; i++) {
@@ -644,7 +666,7 @@ const char *speedtest_start(const SpeedHost *host, const SpeedGame *game) {
     t.depths = game->old ? DEPTHS : (int)(sizeof depths_new / sizeof depths_new[0]);
     t.way_of = game->old ? ways_old : ways_new;
     char s[40];
-    report("Speed test, version 6");
+    report("Speed test, version 7");
     if (game->old)
         report(game->real ? "ON AN OLD 3DS." : "AS AN OLD 3DS: this console, slowed down to 268 MHz without L2 cache. Memory and system are still those of a New 3DS.");
     speedtest_say(false, "Covers: rollbacks of %s frames as net/rollback.h does them, a snapshot every %d frames, %d slots;", list(s, sizeof s, t.depth_of, t.depths),

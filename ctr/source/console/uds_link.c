@@ -5,6 +5,7 @@
 
 enum { KIND_GAME = 1, KIND_MEASURE = 2 };
 enum { NODES = 4, SCAN_PAUSE_MS = 700, SCANS_FAILED = 3, MISSED = 3, CONNECT_TRIES = 3, FETCH_ERRORS = 60, FRAMES_AT_ONCE = 32 };
+enum { AGAIN_MS = 16, LOOK_MS = 100 }; // after an error; and even if nobody says that something has arrived
 
 typedef enum { WANT_STOP, WANT_SCAN, WANT_HOST, WANT_JOIN } Want;
 typedef struct {
@@ -34,13 +35,12 @@ static struct {
 static bool thread_there; // not joined yet
 static uint8_t kind = KIND_GAME;
 
-// Of the thread that sends and receives.
+// Of the main thread.
 static struct {
     bool host, status_due, seen_host, lost;
     uint16_t mask;
     uint8_t info[UDS_INFO_BYTES] __attribute__((aligned(4))), info_sent[UDS_INFO_BYTES]; // the system copies whole words
     bool block, blocked;
-    unsigned errors;
     UdsUnpack in;
     uint16_t in_from;
     struct { uint16_t to; UdsFrame f; } out[NODES - 1];
@@ -50,9 +50,20 @@ static struct {
 } l;
 static UdsBox to_relay, to_client;
 
+// Between the main thread and the one that makes the calls. In a box each frame has its node in front, low byte first.
+static UdsBox to_air, from_air;
+static struct {
+    bool quit, full; // full: a frame waits for room in from_air
+    uint32_t errors; // one after the other
+    uint32_t out, in, not_now, refused, box_full, calls, us, worst;
+} radio; // all atomic
+#define ADD(what, n) __atomic_fetch_add(&radio.what, (n), __ATOMIC_RELAXED)
+#define GET(what) __atomic_load_n(&radio.what, __ATOMIC_RELAXED)
+
+static const char no_memory[] = "Not enough memory. Restart the console.";
 static void say(char *out, size_t size, const char *text, UsysResult rc) { snprintf(out, size, "%s (%08lX)", text, (unsigned long)(uint32_t)rc); }
 
-// --- The thread -----------------------------------------------------------------
+// --- What is wanted, and what came of it --------------------------------------------
 
 typedef struct {
     Want want;
@@ -71,7 +82,8 @@ static bool tell(uint32_t turn, UdsState state, const char *text, UsysResult rc)
     bool same = turn == s.turn;
     if (same) {
         s.state = state;
-        if (state == UDS_ERROR) say(s.error, sizeof s.error, text, rc);
+        if (state == UDS_ERROR && rc) say(s.error, sizeof s.error, text, rc);
+        else if (state == UDS_ERROR) snprintf(s.error, sizeof s.error, "%s", text);
         s.open = state == UDS_HOSTING || state == UDS_JOINED;
     }
     usys_unlock();
@@ -89,6 +101,81 @@ static void took(uint64_t since) {
     s.took_us = us;
     usys_unlock();
 }
+
+// --- Sending and fetching ---------------------------------------------------------
+
+static void called(uint64_t since) {
+    uint32_t took = (uint32_t)((double)(usys_ticks() - since) / usys_ticks_per_us);
+    ADD(calls, 1), ADD(us, took);
+    if (took > GET(worst)) __atomic_store_n(&radio.worst, took, __ATOMIC_RELAXED);
+}
+
+// The system copies whole words. So in both functions the frame begins at one, and the node is in the two bytes before it.
+static void send_all(void) {
+    static uint8_t item[2 + UDS_BOX_ITEM] __attribute__((aligned(4)));
+    for (size_t n; (n = uds_box_take(&to_air, item + 2, UDS_BOX_ITEM)) > 0;) {
+        uint64_t begun = usys_ticks();
+        UsysResult rc = usys_send((uint16_t)(item[2] | item[3] << 8), item + 4, n - 2);
+        called(begun);
+        if (rc < 0) ADD(refused, 1);
+        else if (rc == USYS_NOT_NOW) ADD(not_now, 1);
+    }
+}
+
+static void air(void) {
+    static uint8_t item[4 + UDS_FRAME_MAX + 2] __attribute__((aligned(4)));
+    size_t held = 0; // the length of a frame that has found no room
+    for (;;) {
+        send_all();
+        if (__atomic_load_n(&radio.quit, __ATOMIC_ACQUIRE)) {
+            send_all(); // what was given to it before that
+            return;
+        }
+        bool failed = false;
+        for (;;) {
+            if (!held) {
+                uint16_t from;
+                uint64_t begun = usys_ticks();
+                UsysResult rc = usys_pull(item + 4, UDS_FRAME_MAX, &held, &from);
+                called(begun);
+                failed = rc < 0;
+                if (failed) held = 0, ADD(refused, 1), ADD(errors, 1);
+                else __atomic_store_n(&radio.errors, 0, __ATOMIC_RELAXED);
+                if (!held) break;
+                item[2] = (uint8_t)from, item[3] = (uint8_t)(from >> 8);
+            }
+            if (!uds_box_put(&from_air, item + 2, 2 + held)) {
+                __atomic_store_n(&radio.full, true, __ATOMIC_SEQ_CST);
+                if (!uds_box_put(&from_air, item + 2, 2 + held)) break; // the others wait in the system's buffer
+            }
+            held = 0;
+            ADD(in, 1);
+            send_all(); // what the game sends does not wait for what has arrived
+        }
+        usys_radio_wait(failed ? AGAIN_MS : LOOK_MS);
+    }
+}
+
+static bool radio_on; // of the worker
+
+static bool radio_start(void) {
+    uint32_t *const zero[] = {&radio.errors, &radio.out, &radio.in, &radio.not_now, &radio.refused, &radio.box_full, &radio.calls, &radio.us, &radio.worst};
+    for (size_t i = 0; i < sizeof zero / sizeof *zero; i++) __atomic_store_n(zero[i], 0, __ATOMIC_RELAXED);
+    uds_box_clear(&to_air), uds_box_clear(&from_air);
+    __atomic_store_n(&radio.quit, false, __ATOMIC_RELAXED), __atomic_store_n(&radio.full, false, __ATOMIC_RELAXED);
+    return radio_on = kind == KIND_MEASURE || usys_thread(USYS_RADIO, air, true); // the measuring makes the calls itself
+}
+
+static void radio_stop(void) {
+    if (radio_on && kind != KIND_MEASURE) {
+        __atomic_store_n(&radio.quit, true, __ATOMIC_RELEASE);
+        do usys_radio_wake();
+        while (!usys_join(USYS_RADIO, 1000)); // a call into the system ends sooner or later
+    }
+    radio_on = false;
+}
+
+// --- The thread that looks, opens and connects --------------------------------------
 
 static UsysNet found[UDS_GAMES_MAX]; // of the thread
 
@@ -120,6 +207,11 @@ static void merge(uint32_t turn, int n) {
     usys_unlock();
 }
 
+static void begin(uint32_t turn, UdsState state) { // there is a network now
+    if (radio_start()) tell(turn, state, NULL, 0);
+    else tell(turn, UDS_ERROR, no_memory, 0);
+}
+
 static void work(void) {
     enum { NONE, HOST, CLIENT } net = NONE;
     bool on = false;
@@ -127,7 +219,7 @@ static void work(void) {
     for (;;) {
         Turn t = turn_now();
         UsysResult rc = 0;
-        if (net != NONE) usys_close(net == HOST), net = NONE; // each wish begins without a network
+        if (net != NONE) radio_stop(), usys_close(net == HOST), net = NONE; // each wish begins without a network
         if (t.want == WANT_STOP) {
             if (on) usys_exit(), on = false;
             usys_lock();
@@ -158,7 +250,7 @@ static void work(void) {
             failed = rc < 0 ? failed + 1 : 0;
             if (failed >= SCANS_FAILED) {
                 failed = 0;
-                tell(t.turn, UDS_ERROR, "Can't look for games. Try again.", rc);
+                tell(t.turn, UDS_ERROR, "Can't look for games.", rc);
                 wait_turn(t.turn, UINT32_MAX);
                 continue;
             }
@@ -175,8 +267,8 @@ static void work(void) {
             rc = usys_create(kind, NODES, info, sizeof info);
             took(begun);
             if (rc >= 0) net = HOST;
-            if (rc >= 0) tell(t.turn, UDS_HOSTING, NULL, 0);
-            else tell(t.turn, UDS_ERROR, "Can't open the game. Try again.", rc);
+            if (rc >= 0) begin(t.turn, UDS_HOSTING);
+            else tell(t.turn, UDS_ERROR, "Can't open the game.", rc);
         } else {
             static UsysNet to;
             usys_lock();
@@ -191,14 +283,14 @@ static void work(void) {
                 took(begun);
             }
             if (rc >= 0) net = CLIENT;
-            if (rc >= 0) tell(t.turn, UDS_JOINED, NULL, 0);
-            else tell(t.turn, UDS_ERROR, "Can't reach the host. Move closer and try again.", rc);
+            if (rc >= 0) begin(t.turn, UDS_JOINED);
+            else tell(t.turn, UDS_ERROR, "Can't reach the host. Move closer.", rc);
         }
         wait_turn(t.turn, UINT32_MAX);
     }
 }
 
-// --- What is wanted --------------------------------------------------------------
+// --- Asking for something ----------------------------------------------------------
 
 static void fail(const char *why) {
     usys_lock();
@@ -224,13 +316,13 @@ static bool ask(Want want, UdsState state) {
         usys_wake();
         return true;
     }
-    if (thread_there && usys_join(0, 1000)) thread_there = false; // it has nothing left to do but return
+    if (thread_there && usys_join(USYS_WORK, 1000)) thread_there = false; // it has nothing left to do but return
     const char *why = thread_there ? "Still disconnecting. Try again." : usys_prepare();
     if (!why) {
         s.running = thread_there = true;
-        if (usys_thread(0, work, false)) return true;
+        if (usys_thread(USYS_WORK, work, false)) return true;
         s.running = thread_there = false;
-        why = "Not enough memory. Restart the console.";
+        why = no_memory;
     }
     fail(why);
     return false;
@@ -264,7 +356,7 @@ static bool ended(uint32_t ms) {
     usys_lock();
     bool over = s.want == WANT_STOP && !s.running;
     usys_unlock();
-    if (thread_there && (over || ms) && usys_join(0, ms)) thread_there = false;
+    if (thread_there && (over || ms) && usys_join(USYS_WORK, ms)) thread_there = false;
     if (thread_there) return false;
     usys_lock();
     over = s.want == WANT_STOP && !s.running;
@@ -313,7 +405,12 @@ int uds_link_games(UdsGame *out, int max) {
     return n;
 }
 
-UdsStats uds_link_stats(void) { return l.stats; }
+UdsStats uds_link_stats(void) {
+    UdsStats all = l.stats;
+    all.frames_out = GET(out), all.frames_in = GET(in), all.not_now = GET(not_now), all.refused = GET(refused);
+    all.box_full += GET(box_full), all.calls = GET(calls), all.call_us = GET(us), all.call_worst_us = GET(worst);
+    return all;
+}
 uint32_t uds_link_took_us(void) {
     usys_lock();
     uint32_t us = s.took_us;
@@ -383,6 +480,10 @@ static void look_at_status(void) {
 void uds_link_poll(void) {
     ended(0);
     if (!is_open() || l.lost) return;
+    if (GET(errors) >= FETCH_ERRORS) {
+        lost("Lost the wireless connection.");
+        return;
+    }
     if (usys_status_changed() || l.status_due) look_at_status();
     if (!l.host || l.lost) return;
     if (memcmp(l.info, l.info_sent, sizeof l.info)) {
@@ -398,31 +499,32 @@ void uds_link_block(bool block) { l.block = block; }
 // --- Packets ------------------------------------------------------------------------
 
 static void send_frame(uint16_t to, const UdsFrame *f) {
-    UsysResult rc = usys_send(to, f->data, f->len);
-    if (rc < 0) l.stats.refused++;
-    else if (rc == USYS_NOT_NOW) l.stats.not_now++;
-    else l.stats.frames_out++;
+    static uint8_t item[UDS_BOX_ITEM];
+    item[0] = (uint8_t)to, item[1] = (uint8_t)(to >> 8);
+    memcpy(item + 2, f->data, f->len);
+    if (uds_box_put(&to_air, item, 2 + f->len)) ADD(out, 1), usys_radio_wake();
+    else ADD(box_full, 1);
 }
 
-static size_t radio(uint16_t *from, uint8_t *buf, size_t cap) {
+static bool next_frame(size_t *n, uint16_t *from) {
+    static uint8_t item[UDS_BOX_ITEM];
+    size_t got = uds_box_take(&from_air, item, sizeof item);
+    if (__atomic_exchange_n(&radio.full, false, __ATOMIC_SEQ_CST)) usys_radio_wake(); // there is room again
+    if (got <= 2) return false;
+    *from = (uint16_t)(item[0] | item[1] << 8);
+    memcpy(l.in.data, item + 2, *n = got - 2);
+    return true;
+}
+
+static size_t arrived(uint16_t *from, uint8_t *buf, size_t cap) {
     size_t n;
     for (int i = 0; i < FRAMES_AT_ONCE; i++) {
         if ((n = uds_unpack(&l.in, buf, cap)) > 0) {
             *from = l.in_from;
             return n;
         }
-        if (usys_pull(l.in.data, sizeof l.in.data, &n, from) < 0) {
-            l.stats.refused++;
-            l.in.len = l.in.at = 0;
-            if (++l.errors == FETCH_ERRORS) lost("Lost the wireless connection.");
-            return 0;
-        }
-        l.errors = 0;
-        if (!n) {
-            l.in.len = l.in.at = 0;
-            return 0;
-        }
-        l.stats.frames_in++;
+        l.in.len = l.in.at = 0;
+        if (!next_frame(&n, from)) return 0;
         l.in_from = *from;
         bool known;
         if (l.host) {
@@ -432,7 +534,7 @@ static size_t radio(uint16_t *from, uint8_t *buf, size_t cap) {
                 known = l.mask >> (*from - 1) & 1;
             }
         } else known = *from == UDS_HOST_NODE;
-        if (!known) l.stats.foreign++, l.in.len = l.in.at = 0;
+        if (!known) l.stats.foreign++;
         else if (!uds_unpack_begin(&l.in, n)) l.stats.bad++;
     }
     return 0;
@@ -448,7 +550,7 @@ static void client_send(void *self, const uint8_t *data, size_t len) {
 static size_t client_recv(void *self, uint8_t *buf, size_t cap) {
     uint16_t from;
     (void)self;
-    return !l.host && is_open() ? radio(&from, buf, cap) : 0;
+    return !l.host && is_open() ? arrived(&from, buf, cap) : 0;
 }
 
 static void own_send(void *self, const uint8_t *data, size_t len) {
@@ -470,7 +572,7 @@ size_t uds_relay_recv(uint64_t *addr, uint8_t *buf, size_t cap) {
     uint16_t from = UDS_HOST_NODE;
     if (!l.host) return 0;
     size_t n = uds_box_take(&to_relay, buf, cap);
-    if (!n && is_open()) n = radio(&from, buf, cap);
+    if (!n && is_open()) n = arrived(&from, buf, cap);
     *addr = from;
     return n;
 }

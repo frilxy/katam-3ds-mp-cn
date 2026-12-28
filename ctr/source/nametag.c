@@ -2,9 +2,13 @@
 #include "app.h"
 #include <string.h>
 
-// Pink, yellow, red, green: the game's four Kirbys. The order is an
-// assumption.
-const uint8_t player_colour[4][3] = {{255, 150, 190}, {255, 220, 70}, {255, 95, 80}, {110, 220, 110}};
+const uint8_t *name_colour(int slot, uint8_t colour) {
+    // The first four are what the slots have without a paint. The dark ones (grey, blue, brown) are lighter than the Kirby.
+    static const uint8_t rgb[][3] = {
+        {255, 150, 190}, {255, 220, 70}, {255, 95, 80}, {110, 220, 110}, {255, 255, 255}, {150, 150, 160}, {130, 210, 255},
+        {110, 150, 255}, {195, 145, 255}, {50, 225, 175}, {255, 160, 50}, {215, 150, 115}, {255, 105, 215}, {205, 205, 215}};
+    return rgb[colour < sizeof rgb / sizeof *rgb ? colour : slot & 3];
+}
 
 bool nametag_valid(const char *tag, const char **why) {
     size_t n = 0;

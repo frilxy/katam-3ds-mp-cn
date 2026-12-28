@@ -80,7 +80,7 @@ $(B)/core_net.js: $(NET)/tests/core_net.c $(SRC) $(HDR) | dirs
 	    -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32 -sEXPORTED_FUNCTIONS=$(subst $(space),$(comma),$(addprefix _,$(CORE_NET))) \
 	    $(NET)/tests/core_net.c $(SRC) -o $@
 test-core: $(B)/core_net.js
-	NODE_DISABLE_COMPILE_CACHE=1 node $(NET)/tests/core_net.js
+	KATAM_NET_BUILD=$(B) NODE_DISABLE_COMPILE_CACHE=1 node $(NET)/tests/core_net.js
 
 # Everything of the app that the netcode touches, but no console. SECONDS_EACH: play per game.
 APP := $(ROOT)/ctr/source

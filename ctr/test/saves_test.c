@@ -121,6 +121,7 @@ static void test_simple(void) {
     CHECK(savelist_write(c.dir, &e, image_of(12345)));
     savelist_look(c.dir, &c.old, &list);
     CHECK(list.count == 1 && list.entry[0].id == 1 && list.entry[0].chests == 12345 % 85 && list.entry[0].shards == 12345 % 9 && !list.entry[0].damaged);
+    CHECK(!memcmp(list.entry[0].treasures, image_of(12345) + FILES + 8 + CHESTS, KATAM_SAVE_TREASURES) && list.entry[0].treasures[0] == 0xFF);
     CHECK(!strcmp(list.entry[0].who, "Ann, Ben and Cleo") && list.entry[0].when == 1798000000 && game_in(&c, 1) == 12345);
     for (int i = KATAM_SAVE_USED; i < SIZE; i++) CHECK(im[i] == 0xFF); // no names reach the game or the network
     CHECK(savelist_rename(c.dir, 1, "ABCDEFGHIJKLMNOP") == SAVE_DONE && savelist_rename(c.dir, 1, "ABCDEFGHIJKLMNOPQ") != SAVE_DONE);

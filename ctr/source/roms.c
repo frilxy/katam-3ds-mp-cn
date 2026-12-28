@@ -45,19 +45,19 @@ void rom_message(RomStatus st, const RomInfo *info, char *out, size_t out_size) 
         snprintf(out, out_size, "ROM is good: %s (%s).", info ? info->name : "?", info ? info->code : "?");
         break;
     case ROM_MISSING:
-        snprintf(out, out_size, "No ROM found. Put your own dump of the %s version on the SD card.", need);
+        snprintf(out, out_size, "No ROM found. Copy your own %s dump to the SD card.", need);
         break;
     case ROM_UNREADABLE:
-        snprintf(out, out_size, "Can't read the ROM. Check the SD card and copy it again.");
+        snprintf(out, out_size, "Can't read the ROM. Copy it again.");
         break;
     case ROM_UNSUPPORTED:
         snprintf(out, out_size, "This is the %s version. Only the %s version works.", info ? info->name : "?", need);
         break;
     case ROM_WRONG_SIZE:
-        snprintf(out, out_size, "This ROM has the wrong size. Dump your cartridge again.");
+        snprintf(out, out_size, "This ROM has the wrong size.");
         break;
     case ROM_ALTERED:
-        snprintf(out, out_size, "This ROM is damaged or patched. Dump your cartridge again.");
+        snprintf(out, out_size, "This ROM is damaged or patched.");
         break;
     default:
         snprintf(out, out_size, "Wrong ROM. Only the %s version works.", need);

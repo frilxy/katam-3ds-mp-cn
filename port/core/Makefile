@@ -32,7 +32,7 @@ OWN := $(patsubst %.c,$(O)/%.o,$(filter-out bios_math.c katam_save.c,$(wildcard 
 LEAN := 0
 include lean.mk
 LEANLINK :=
-EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeLink NodeFramebuffer NodeVBlankBudget NodeOriginalSearch NodeSearchesStopped KatamStartSession KatamStartMenu KatamFrame KatamStateSize KatamStateSave \
+EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeLink NodeFramebuffer NodeVBlankBudget NodeOriginalSearch NodeSearchesStopped KatamStartSession KatamStartMenu KatamStartRoom KatamRoomColour KatamFrame KatamStateSize KatamStateSave \
     KatamStateLoad malloc free gPortWideView
 comma := ,
 space := $(subst ,, )

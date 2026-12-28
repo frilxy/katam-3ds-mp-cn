@@ -34,6 +34,7 @@ typedef struct {
     uint8_t people; // bit s = slot s is a person. The others are the game's own Kirbys
     uint8_t local; // slot of this console
     const char *tag[MAP_PLAYERS]; // what to call each Kirby; NULL = no name, as with one player
+    const uint8_t *colour; // of each name, see name_colour(). NULL: that of the slots
 } MapPlayers;
 
 enum { MAP_FLIP_X = 1, MAP_FLIP_Y = 2 };
@@ -64,4 +65,5 @@ void map_reset(void); // a game was started or left
 // Once per screen frame. True if the picture changed.
 bool map_update(const MapInput *in, const MapPlayers *players);
 MapDrawList map_draw_list(void);
+int map_door_x(void); // where the button with the door begins now
 bool map_leave_tapped(void); // since the last call: a finger went down and up on the button with the door

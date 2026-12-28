@@ -39,5 +39,6 @@ void ui_over(UiView *v, const UiOver *o); // what lies over the map
 void ui_leave(UiView *v, const UiOver *o); // the same question as a page, where there is no map
 // report: what the button says while a report is being made, or NULL. hints: two lines at most, or NULL.
 void ui_players(UiView *v, const NifLobby *lobby, uint8_t cpu_mask, int ping_ms, const char *report, const char *hints, const char *alert);
+void ui_room(UiView *v, const NifLobby *lobby, const char *alert); // the bottom screen in the collection room
 // The buttons (MK_*) that a tap stands for. A tap on a row moves the cursor there first.
 unsigned ui_keys(const UiView *v, int tapped, Menu *m);

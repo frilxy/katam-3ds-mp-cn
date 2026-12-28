@@ -118,7 +118,7 @@ typedef enum {
 typedef struct {
     uint8_t local_slot, player_mask;    /* slots not in player_mask are CPU from frame 0 */
     uint8_t max_rollback;               /* 0 = default 12 */
-    uint8_t peer_rollback[KN_SLOTS];    /* the others' limits, 0 = the same as ours. Only for pacing */
+    uint8_t peer_rollback[KN_SLOTS];    /* everybody's limit as told to all, also ours, 0 = max_rollback. Only for pacing */
     uint8_t save_interval;              /* K, 0 = default 3. Players may use different values */
     uint8_t sync_test;                  /* N > 0: offline sync test, see kn_rb_sync_test_tick */
     kn_pace_mode pace;

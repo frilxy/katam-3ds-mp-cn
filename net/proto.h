@@ -1,4 +1,4 @@
-/* Wire codec for docs/PROTOCOL.md version 2. No I/O, no allocation, no
+/* Wire codec for docs/PROTOCOL.md version 3. No I/O, no allocation, no
  * alignment or endianness assumptions. */
 #ifndef KN_PROTO_H
 #define KN_PROTO_H
@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 enum {
-    KN_VERSION = 2,
+    KN_VERSION = 3,
     KN_DEFAULT_PORT = 27885,
     KN_MAX_DATAGRAM = 1200,
     KN_HEADER_SIZE = 16,
@@ -23,14 +23,17 @@ enum {
     KN_MAX_KEYS = 64,
     KN_MAX_ROLLBACK = 24,       /* highest limit a client may announce */
     KN_KEYS_VALID = 0x03FF,
-    KN_PING_UNKNOWN = 0xFFFF    /* in LOBBY: not measured yet, or nobody there */
+    KN_PING_UNKNOWN = 0xFFFF,   /* in LOBBY: not measured yet, or nobody there */
+    KN_TREASURES_SIZE = 36,     /* the game's gTreasures */
+    KN_PAINTS = 14,             /* colours 0..13 */
+    KN_COLOUR_OWN = 0xFF        /* the slot's own colour */
 };
 
 typedef enum {
     KN_HELLO = 1, KN_WELCOME, KN_REFUSE, KN_LOBBY, KN_PING, KN_PONG,
     KN_START_REQ, KN_SAVE_CHUNK, KN_SAVE_ACK, KN_START, KN_START_ACK,
     KN_INPUT, KN_DROP, KN_DROP_ACK, KN_CHECKSUM, KN_DESYNC, KN_BYE,
-    KN_INPUTS
+    KN_INPUTS, KN_COLOUR, KN_TREASURES
 } kn_type;
 
 typedef enum {
@@ -88,6 +91,10 @@ typedef struct {
     kn_tag tags[KN_SLOTS];
     uint16_t ping_ms[KN_SLOTS];     /* round trip between each player and the server, for display only */
     uint32_t desync_frame;          /* 0, or the frame of this game's DESYNC, for who missed it */
+    uint8_t colour[KN_SLOTS];       /* what the treasures allow: 0..13 or KN_COLOUR_OWN */
+    uint16_t colour_seq[KN_SLOTS], treasures_seq[KN_SLOTS];     /* the last choice of each player that arrived */
+    uint8_t has_treasures;          /* 0: the leader has not chosen a save */
+    uint8_t treasures[KN_TREASURES_SIZE];
 } kn_lobby_msg;
 
 typedef struct {
@@ -112,7 +119,7 @@ typedef struct {
             const uint8_t *data;                   /* decode: points into the datagram */
         } chunk;
         struct { uint32_t save_crc32; uint8_t bitmap[KN_BITMAP_SIZE]; } save_ack;
-        struct { uint32_t game_id, seed, save_crc32; uint8_t player_mask, max_rollback[KN_SLOTS]; } start;
+        struct { uint32_t game_id, seed, save_crc32; uint8_t player_mask, max_rollback[KN_SLOTS], colour[KN_SLOTS]; } start;
         struct { uint32_t game_id; } start_ack;
         kn_input_msg input;
         kn_inputs_msg inputs;
@@ -121,6 +128,8 @@ typedef struct {
         struct { uint32_t game_id, frame; uint64_t hash; } checksum;
         kn_desync_msg desync;
         struct { uint8_t reason; } bye;
+        struct { uint16_t seq; uint8_t colour; } colour;    /* any value: the server checks it */
+        struct { uint16_t seq; uint8_t present, data[KN_TREASURES_SIZE]; } treasures;
     } u;
 } kn_msg;
 
@@ -144,6 +153,9 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap);
 
 /* 1 if the nametag is 1..12 allowed characters with no outer spaces. */
 int kn_tag_valid(const char *text, size_t len);
+
+/* 1 if colour is a spray paint that these treasures hold. */
+int kn_has_paint(const uint8_t treasures[KN_TREASURES_SIZE], uint8_t colour);
 
 /* CRC-32 as in zlib (Python: zlib.crc32). */
 uint32_t kn_crc32(const uint8_t *data, size_t len);

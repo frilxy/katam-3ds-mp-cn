@@ -17,7 +17,7 @@
 818 wait left 1
 821 hold ZL+ZR+START+SELECT
 825 hold -
-836 touch 175 225
+836 touch door
 866 touch 95 145
 876 wait online
 1693 A
@@ -28,7 +28,7 @@
 2310 shot game hosts_2_guest
 2320 hold ZL+ZR+START+SELECT
 2324 hold -
-2335 touch 175 225
+2335 touch door
 2365 touch 95 145
 2375 wait online
 2435 B

@@ -14,7 +14,7 @@
 309 shot game first
 329 hold ZL+ZR+START+SELECT
 333 hold -
-349 touch 175 225
+349 touch door
 389 touch 95 145
 399 wait saves
 409 B

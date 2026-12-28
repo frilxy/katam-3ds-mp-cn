@@ -36,12 +36,13 @@ typedef struct {
 void uds_info_write(const UdsInfo *i, uint8_t out[UDS_INFO_BYTES]);
 bool uds_info_read(const uint8_t *data, size_t len, UdsInfo *out); // false: not a game of this app, or damaged
 
-// Packets in memory. One thread puts, one thread takes, neither waits. Full: the packet is lost, as on the air.
+// Packets or whole frames in memory. One thread puts, one thread takes, neither waits.
 #define UDS_BOX_BYTES 16384u // a power of two
+#define UDS_BOX_ITEM (2 + UDS_FRAME_MAX) // the largest: a node and its frame
 typedef struct {
     uint8_t data[UDS_BOX_BYTES];
     uint32_t w, r; // free running; atomic
 } UdsBox;
 void uds_box_clear(UdsBox *b); // neither thread may be using it
-bool uds_box_put(UdsBox *b, const uint8_t *packet, size_t len);
+bool uds_box_put(UdsBox *b, const uint8_t *packet, size_t len); // false: full, or too large
 size_t uds_box_take(UdsBox *b, uint8_t *buf, size_t cap); // 0 = empty

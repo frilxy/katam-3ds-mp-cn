@@ -14,20 +14,20 @@ ENV = dict(os.environ, ASAN_OPTIONS="abort_on_error=0:allocator_may_return_null=
 FRAMES = int(float(sys.argv[3]) * 60) if len(sys.argv) > 3 else 1800
 
 ERRORS = {
-    "protocol": "The server has a different version. Update the game or the server.",
-    "rom": "Your ROM is different. Everyone needs the same one.",
-    "build": "You have different versions. Everyone needs the same one.",
+    "protocol": "The server has a different version.",
+    "rom": "You have different ROMs.",
+    "build": "You have different versions.",
     "full": "The game is full.",
     "started": "The game has already started.",
-    "tag": "Your name doesn't work here. Change it in Settings.",
+    "tag": "This name isn't allowed.",
     "other": "The server refused the connection: Because of the test",
-    "silent": "No answer. Check the address. Is the server running?",
+    "silent": "No answer from the server.",
     "lost": "Lost the connection to the server.",
     "closed": "The server was closed.",
     "memory": "Not enough memory. Restart the console.",
-    "save": "The host's save is damaged. Pick a different one.",
-    "removed": "Connection lost. Check your Wi-Fi.",
-    "restarted": "The server was restarted. Join again.",
+    "save": "The host's save is damaged.",
+    "removed": "Connection lost.",
+    "restarted": "The server was restarted.",
 }
 
 started, starting, ending = [], threading.Lock(), False
@@ -171,6 +171,20 @@ def play(count, last=None, frames=None, **net):
     s = [re.search(r"rollbacks (\d+) replayed (\d+) max (\d+) stalls (\d+) waits \d+ ping (-?\d+) fps ([\d.]+)", o) for o in stay]
     return "hash %s at frame %d; rollbacks %s, deepest %s, stalls %s, ping %s, fps %s" % (
         first[str(frames)][:8], frames, *("/".join(m[i] for m in s) for i in (1, 3, 4, 5, 6)))
+
+
+def colours():
+    """Everybody starts with the same colours, only with those that player 1's save has, and the Old 3DS says 4."""
+    g = Game(delay=80, jitter=20, loss=10)
+    for i, colour in enumerate((3, 13, 7, 3)):
+        g.join("Peer%d" % (i + 1), players=4, frames=600, colour=colour, paints=1 << 3 | 1 << 13 if not i else 0x3FFF,
+               **(dict(rollback=8, told=4) if i > 1 else {}))
+    outs, log = g.finish(60)
+    healthy(outs, log)
+    for o in outs:
+        expect("COLOURS 3 13 255 3 limits 12 12 4 4\n" in o, "the same colours everywhere", outs, log)
+        expect(re.search(r"REPLAY \d+ hashes, 0 wrong", o), "replay without rollback", outs, log)
+    return "3 13 own 3"
 
 
 def leave_at_any_time():
@@ -510,6 +524,7 @@ CASES = [
     ("4 players, one leaves", play, (4, {"leave_at": 700}), dict(delay=100, jitter=10, loss=2)),
     ("3 players, one vanishes", play, (3, {"vanish_at": 700}), dict(delay=100, jitter=10, loss=2)),
     ("2 players, one leaves", play, (2, {"leave_at": 500}), dict(delay=60, jitter=5, loss=1)),
+    ("colours, 10% loss", colours, (), {}),
     ("leaving at any time", leave_at_any_time, (), {}),
     ("odd saves", odd_saves, (), {}),
     ("desync", desync, (), {}),

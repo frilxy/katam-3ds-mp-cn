@@ -43,6 +43,8 @@ UsysResult usys_block(bool block);
 UsysResult usys_send(uint16_t to, const void *data, size_t len);
 UsysResult usys_pull(void *buf, size_t cap, size_t *len, uint16_t *from); // len 0: nothing there
 bool usys_wait_data(uint32_t us);  // until something has arrived; false: not within this time. Then fetch until nothing is left
+bool usys_radio_wait(uint32_t ms); // until something has arrived or usys_radio_wake(), at most so long. False: neither
+void usys_radio_wake(void);
 bool usys_status_changed(void);    // since the last call
 UsysResult usys_status(UsysStatus *out);
 int usys_channel(void);
@@ -51,10 +53,11 @@ uint64_t usys_ticks(void);
 extern const double usys_ticks_per_us;
 uint32_t usys_ms(void);
 
-// urgent: before the calling thread, on its core. Otherwise behind it, or on a core with nothing to do.
-bool usys_thread(int which, void (*run)(void), bool urgent); // which: 0 or 1. False: no memory
+// urgent: before the main thread, on its core. Otherwise behind it, or on a core with nothing to do.
+enum { USYS_WORK, USYS_MEASURE, USYS_RADIO, USYS_THREADS }; // the first one is made by the main thread
+bool usys_thread(int which, void (*run)(void), bool urgent); // false: no memory
 bool usys_join(int which, uint32_t ms); // false: still running
-void usys_wait(uint32_t ms);  // thread 0: until usys_wake(), at most so long
+void usys_wait(uint32_t ms);  // USYS_WORK: until usys_wake(), at most so long
 void usys_wake(void);
 void usys_sleep_us(uint32_t us);
 void usys_lock(void); // for a few instructions only

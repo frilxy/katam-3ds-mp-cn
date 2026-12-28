@@ -1,14 +1,14 @@
 [
-  {"name":"knight","what":"Magic calls Meta Knight in a room full of enemies, 4 players","from":400,"to":600,"late":[[0,8],[1,8],[2,12],[3,4]],"budget":{"frame":4.73,"tick12":11.54,"oldFrame":10.47,"old4":11.68,"full":[0,0,0,0,0]}},
-  {"name":"cupid","what":"4 players with Cupid, and one goes through a door","from":390,"to":430,"late":[[1,8],[3,8]],"budget":{"frame":5.72,"tick12":15.5,"oldFrame":12.98,"old4":15.27,"full":[0,0,0,0,0]}},
-  {"name":"doors","what":"4 players through doors all the time","from":290,"to":330,"late":[[0,12],[2,8]],"budget":{"frame":6.62,"tick12":16.43,"oldFrame":15.67,"old4":17.13,"full":[0,0,0,0,0]}},
-  {"name":"doors2","what":"the same in other rooms, with the first picture of a room","from":520,"to":570,"late":[[1,8]],"budget":{"frame":7.34,"tick12":15.73,"oldFrame":17.04,"old4":15.28,"full":[0,0,0,0,0]}},
-  {"name":"bonkers","what":"the camera leaves its limits for a fight and shows what is around the room","from":220,"to":280,"late":[[1,8],[3,8]],"budget":{"frame":5.22,"tick12":11.19,"oldFrame":11.76,"old4":10.29,"full":[0,0,0,0,0]}},
-  {"name":"lasthit","what":"the last hit at a boss, the screen turns grey","from":940,"to":980,"late":[[2,8]],"budget":{"frame":7.45,"tick12":11.34,"oldFrame":17.2,"old4":6.41,"full":[0,0,0,0,0]}},
-  {"name":"map","what":"the first picture of the map","from":290,"to":330,"late":[[1,8]],"budget":{"frame":8.79,"tick12":11.71,"oldFrame":20.71,"old4":7.7,"full":[0,0,0,0,0]}},
-  {"name":"goal","what":"a goal star and the goal game","from":588,"to":640,"late":[[3,8]],"slot":3,"budget":{"frame":5.77,"tick12":14.2,"oldFrame":13.28,"old4":14.89,"full":[0,0,0,0,0]}},
-  {"name":"mix","what":"chance: rooms, abilities and doors","from":460,"to":510,"late":[[1,8],[0,12]],"budget":{"frame":6.64,"tick12":14.93,"oldFrame":15.56,"old4":14.94,"full":[0,0,0,0,0]}},
-  {"name":"crowd","what":"the fullest collision list of a room, 25 of 31","from":316,"to":370,"late":[[1,8]],"budget":{"frame":5.4,"tick12":13.22,"oldFrame":12.05,"old4":15.05,"full":[0,0,0,0,0]}},
-  {"name":"effects","what":"many local effects at once, 22 of 32","from":316,"to":370,"late":[[1,8]],"budget":{"frame":4.58,"tick12":10.41,"oldFrame":9.84,"old4":9.68,"full":[0,0,0,0,0]}},
-  {"name":"opening","what":"the opening, one player","from":1780,"to":1830,"late":[],"budget":{"frame":9.28,"tick12":12.86,"oldFrame":22.58,"old4":7.09,"full":[0,0,0,0,0]}}
+  {"name":"knight","what":"Magic calls Meta Knight in a room full of enemies, 4 players","from":400,"to":600,"late":[[0,8],[1,8],[2,12],[3,4]],"budget":{"frame":4.55,"tick12":10.94,"oldFrame":10.5,"old4":11.81,"full":[0,0,0,0,0]}},
+  {"name":"cupid","what":"4 players with Cupid, and one goes through a door","from":390,"to":430,"late":[[1,8],[3,8]],"budget":{"frame":5.46,"tick12":13.89,"oldFrame":13.01,"old4":15.32,"full":[0,0,0,0,0]}},
+  {"name":"doors","what":"4 players through doors all the time","from":290,"to":330,"late":[[0,12],[2,8]],"budget":{"frame":6.4,"tick12":14.79,"oldFrame":15.65,"old4":17.18,"full":[0,0,0,0,0]}},
+  {"name":"doors2","what":"the same in other rooms, with the first picture of a room","from":520,"to":570,"late":[[1,8]],"budget":{"frame":7.16,"tick12":14.24,"oldFrame":17.03,"old4":15.34,"full":[0,0,0,0,0]}},
+  {"name":"bonkers","what":"the camera leaves its limits for a fight and shows what is around the room","from":220,"to":280,"late":[[1,8],[3,8]],"budget":{"frame":5.02,"tick12":10.6,"oldFrame":11.77,"old4":10.35,"full":[0,0,0,0,0]}},
+  {"name":"lasthit","what":"the last hit at a boss, the screen turns grey","from":940,"to":980,"late":[[2,8]],"budget":{"frame":7.13,"tick12":10.68,"oldFrame":17.19,"old4":6.4,"full":[0,0,0,0,0]}},
+  {"name":"map","what":"the first picture of the map","from":290,"to":330,"late":[[1,8]],"budget":{"frame":8.49,"tick12":11.23,"oldFrame":20.74,"old4":7.7,"full":[0,0,0,0,0]}},
+  {"name":"goal","what":"a goal star and the goal game","from":588,"to":640,"late":[[3,8]],"slot":3,"budget":{"frame":5.64,"tick12":12.69,"oldFrame":13.29,"old4":14.92,"full":[0,0,0,0,0]}},
+  {"name":"mix","what":"chance: rooms, abilities and doors","from":460,"to":510,"late":[[1,8],[0,12]],"budget":{"frame":6.39,"tick12":13.76,"oldFrame":15.51,"old4":14.98,"full":[0,0,0,0,0]}},
+  {"name":"crowd","what":"the fullest collision list of a room, 25 of 31","from":316,"to":370,"late":[[1,8]],"budget":{"frame":5.15,"tick12":11.84,"oldFrame":12.07,"old4":15.11,"full":[0,0,0,0,0]}},
+  {"name":"effects","what":"many local effects at once, 22 of 32","from":316,"to":370,"late":[[1,8]],"budget":{"frame":4.41,"tick12":9.88,"oldFrame":9.87,"old4":9.77,"full":[0,0,0,0,0]}},
+  {"name":"opening","what":"the opening, one player","from":1780,"to":1830,"late":[],"budget":{"frame":9.13,"tick12":12.22,"oldFrame":22.56,"old4":7.07,"full":[0,0,0,0,0]}}
 ]

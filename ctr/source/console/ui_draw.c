@@ -140,10 +140,10 @@ void ui_draw_over_show(void) {
 
 bool ui_draw_bottom_ready(void) { return !ready || page_ready; }
 
-void ui_draw_tags(const char *const tag[4], const TagHead head[4], PicturePlace place) {
+void ui_draw_tags(const char *const tag[4], const uint8_t colour[4], const TagHead head[4], PicturePlace place) {
     MapQuad q[TAG_QUADS];
     if (!ready) return;
-    tag_set(tag);
+    tag_set(tag, colour);
     if (!place.drawn.w) return; // no picture yet
     int n = tag_layout(head, place.enlarged, place.view, place.seen, q);
     for (int i = 0; i < n; i++) draw_quad(&q[i], &tex[TAGS]);

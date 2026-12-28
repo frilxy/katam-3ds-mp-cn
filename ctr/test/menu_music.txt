@@ -19,9 +19,9 @@
 730 wait game
 809 hold ZL+ZR+START+SELECT
 813 hold -
-829 touch 175 225
+829 touch door
 869 touch 215 145
-909 touch 175 225
+909 touch door
 949 touch 95 145
 959 wait saves
 969 B

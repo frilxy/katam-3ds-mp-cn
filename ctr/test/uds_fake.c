@@ -11,6 +11,8 @@ Air *air;
 int fake_me, fake_on;
 struct FakeTrouble trouble;
 struct FakeCalls calls;
+FakeCost cost;
+const FakeCost cost_new = {290, 70, 30, 10000, 900}, cost_old = {1280, 520, 180, 10000, 4000};
 static int in_slow, in_quick; // atomic: calls that must never meet
 static __thread uint32_t seed;
 
@@ -27,6 +29,8 @@ static uint32_t rnd(void) {
 }
 static bool chance(uint32_t ppm) { return rnd() % 1000000 < ppm; }
 
+static UsysResult broken(void) { return __atomic_load_n(&trouble.pull, __ATOMIC_RELAXED); }
+
 static void take(void) {
     for (int none = 0; !__atomic_compare_exchange_n(&air->lock, &none, fake_me + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED); none = 0) usleep(1);
 }
@@ -36,6 +40,18 @@ void fake_air(void) {
     air = mmap(NULL, sizeof *air, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0);
     MUST(air != MAP_FAILED);
     for (int i = 0; i < AIR_CONSOLES; i++) air->con[i].in = -1;
+}
+
+// There and back 3.3 ms with the calls, so 0.3 to 1.1 one way; one frame in a hundred comes a refresh later. From the host 1 to 2.4 % are lost, however many there are
+// and however long they are, and none on the way to it.
+void fake_like_consoles(void) {
+    air->delay_us = 300, air->jitter_us = 800;
+    air->down_ppm = 20000;
+    air->late_ppm = 10000, air->late_us = 16000;
+}
+
+static void takes(uint32_t us) {
+    if (us) usleep(chance(cost.rare_ppm) ? cost.rare : us);
 }
 
 static void tell_all(int net) {
@@ -186,7 +202,8 @@ UsysResult usys_block(bool block) {
 
 UsysResult usys_send(uint16_t to, const void *data, size_t len) {
     quick_begin();
-    MUST(len && len <= 1478);
+    MUST(len && len <= 1478 && !((uintptr_t)data & 3));
+    takes(cost.send);
     UsysResult rc = trouble.send;
     take();
     int net = air->con[fake_me].in;
@@ -194,12 +211,12 @@ UsysResult usys_send(uint16_t to, const void *data, size_t len) {
         if (i == fake_me || air->con[i].in != net || (to != USYS_ALL && air->con[i].node != to)) continue;
         const bool rubbish = chance(air->damage_ppm); // one more that is broken: the radio's own checksum drops the damaged ones
         for (int times = 1 + chance(air->twice_ppm) + rubbish; times--;) {
-            if (chance(air->loss_ppm)) continue;
+            if (chance(air->loss_ppm) || (air->con[fake_me].node == 1 && chance(air->down_ppm))) continue;
             if (air->con[i].w - air->con[i].r == AIR_FRAMES || air->con[i].bytes + len + 32 > AIR_BUFFER) { air->overflowed++; continue; }
             AirFrame *f = &air->con[i].q[air->con[i].w++ % AIR_FRAMES];
             memcpy(f->data, data, f->len = (uint32_t)len);
             f->from = air->con[fake_me].node;
-            f->due = now_us() + air->delay_us + (air->jitter_us ? rnd() % air->jitter_us : 0);
+            f->due = now_us() + air->delay_us + (air->jitter_us ? rnd() % air->jitter_us : 0) + (chance(air->late_ppm) ? air->late_us : 0);
             if (rubbish && !times) f->data[rnd() % 2] ^= (uint8_t)(1 + rnd() % 255), f->len = 1 + rnd() % (uint32_t)len;
             air->con[i].bytes += (uint32_t)len + 32;
         }
@@ -215,8 +232,9 @@ static bool waiting(void) { return air->con[fake_me].w != air->con[fake_me].r &&
 UsysResult usys_pull(void *buf, size_t cap, size_t *len, uint16_t *from) {
     quick_begin();
     *len = 0, *from = 0;
+    MUST(!((uintptr_t)buf & 3));
     take();
-    if (!trouble.pull && waiting()) {
+    if (!broken() && waiting()) {
         AirFrame *f = &air->con[fake_me].q[air->con[fake_me].r++ % AIR_FRAMES];
         if (air->con[fake_me].w == air->con[fake_me].r) air->con[fake_me].bytes = 0;
         else air->con[fake_me].bytes -= air->con[fake_me].bytes < f->len + 32 ? air->con[fake_me].bytes : f->len + 32;
@@ -224,19 +242,42 @@ UsysResult usys_pull(void *buf, size_t cap, size_t *len, uint16_t *from) {
         *from = f->from;
     }
     give();
+    takes(*from ? cost.pull : cost.empty);
     quick_end();
-    return trouble.pull;
+    return broken();
+}
+// Each frame is news once, as on the console: one that is left lying there does not end a second wait.
+static bool news(void) {
+    static uint32_t told; // up to this one
+    const uint32_t r = air->con[fake_me].r, w = air->con[fake_me].w;
+    if (told - r > w - r) told = r;
+    bool yes = false;
+    for (; told != w && air->con[fake_me].q[told % AIR_FRAMES].due <= now_us(); told++) yes = true;
+    return yes;
 }
 bool usys_wait_data(uint32_t us) {
     for (uint64_t end = now_us() + us;;) {
         take();
-        bool yes = waiting();
+        bool yes = news();
         give();
         if (yes) return true;
         if (now_us() > end) return false;
         usleep(100);
     }
 }
+static int poked; // atomic
+bool usys_radio_wait(uint32_t ms) {
+    for (uint64_t end = now_us() + ms * 1000ull;;) {
+        if (__atomic_exchange_n(&poked, 0, __ATOMIC_ACQ_REL)) return true;
+        take();
+        bool yes = !broken() && news();
+        give();
+        if (yes) return true;
+        if (now_us() > end) return false;
+        usleep(50);
+    }
+}
+void usys_radio_wake(void) { __atomic_store_n(&poked, 1, __ATOMIC_RELEASE); }
 bool usys_status_changed(void) { return __atomic_exchange_n(&air->con[fake_me].changed, 0, __ATOMIC_ACQ_REL); }
 UsysResult usys_status(UsysStatus *out) {
     quick_begin();
@@ -261,7 +302,7 @@ static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 void usys_lock(void) { pthread_mutex_lock(&lock); }
 void usys_unlock(void) { pthread_mutex_unlock(&lock); }
 
-static struct { pthread_t t; bool there; int done; void (*run)(void); } th[2];
+static struct { pthread_t t; bool there; int done; void (*run)(void); } th[USYS_THREADS];
 static bool signalled;
 static void *start(void *arg) {
     int i = (int)(intptr_t)arg;
@@ -273,7 +314,7 @@ static void *start(void *arg) {
 bool usys_thread(int which, void (*run)(void), bool urgent) {
     (void)urgent;
     MUST(!th[which].there);
-    if (trouble.no_thread) return false;
+    if (trouble.no_thread || (trouble.no_radio && which == USYS_RADIO)) return false;
     calls.threads++;
     th[which].run = run, th[which].done = 0, th[which].there = true;
     return !pthread_create(&th[which].t, NULL, start, (void *)(intptr_t)which);

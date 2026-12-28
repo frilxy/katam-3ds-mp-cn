@@ -8,7 +8,7 @@
 209 touch 60 225
 219 shot game report1
 309 shot game report2
-319 touch 175 225
+319 touch door
 369 touch 95 145
 429 B
 459 shot main menu2

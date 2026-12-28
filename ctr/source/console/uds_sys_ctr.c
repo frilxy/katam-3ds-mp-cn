@@ -15,6 +15,7 @@ _Static_assert(sizeof(udsNetworkStruct) == USYS_NET_BYTES, "kept as bytes");
 _Static_assert(SHARED > UDS_DEFAULT_RECVBUFSIZE, "one bind fits");
 
 static udsBindContext bound;
+static Handle poke; // wakes the thread that sends and fetches
 static void *scan_buf;
 
 const char *usys_prepare(void) {
@@ -26,7 +27,10 @@ const char *usys_prepare(void) {
     return NULL;
 }
 
-UsysResult usys_init(void) { return udsInit(SHARED, NULL); }
+UsysResult usys_init(void) {
+    Result rc = poke ? 0 : svcCreateEvent(&poke, RESET_ONESHOT); // stays for the next time
+    return R_FAILED(rc) ? rc : udsInit(SHARED, NULL);
+}
 
 void usys_exit(void) {
     udsExit();
@@ -112,6 +116,14 @@ bool usys_wait_data(uint32_t us) {
     svcClearEvent(bound.event);
     return true;
 }
+bool usys_radio_wait(uint32_t ms) {
+    const Handle on[] = {poke, bound.event};
+    s32 which = -1;
+    if (svcWaitSynchronizationN(&which, on, 2, false, (s64)ms * 1000000) != 0) return false; // a timeout is a positive result code
+    if (which == 1) svcClearEvent(bound.event); // as above. The other one clears itself
+    return true;
+}
+void usys_radio_wake(void) { svcSignalEvent(poke); }
 bool usys_status_changed(void) { return udsWaitConnectionStatusEvent(false, false); }
 
 UsysResult usys_status(UsysStatus *out) {
@@ -137,14 +149,17 @@ static LightLock lock = 1; // free; as LightLock_Init() leaves it
 void usys_lock(void) { LightLock_Lock(&lock); }
 void usys_unlock(void) { LightLock_Unlock(&lock); }
 
-static Thread thread[2];
+static Thread thread[USYS_THREADS];
+static s32 main_prio = 0x30;
 static LightEvent wake;
 static void start(void *run) { ((void (*)(void))run)(); }
 
 bool usys_thread(int which, void (*run)(void), bool urgent) {
-    s32 prio = 0x30;
-    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    if (which == 0) LightEvent_Init(&wake, RESET_ONESHOT);
+    if (which == USYS_WORK) {
+        svcGetThreadPriority(&main_prio, CUR_THREAD_HANDLE);
+        LightEvent_Init(&wake, RESET_ONESHOT);
+    }
+    const s32 prio = main_prio;
     thread[which] = NULL;
     if (urgent) thread[which] = threadCreate(start, (void *)run, 0x4000, prio - 1, -2, false);
     else {

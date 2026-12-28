@@ -18,11 +18,18 @@ class Fuzz(unittest.TestCase):
         self.players = {}               # slot -> Player, learned from WELCOMEs
         self.counts = {}
         self.states = [0, 0, 0]
+        self.choices = 0
+        self.starts = {}                # game -> START
+        self.painted = 0
 
     def collect(self, data, addr):
         p = Packet(data)                # asserts that it is well formed
         self.out.append((p, addr, len(data)))
         self.counts[p.type] = self.counts.get(p.type, 0) + 1
+        if p.type == LOBBY:             # Packet has checked them
+            self.painted += p.colours != [OWN] * 4
+        if p.type == START:
+            self.assertEqual(self.starts.setdefault(p.game_id, p.body), p.body)
         if p.type == WELCOME:
             self.players[p.assigned] = Player(addr, p.nonce, p.assigned, p.token)
 
@@ -33,12 +40,13 @@ class Fuzz(unittest.TestCase):
             addr = ("10.0.%d.%d" % (r.randrange(3), r.randrange(4)), r.randrange(1, 65536))
             return hello(r.randrange(6), rom=ROM if r.random() < 0.97 else bytes(20),
                          tag=r.choice([b"Kirby", b"A b", b" x", b"abcdefghijkl"]),
-                         version=2 if r.random() < 0.97 else 1,
+                         version=VERSION if r.random() < 0.97 else 1,
                          size=r.choice([128, 128, 128, 127, 200])), addr
         p = r.choice(list(self.players.values()))
         game, c = relay.game_id, relay.slots[p.slot]
         kind = r.choice([PING, PONG, START_REQ, SAVE_CHUNK, SAVE_CHUNK, SAVE_ACK, SAVE_ACK,
-                         START_ACK, INPUT, INPUT, INPUT, INPUT, INPUT, INPUTS, DROP_ACK, CHECKSUM])
+                         START_ACK, INPUT, INPUT, INPUT, INPUT, INPUT, INPUTS, DROP_ACK, CHECKSUM,
+                         COLOUR, TREASURES])
         if r.random() < 0.0015:
             kind = BYE
         save = b"fuzz" * 600
@@ -61,12 +69,22 @@ class Fuzz(unittest.TestCase):
             body = struct.pack("<IB", game, 1) + bytes((p.slot,)) + input_body(game, 0, [1])[4:]
         elif kind == DROP_ACK:
             body = struct.pack("<IB", game, r.randrange(4))
+        elif kind == COLOUR:
+            body = colour_body(self.count_up(), r.randrange(18))
+        elif kind == TREASURES:
+            body = treasures_body(self.count_up(), r.choice(
+                [None, bytes(r.getrandbits(8) for _ in range(36))]))
         elif kind == CHECKSUM:
             frame = r.randrange(0, 4000, 60)
             body = checksum_body(game, frame, frame + (r.random() < 0.01))
         else:
             body = b"\0"
         return pack(kind, p.slot, p.token, body), p.addr
+
+    def count_up(self):
+        """For the choices of all players together: nearly always newer."""
+        self.choices = self.choices + 1 & 0xFFFF
+        return self.choices
 
     def mutate(self, data):
         r = self.rng
@@ -85,7 +103,7 @@ class Fuzz(unittest.TestCase):
                 edge = r.choice([b"\0", b"\xff", b"\xff\xff", b"\xff\xff\xff\xff", bytes(4)])
                 data[at:at + len(edge)] = edge
             elif len(data) > 5:
-                data[5] = r.randrange(20)
+                data[5] = r.randrange(22)
         return bytes(data)
 
     def check(self):
@@ -124,7 +142,7 @@ class Fuzz(unittest.TestCase):
             if roll < 0.15:
                 data = bytes(r.getrandbits(8) for _ in range(r.randrange(0, 60)))
                 if r.random() < 0.7:
-                    data = b"KAMP\2" + data
+                    data = b"KAMP\3" + data
                 addr = ("192.0.2.%d" % r.randrange(256), r.randrange(65536))
             else:
                 data, addr = self.valid_packet()
@@ -148,6 +166,7 @@ class Fuzz(unittest.TestCase):
         for kind in (WELCOME, REFUSE, LOBBY, PING, PONG, SAVE_CHUNK, SAVE_ACK, START, INPUT,
                      DROP, DESYNC, BYE):
             self.assertGreater(self.counts.get(kind, 0), 0, "type %d never sent" % kind)
+        self.assertGreater(self.painted, 1000)
         for state, seen in enumerate(self.states):
             self.assertGreater(seen, 1000, "state %d hardly reached" % state)
         self.assertGreater(sum("Game started" in x for x in self.b.lines), 5)

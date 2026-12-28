@@ -6,11 +6,12 @@
 #include "savelist.h"
 
 typedef enum { SCR_MAIN, SCR_MULTI, SCR_ONLINE, SCR_LOCAL, SCR_NEAR, // SCR_NEAR: the games nearby
-               SCR_CONNECTING, SCR_LOBBY, SCR_SETTINGS, SCR_LINK, SCR_FORGET, SCR_SAVES, SCR_SAVE_EDIT, SCR_MESSAGE, SCR_GAME } Screen;
+               SCR_CONNECTING, SCR_LOBBY, SCR_SETTINGS, SCR_LINK, SCR_FORGET, SCR_SAVES, SCR_SAVE_EDIT, SCR_MESSAGE, SCR_GAME,
+               SCR_ROOM } Screen; // SCR_ROOM: the collection room, from the lobby. The menu is not asked while it is open
 
 enum { MK_UP = 1, MK_DOWN = 2, MK_A = 4, MK_B = 8, MK_START = 16, // newly pressed
        MK_TAP = 32, // a tap has just moved the choice in the list of saves
-       MK_X = 64, MK_LEFT = 128, MK_RIGHT = 256 }; // left and right: between Yes and No
+       MK_X = 64, MK_SELECT = 512, MK_LEFT = 128, MK_RIGHT = 256 }; // left and right: between Yes and No
 
 enum { // actions, may be combined; carry out in this order
     ACT_SAVE_CONFIG = 1,
@@ -28,6 +29,7 @@ enum { // actions, may be combined; carry out in this order
     ACT_WIRELESS_TEST = 32768,
     ACT_LOOK = 8192, // savelist_look(), then menu_saves()
     ACT_ASK_NAME = 16384, // for the save save_edit
+    ACT_ROOM = 131072, // open the collection room; when it closes, menu_room_over()
     ACT_SAVE = 65536, // carry out save_do on save_edit, look at the list again, then menu_save_done()
 };
 
@@ -61,6 +63,7 @@ typedef struct {
     bool ask_delete;
     int ask_cursor; // 0 = Yes
     bool host;      // this player starts, and has the save that is played. Set it before each menu_update()
+    bool room;      // the collection room can be opened. Set it as well
 } Menu;
 
 void menu_init(Menu *m);
@@ -84,6 +87,7 @@ bool menu_in_lobby(const Menu *m); // a session is open, also behind the list of
 void menu_date(int64_t when, char *out, size_t size); // "27 Dec 2026", "" if not known
 // The sound for one menu_update(): was = the menu before it. -1: none.
 int menu_sound(const Menu *was, const Menu *now, const Config *cfg, unsigned keys, unsigned actions);
+void menu_room_over(Menu *m); // back to the lobby
 unsigned menu_game_over(Menu *m, bool online, const char *why); // why NULL: the player chose to leave. Returns actions
 
 // The number that a computer shows too, before the console trusts it. It lies over every menu.

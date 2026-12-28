@@ -2,6 +2,7 @@
 local wireless. Skipped if there is no C compiler or no net/ folder."""
 import ctypes
 import os
+import random
 import subprocess
 import unittest
 
@@ -12,6 +13,7 @@ import test_fuzz
 import test_protocol
 import test_simulation
 
+SERVER = ks.Relay
 NET, COMPILER = test_c_client.NET, test_c_client.COMPILER
 SOURCES = [os.path.join(NET, name) for name in
            ("proto.c", "host.c", os.path.join("tests", "pyhost.c"))]
@@ -24,7 +26,7 @@ P_IS, P_TOKEN, P_ADDR, P_NEXT, P_LOADED, P_CHECKS, P_DROP_WAITS, P_LAST_RX = ran
 
 
 def load_library():
-    folder = os.path.join(test_c_client.ROOT, "build", "net")
+    folder = BUILD_DIR
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "pyhost.so")
     sources = SOURCES + [os.path.join(NET, name) for name in ("proto.h", "host.h")]
@@ -319,6 +321,53 @@ class HostOwn(Host, unittest.TestCase):
             self.assertEqual([x.type for x, a in out if a == p.addr], [BYE] * 3)
         self.assertEqual(self.b.raw(hello(99), ("10.0.0.99", 1)), [])
         self.assertEqual(self.b.tick(1), [])
+
+    def test_the_same_lobby_as_the_server(self):
+        """Both relays get the same: joining, leaving, choices of all kinds, waiting."""
+        rng = random.Random(8)
+        coloured = 0
+        for _ in range(60):
+            here, there = Bench(), None
+            HostRelay_, ks.Relay = ks.Relay, SERVER
+            try:
+                there = Bench()
+            finally:
+                ks.Relay = HostRelay_
+            both, players, seq = (here, there), {}, 0
+            for b in both:
+                b.now = 1024.0                  # and steps of 1/64 s: no rounding
+            for _ in range(200):
+                seq += rng.random() < .9
+                what, step = rng.random(), rng.randrange(1, 20) / 64
+                slot = rng.choice(list(players)) if players else None
+                colour = colour_body(seq, rng.randrange(17))
+                save = treasures_body(seq, rng.choice(
+                    [None, treasures(*rng.sample(range(14), 9))]))
+                seen = []
+                if what < .1 and len(players) < 4:
+                    joined = [b.join() for b in both]
+                    self.assertEqual(joined[0].slot, joined[1].slot)
+                    players[joined[0].slot] = joined
+                    continue
+                for i, b in enumerate(both):
+                    out = []
+                    if slot is not None and what < .15:
+                        out = b.send(players[slot][i], BYE, b"\0")
+                    elif slot is not None and what < .6:
+                        out = b.send(players[slot][i], COLOUR, colour)
+                    elif slot is not None:
+                        out = b.send(players[slot][i], TREASURES, save)
+                    for p in players.values():
+                        b.send(p[i], PING, bytes(4))
+                    out += b.tick(step)
+                    seen.append([(p.state, p.present, p.leader, p.colours, p.colour_seq,
+                                  p.treasures_seq, p.treasures, a)
+                                 for p, a in out if p.type == LOBBY])
+                self.assertEqual(*seen)
+                coloured += sum(p[3] != [OWN] * 4 for p in seen[0])
+                if slot is not None and what < .15:
+                    del players[slot]
+        self.assertGreater(coloured, 1000)
 
     def test_clock_that_wraps(self):
         self.b.now = (2 ** 32 - 3000) / 1000

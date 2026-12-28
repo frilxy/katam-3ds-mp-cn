@@ -28,7 +28,7 @@ bool ui_draw_bottom_ready(void); // false: the page of the last ui_draw_bottom()
 
 // On the top screen, after video_show_picture(). tag: NULL or "" = none.
 // With place.drawn.w = 0 it only prepares the names; from the lobby on, that spares the first game picture.
-void ui_draw_tags(const char *const tag[4], const TagHead head[4], PicturePlace place);
+void ui_draw_tags(const char *const tag[4], const uint8_t colour[4], const TagHead head[4], PicturePlace place);
 
 typedef struct {
     float worst_us;      // CPU time of one call

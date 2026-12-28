@@ -27,8 +27,12 @@
 bool video_init(void);
 void video_chip_picture(bool on); // lets the graphics chip make the texture, if the game library can draw for that. Before the first frame
 void video_exit(void);
+#ifdef AUTOTEST
+void video_chip_deaf(void); // as if the graphics chip did not answer any more
+#endif
 
 u32 video_wait_refresh(void); // sleeps to the next top-screen refresh; returns how many passed since last time
+u64 video_refreshed_at(void); // when the refresh began that the last video_wait_refresh() returned for, system ticks
 void video_forget_refreshes(void); // after a pause: do not count what went by
 
 bool video_begin(void); // false: the GPU had not finished the previous frame in time
@@ -42,6 +46,8 @@ float video_gpu_ms(void); // last finished frame
 // arrives on the screen together with the first picture that has it.
 void video_forget_picture(void);         // a new game: nothing to draw until the first frame
 void video_upload_picture(const AppPicture *p); // between video_begin() and video_end()
+void video_keep_caches(bool on); // for the speed test: outside of a frame only the picture is written back
+void video_wait_chip(void); // until the last upload is a texture. Only needed for uploads outside of a frame, to time what follows
 void video_upload_ticks(uint32_t *convert, uint32_t *flush); // how long the last upload took: conversion, cache flush
 PicturePlace video_show_picture(PictureSize want); // draws the last upload on the top screen; w = 0: there is none
 

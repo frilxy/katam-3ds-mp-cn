@@ -71,7 +71,7 @@ static void draw(void) {
         }
     for (int i = APP_PLAYERS - 1; i >= 0; i--) {
         int cx = st.x[i] / 16, cy = st.y[i] / 16, r = radius(i);
-        const uint8_t *c = player_colour[i];
+        const uint8_t *c = name_colour(i, 0xFF);
         for (int y = -r; y <= r; y++)
             for (int x = -r; x <= r; x++) {
                 int px = cx + x, py = cy + y;

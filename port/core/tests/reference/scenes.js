@@ -35,6 +35,7 @@
 //   works with that. SLOT=1 to 3: the original is another console. The same is played as an online session of ours too,
 //   which must have the same Kirbys, objects and random numbers, once per player: all views must have the same state
 //   hash and tasks, and each but the first goes back up to 12 frames every 8 frames after wrong buttons.
+//   COLOURS=3,9,255,13: spray paints of the Kirbys in the four slots, 255 is the slot's own colour. CONTROL=1: ours has none of them, so this has to fail.
 //   VIEWS=0 leaves the session out, VIEWS=1 has one view only. MODE=6 is boss endurance, which no session of ours starts.
 // The steering is written into both, and so is what the original finds in memory it does not clear. COVER=file collects which parts of the program ran.
 // RECORD=file keeps the session for ../four.js and for the console, from its first frame on (frame 200 here).
@@ -52,6 +53,8 @@ const hex = (v) => typeof v === 'number' ? '0x' + v.toString(16) : v;
     const SAVE = path.join(ROOT, 'build/reference/save.bin'), old = ['load', 'files', 'items', 'endurance', 'collection', 'idle', 'filemenu'].includes(scene) ? fs.readFileSync(SAVE) : null;
     const r = await Ref.open(old), c = await Core.open(old, null, scan ? scan.options() : undefined), cmp = new Compare(r, c), list = doors(c);
     const PLAYERS = +process.env.PLAYERS || 1, MODE = +process.env.MODE || 2, START = 200, single = offline(seed), many = players(seed);
+    const COLOURS = (process.env.COLOURS || '255,255,255,255').split(',').map(Number), PACKED = COLOURS.reduce((n, c, i) => (n | c << 8 * i) >>> 0, 0);
+    const OURS = process.env.CONTROL ? [255, 255, 255, 255] : COLOURS, OUR = process.env.CONTROL ? 0xFFFFFFFF : PACKED;
     const SLOT = +process.env.SLOT || 0, VIEWS = PLAYERS > 1 && MODE === 2 ? Math.min(PLAYERS, +(process.env.VIEWS || 4)) : 0, views = [];
     while (views.length < VIEWS) views.push(await Core.open(old, null, scan ? scan.options() : undefined));
     // In a session everything lives by the wide picture (../../wide_rule.h), in the original by its own. So the session is compared
@@ -771,7 +774,7 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         zero('gBgPalette', 0x200); zero('gObjPalette', 0x200); zero('gBldRegs', 6);
         w('gMainFlags', r.u32(at('gMainFlags')) | 3, 4);
         w('gSaveID', 0, 2); r.call('ClearSaveBuffer', 1); w('gAIKirbyState', 300, 4);
-        for (let i = 0; i < 4; i++) { w('gUnk_0203AD1C', 0xFFFFFFFF, 4); r.call('sub_08002C98', i, T + i * 2, T + 0x10 + i * 4, T + 0x20 + i * 8); }
+        for (let i = 0; i < 4; i++) { w('gUnk_0203AD1C', PACKED, 4); r.call('sub_08002C98', i, T + i * 2, T + 0x10 + i * 4, T + 0x20 + i * 8); }
         w('gRngVal', seed, 4);
         r.call('sub_08031C70', 1); r.call('sub_08031CD4');
         w('gUnk_0203AD24', 0, 1); w('gUnk_0203AD10', MODE, 4);
@@ -780,8 +783,8 @@ const finished = () => { // the world as after 100 percent: every room seen, che
         poke(r, 0x04000128, 0, 2);
         r.m.HEAPU8.fill(0, r.offset(T), r.offset(T) + 0x40);
         if (wide) wide.m.HEAPU8[wide.m._gPortWideView] = 1;
-        for (const x of ways) x.m._NodeLink(PLAYERS, SLOT, seed, MODE);
-        views.forEach((v, i) => { v.start((1 << PLAYERS) - 1, (SLOT + i) % PLAYERS, seed); v.at = v.save(); });
+        for (const x of ways) x.m._NodeLink(PLAYERS, SLOT, seed, MODE, OUR);
+        views.forEach((v, i) => { v.start((1 << PLAYERS) - 1, (SLOT + i) % PLAYERS, seed, OURS); v.at = v.save(); });
     };
     const buttons = (k) => { // held and just pressed
         const a = at('gUnk_020382D0') + 8;

@@ -18,7 +18,7 @@
 12825 stats
 13425 hold ZL+ZR+START+SELECT
 13429 hold -
-13455 touch 175 225
+13455 touch door
 13495 touch 95 145
 13505 wait online
 13585 B

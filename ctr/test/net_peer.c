@@ -275,7 +275,7 @@ static void again(const AppInit *in, uint32_t confirmed) {
 }
 
 static struct {
-    uint32_t players, frames, leave_at, vanish_at, corrupt_at, quit_start, rom, build, save, games, joins, hitch_at, speed_from, no_memory, part, leave_step, print_save, spoil;
+    uint32_t players, frames, leave_at, vanish_at, corrupt_at, quit_start, rom, build, save, games, joins, hitch_at, speed_from, no_memory, part, leave_step, print_save, spoil, colour, paints, rollback, told;
 } o = {.part = 11, .players = 2, .frames = 600, .rom = 1, .build = 1, .save = 7, .games = 1};
 
 #define MARK 0x7000 // nothing of the game lies there
@@ -305,6 +305,11 @@ static void play(const NifConnect *c) {
     memset(cpu_from, 0xFF, sizeof cpu_from);
     memset(packets, 0, sizeof packets);
     if (!nif_connect(c, next / 1000)) printf("ERROR %s\n", nif_last_error());
+    if (o.colour) nif_set_colour((uint8_t)o.colour);
+    if (o.paints) {
+        const uint8_t t[NIF_TREASURES] = {[20] = (uint8_t)o.paints, [21] = (uint8_t)(o.paints >> 8)};
+        nif_set_treasures(t);
+    }
 
     for (;;) {
         uint64_t t = now_us();
@@ -351,6 +356,8 @@ static void play(const NifConnect *c) {
             for (int i = 0; i < APP_PLAYERS; i++)
                 if (!(start.player_mask >> i & 1)) cpu_from[i] = 0; // others may have left already
             printf("START mask %d save %d\n", start.player_mask, start.save[MARK]);
+            printf("COLOURS %d %d %d %d limits %d %d %d %d\n", start.colour[0], start.colour[1], start.colour[2], start.colour[3], start.max_rollback[0],
+                   start.max_rollback[1], start.max_rollback[2], start.max_rollback[3]);
             if (!app_init(&in, err, sizeof err)) {
                 failed = printf("BAD %s\n", err);
                 break;
@@ -415,7 +422,8 @@ int main(int argc, char **argv) {
         {"--players", &o.players}, {"--frames", &o.frames}, {"--leave-at", &o.leave_at}, {"--vanish-at", &o.vanish_at},
         {"--corrupt-at", &o.corrupt_at}, {"--quit-start", &o.quit_start}, {"--rom", &o.rom}, {"--build", &o.build}, {"--save", &o.save},
         {"--games", &o.games}, {"--joins", &o.joins}, {"--hitch-at", &o.hitch_at}, {"--speed-from", &o.speed_from},
-        {"--no-memory", &o.no_memory}, {"--part", &o.part}, {"--leave-step", &o.leave_step}, {"--print-save", &o.print_save}, {"--spoil", &o.spoil}};
+        {"--no-memory", &o.no_memory}, {"--part", &o.part}, {"--leave-step", &o.leave_step}, {"--print-save", &o.print_save}, {"--spoil", &o.spoil},
+        {"--colour", &o.colour}, {"--paints", &o.paints}, {"--rollback", &o.rollback}, {"--told", &o.told}};
     const char *log = NULL;
     NifConnect c = {.ip = {127, 0, 0, 1}};
     if (argc < 3) return 2;
@@ -435,6 +443,8 @@ int main(int argc, char **argv) {
     memset(c.rom_sha1, (int)o.rom, sizeof c.rom_sha1);
     memset(c.build_id, (int)o.build, sizeof c.build_id);
     no_memory = o.no_memory;
+    c.max_rollback = (uint8_t)o.rollback;
+    c.told_rollback = (uint8_t)o.told;
     printf("PEER %.2f\n", 1.5); // what printf allocates once, it allocates here
 
     if (log) log_open(log, c.build_id);

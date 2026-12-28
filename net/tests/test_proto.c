@@ -13,6 +13,8 @@ static void random_tag(kn_tag *t)
         t->text[i] = ok[rnd_below(&R, sizeof ok - 1)];
 }
 
+static uint8_t random_colour(void) { return (uint8_t)(rnd_below(&R, 3) ? rnd_below(&R, KN_PAINTS) : KN_COLOUR_OWN); }
+
 static kn_msg random_msg(int type, uint8_t *data)
 {
     kn_msg m;
@@ -52,6 +54,24 @@ static kn_msg random_msg(int type, uint8_t *data)
             if (m.u.lobby.present_mask >> i & 1) random_tag(&m.u.lobby.tags[i]);
         for (int i = 0; i < 4; i++) m.u.lobby.ping_ms[i] = (uint16_t)rnd(&R);
         m.u.lobby.desync_frame = (uint32_t)rnd(&R);
+        for (int i = 0; i < 4; i++) {
+            m.u.lobby.colour[i] = random_colour();
+            m.u.lobby.colour_seq[i] = (uint16_t)rnd(&R);
+            m.u.lobby.treasures_seq[i] = (uint16_t)rnd(&R);
+        }
+        m.u.lobby.has_treasures = (uint8_t)rnd_below(&R, 2);
+        for (int i = 0; i < KN_TREASURES_SIZE; i++) m.u.lobby.treasures[i] = (uint8_t)rnd(&R);
+        break;
+    case KN_COLOUR:
+        m.slot = 1;
+        m.u.colour.seq = (uint16_t)rnd(&R);
+        m.u.colour.colour = (uint8_t)rnd(&R);   /* the server decides about odd ones */
+        break;
+    case KN_TREASURES:
+        m.slot = 0;
+        m.u.treasures.seq = (uint16_t)rnd(&R);
+        m.u.treasures.present = (uint8_t)rnd_below(&R, 2);
+        for (int i = 0; i < KN_TREASURES_SIZE; i++) m.u.treasures.data[i] = (uint8_t)rnd(&R);
         break;
     case KN_PING: case KN_PONG:
         m.u.ping.stamp = (uint32_t)rnd(&R);
@@ -79,6 +99,7 @@ static kn_msg random_msg(int type, uint8_t *data)
         m.u.start.seed = (uint32_t)rnd(&R);
         m.u.start.player_mask = (uint8_t)(1 + rnd_below(&R, 15));
         m.u.start.save_crc32 = (uint32_t)rnd(&R);
+        for (int i = 0; i < KN_SLOTS; i++) m.u.start.colour[i] = m.u.start.player_mask >> i & 1 ? random_colour() : KN_COLOUR_OWN;
         for (int i = 0; i < KN_SLOTS; i++)
             if (m.u.start.player_mask >> i & 1) m.u.start.max_rollback[i] = (uint8_t)(1 + rnd_below(&R, KN_MAX_ROLLBACK));
         break;
@@ -157,17 +178,20 @@ static void same(const kn_msg *a, const kn_msg *b)
 static void golden(void)
 {
     static const uint8_t input[] = {
-        'K','A','M','P', 2, 12, 2, 0, 0x88,0x77,0x66,0x55,0x44,0x33,0x22,0x11,
+        'K','A','M','P', 3, 12, 2, 0, 0x88,0x77,0x66,0x55,0x44,0x33,0x22,0x11,
         0x04,0x03,0x02,0x01, 0x10,0,0,0, 1,0,0,0, 2,0,0,0, 3,0,0,0, 4,1,0,0,
         0xFE, 2, 0xFF,0x03, 0x01,0x02 };
     static const uint8_t drop[] = {
-        'K','A','M','P', 2, 13, 0xFF, 0, 1,0,0,0,0,0,0,0,
+        'K','A','M','P', 3, 13, 0xFF, 0, 1,0,0,0,0,0,0,0,
         9,0,0,0, 0x02,0x01,0,0, 0x01,0x01,0,0, 3, 4, 1, 0x05,0x00 };
     static const uint8_t start[] = {
-        'K','A','M','P', 2, 10, 0xFF, 0, 1,0,0,0,0,0,0,0,
-        1,0,0,0, 2,0,0,0, 0x0B, 0,0,0, 0xEF,0xBE,0xAD,0xDE, 12, 4, 0, 1 };
+        'K','A','M','P', 3, 10, 0xFF, 0, 1,0,0,0,0,0,0,0,
+        1,0,0,0, 2,0,0,0, 0x0B, 0,0,0, 0xEF,0xBE,0xAD,0xDE, 12, 4, 0, 1, 13, 0xFF, 0xFF, 0 };
+    static const uint8_t colour[] = { 'K','A','M','P', 3, 19, 2, 0, 1,0,0,0,0,0,0,0, 0x02,0x01, 7 };
+    static const uint8_t treasures[] = { 'K','A','M','P', 3, 20, 0, 0, 1,0,0,0,0,0,0,0, 0x02,0x01, 1,
+        1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16, 17,18,19,20, 0x01,0x20,0,0, 21,22,23,24, 25,26,27,28, 29,30, 0,0 };
     static const uint8_t inputs[] = {
-        'K','A','M','P', 2, 18, 0xFF, 0, 1,0,0,0,0,0,0,0,
+        'K','A','M','P', 3, 18, 0xFF, 0, 1,0,0,0,0,0,0,0,
         0x04,0x03,0x02,0x01, 2,
         3, 0x10,0,0,0, 1,0,0,0, 2,0,0,0, 3,0,0,0, 4,1,0,0, 0xFE, 2, 0xFF,0x03, 0x01,0x02,
         0, 0x11,0,0,0, 5,0,0,0, 6,0,0,0, 7,0,0,0, 8,0,0,0, 1, 1, 0x08,0x00 };
@@ -191,12 +215,19 @@ static void golden(void)
     CHECK(kn_decode(&m, start, sizeof start) == KN_OK);
     CHECK(m.u.start.player_mask == 11 && m.u.start.save_crc32 == 0xDEADBEEF);
     CHECK(m.u.start.max_rollback[0] == 12 && m.u.start.max_rollback[1] == 4 && m.u.start.max_rollback[3] == 1);
+    CHECK(m.u.start.colour[0] == 13 && m.u.start.colour[1] == KN_COLOUR_OWN && m.u.start.colour[3] == 0);
     CHECK(kn_encode(&m, buf, sizeof buf) == sizeof start && !memcmp(buf, start, sizeof start));
+    CHECK(kn_decode(&m, colour, sizeof colour) == KN_OK && m.slot == 2 && m.u.colour.seq == 258 && m.u.colour.colour == 7);
+    CHECK(kn_encode(&m, buf, sizeof buf) == sizeof colour && !memcmp(buf, colour, sizeof colour));
+    CHECK(kn_decode(&m, treasures, sizeof treasures) == KN_OK && m.u.treasures.seq == 258 && m.u.treasures.present == 1);
+    CHECK(kn_encode(&m, buf, sizeof buf) == sizeof treasures && !memcmp(buf, treasures, sizeof treasures));
+    for (int i = 0; i < 256; i++)               /* the paints are the u32 at byte 20: here 0 and 13 */
+        CHECK(kn_has_paint(m.u.treasures.data, (uint8_t)i) == (i == 0 || i == 13), "colour %d", i);
     CHECK(kn_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926u);
 
-    static const size_t total[KN_INPUTS + 1] = { 0, 128, 22, 86, 88, 20, 20, 24, 0, 36, 36, 20, 0, 0, 21, 32, 60, 17, 0 };
+    static const size_t total[KN_TREASURES + 1] = { 0, 128, 22, 86, 145, 20, 20, 24, 0, 36, 40, 20, 0, 0, 21, 32, 60, 17, 0, 19, 55 };
     uint8_t data[KN_CHUNK_SIZE];
-    for (int t = 1; t <= KN_INPUTS; t++) {
+    for (int t = 1; t <= KN_TREASURES; t++) {
         m = random_msg(t, data);
         size_t n = kn_encode(&m, buf, sizeof buf);
         CHECK(n && (!total[t] || n == total[t]), "type %d length %zu", t, n);
@@ -217,7 +248,7 @@ static void rejects(void)
 {
     uint8_t data[KN_CHUNK_SIZE], buf[KN_MAX_DATAGRAM + 8];
     kn_msg m, out;
-    for (int t = 1; t <= KN_INPUTS; t++) {
+    for (int t = 1; t <= KN_TREASURES; t++) {
         for (int k = 0; k < 50; k++) {
             m = random_msg(t, data);
             memset(buf, 0, sizeof buf);
@@ -233,7 +264,7 @@ static void rejects(void)
         CHECK(patched(&m, 0, 'X') == KN_ERR_MAGIC);
         CHECK(patched(&m, 4, 1) == KN_ERR_VERSION);
         CHECK(patched(&m, 5, 0) == KN_ERR_TYPE);
-        CHECK(patched(&m, 5, 19) == KN_ERR_TYPE);
+        CHECK(patched(&m, 5, 21) == KN_ERR_TYPE);
         CHECK(patched(&m, 6, 4) == KN_ERR_FIELD);
         CHECK(patched(&m, 7, 1) == KN_OK);      /* receivers ignore flags */
         uint64_t tok = m.token;
@@ -255,6 +286,8 @@ static void rejects(void)
     m = random_msg(KN_LOBBY, data);
     CHECK(patched(&m, 20, 3) && patched(&m, 21, 16) && patched(&m, 22, 4) && patched(&m, 23, 16));
     CHECK(patched(&m, 24, 13) == KN_ERR_FIELD);
+    CHECK(patched(&m, 88, 14) == KN_ERR_FIELD && patched(&m, 91, 0xFE) == KN_ERR_FIELD);
+    CHECK(patched(&m, 91, 13) == KN_OK && patched(&m, 88, 0xFF) == KN_OK && patched(&m, 108, 2) == KN_ERR_FIELD);
     m.u.lobby.present_mask = 1;
     m.u.lobby.tags[0].len = 0;
     CHECK(kn_encode(&m, buf, sizeof buf) == 0);
@@ -281,9 +314,13 @@ static void rejects(void)
     m = random_msg(KN_START, data);
     m.u.start.player_mask = 5;
     memcpy(m.u.start.max_rollback, "\1\0\30\0", KN_SLOTS);
+    memcpy(m.u.start.colour, "\0\377\15\377", KN_SLOTS);
+    CHECK(patched(&m, 36, 14) == KN_ERR_FIELD && patched(&m, 37, 3) == KN_ERR_FIELD && patched(&m, 38, 0xFF) == KN_OK);
     CHECK(kn_encode(&m, buf, sizeof buf) && patched(&m, 32, 0) == KN_ERR_FIELD);
     CHECK(patched(&m, 33, 1) == KN_ERR_FIELD && patched(&m, 34, KN_MAX_ROLLBACK + 1) == KN_ERR_FIELD);
     CHECK(patched(&m, 24, 0) == KN_ERR_FIELD && patched(&m, 24, 16) == KN_ERR_FIELD);
+    m = random_msg(KN_TREASURES, data);
+    CHECK(patched(&m, 18, 2) == KN_ERR_FIELD);
     m = random_msg(KN_INPUT, data);
     m.u.input.count = 0;
     CHECK(kn_encode(&m, buf, sizeof buf) == 0);
@@ -334,7 +371,7 @@ static void fuzz(void)
             for (size_t i = 0; i < n; i++) a[i] = (uint8_t)rnd(&R);
             if (n >= 16 && k % 8) { memcpy(a, "KAMP\1", 5); a[5] %= 20; a[7] = 0; }
         } else {                /* a valid message with a few bytes changed */
-            kn_msg m = random_msg(1 + (int)rnd_below(&R, KN_INPUTS), data);
+            kn_msg m = random_msg(1 + (int)rnd_below(&R, KN_TREASURES), data);
             n = kn_encode(&m, a, sizeof a);
             CHECK(n);
             for (uint32_t i = rnd_below(&R, 4); i; i--)
@@ -361,7 +398,7 @@ int main(void)
 {
     uint8_t data[KN_CHUNK_SIZE], buf[KN_MAX_DATAGRAM];
     golden();
-    for (int t = 1; t <= KN_INPUTS; t++) {
+    for (int t = 1; t <= KN_TREASURES; t++) {
         for (int k = 0; k < 2000; k++) {
             kn_msg m = random_msg(t, data), out;
             size_t n = kn_encode(&m, buf, sizeof buf);

@@ -86,7 +86,7 @@ const char *network_up(unsigned user) {
             ACU_GetWifiStatus(&wifi);
             acExit();
         }
-        if (!wifi) return "No internet. Check your Wi-Fi.";
+        if (!wifi) return "No internet.";
         if (!soc_mem) soc_mem = memalign(0x1000, SOC_MEM);
         if (!soc_mem) return "Not enough memory. Restart the console.";
         if (R_FAILED(socInit(soc_mem, SOC_MEM))) return "Can't use the Wi-Fi. Restart the console.";
@@ -137,7 +137,7 @@ bool ask_server(char *out, size_t size, const char *current) {
     swkbdInit(&kb, SWKBD_TYPE_NUMPAD, 2, (int)size - 1);
     swkbdSetNumpadKeys(&kb, '.', ':');
     swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
-    return ask(&kb, out, size, current, "Address, like 203.0.113.5");
+    return ask(&kb, out, size, current, "Server address");
 }
 
 static SwkbdCallbackResult check_save_name(void *user, const char **message, const char *typed, size_t len) {

@@ -249,6 +249,8 @@ class Findings(unittest.TestCase):
         self.assertIn("biggest cause: drawing", text)
         self.assertIn("together with slow frames", text)
         self.assertEqual(log.reports[0]["automatic"], "1")
+        # 100 ms each of drawing and network passed before the first frame
+        self.assertLess(log.frames[0].t.get("draw", 0) + log.frames[0].t.get("net", 0), 50000)
 
     def hand_made(self, rows, header=b"kind=game\n", events=b""):
         data = util.FILE_HEADER + util.chunk(diag.CH_HEADER, header)

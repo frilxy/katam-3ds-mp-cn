@@ -1,5 +1,5 @@
 // Local wireless without a console: frames, the mailbox, every way through uds_link.c, and whole games of 2 to 4
-// processes with the real netcode over the network of uds_fake.c. usage: uds_link_test [quick]
+// processes with the real netcode over the network of uds_fake.c. usage: uds_link_test [quick | games]
 #include "../../net/host.h"
 #include "../../net/session.h"
 #include "../../net/tests/toy.h"
@@ -106,11 +106,11 @@ static void *putter(void *arg) {
     return NULL;
 }
 static void mailbox(void) {
-    uint8_t p[UDS_PACKET_MAX + 1];
+    uint8_t p[UDS_BOX_ITEM + 1];
     uint64_t r = 7;
     pthread_t t;
     uds_box_clear(&box);
-    CHECK(!uds_box_take(&box, p, sizeof p) && !uds_box_put(&box, p, 0) && !uds_box_put(&box, p, UDS_PACKET_MAX + 1));
+    CHECK(!uds_box_take(&box, p, sizeof p) && !uds_box_put(&box, p, 0) && !uds_box_put(&box, p, UDS_BOX_ITEM + 1));
     CHECK(!pthread_create(&t, NULL, putter, NULL));
     for (uint32_t i = 0; i < BOXED; i++) {
         size_t n = 4 + rnd_below(&r, i % 50 ? 60 : UDS_PACKET_MAX - 3), got;
@@ -173,6 +173,11 @@ static void alone(void) {
     CHECK(!uds_link_host(&info));
     wrong("memory");
     free_again();
+    trouble.no_radio = true; // the network is there already, and goes again
+    CHECK(uds_link_host(&info) && wait_for(UDS_ERROR, 1000) == UDS_ERROR);
+    CHECK(!strcmp(uds_link_error(), "Not enough memory. Restart the console."));
+    CHECK(uds_link_stop_within(1000) && calls.creates == 1 && calls.closes == 1);
+    free_again();
     trouble.init = -2;
     CHECK(uds_link_scan() && wait_for(UDS_ERROR, 1000) == UDS_ERROR);
     wrong("wireless switched on? (FFFFFFFE)");
@@ -183,11 +188,11 @@ static void alone(void) {
     trouble.scan = -3;
     CHECK(uds_link_scan() && wait_for(UDS_ERROR, 5000) == UDS_ERROR && calls.scans == 3);
     CHECK(uds_link_games(g, 8) == -1);
-    wrong("Can't look for games");
+    wrong("Can't look for games. (FFFFFFFD)");
     free_again();
     trouble.create = -4;
     CHECK(uds_link_host(&info) && wait_for(UDS_ERROR, 1000) == UDS_ERROR);
-    wrong("Can't open the game");
+    wrong("Can't open the game. (FFFFFFFC)");
     free_again();
     CHECK(!uds_link_join(77));
     wrong("That game is gone");
@@ -211,9 +216,9 @@ static void alone(void) {
     now.players = 3;
     uds_link_info(&now), uds_link_block(true), uds_link_poll();
     CHECK(air->net[fake_me].appdata[21] == 3 && air->net[fake_me].blocked);
-    trouble.pull = -9; // the hardware was taken away
-    for (int i = 0; i < 59; i++) CHECK(!uds_relay_recv(&addr, p, 100));
-    CHECK(uds_link_state() == UDS_HOSTING && !uds_relay_recv(&addr, p, 100) && uds_link_state() == UDS_ERROR);
+    __atomic_store_n(&trouble.pull, -9, __ATOMIC_RELAXED); // the hardware was taken away: not after the first error, but soon
+    CHECK(wait_for(UDS_ERROR, 300) == UDS_HOSTING && !uds_relay_recv(&addr, p, 100));
+    CHECK(wait_for(UDS_ERROR, 3000) == UDS_ERROR && !uds_relay_recv(&addr, p, 100));
     wrong("Lost the wireless connection");
     CHECK(uds_link_event(&e) && e.kind == UDS_ENDED && !uds_link_event(&e));
     free_again();
@@ -273,6 +278,7 @@ static void alone(void) {
 
 typedef struct {
     int players, frames, quit, kill; // these two: a player's number, 0 = nobody
+    int fast; // so many of them are New ones, the others Old ones. The host is the first
 } Game;
 static Game game;
 static kn_session S;
@@ -310,6 +316,14 @@ static void turn_of_relay(uint32_t now) {
     uds_relay_flush();
 }
 
+typedef struct {
+    uint64_t hash;
+    uint32_t stalls, depth, cpu;
+    UdsStats u;
+    uint32_t replayed; // in 1000 frames
+    uint32_t waited, slow; // us the game stood still in a frame for the network; frames in which it was more than 1 ms, %
+} Report;
+
 // 0: played to the end; what is printed has to be the same everywhere
 static int player(int me, int out) {
     static uint8_t buf[KN_MAX_DATAGRAM + 1];
@@ -338,8 +352,10 @@ static int player(int me, int out) {
     snprintf(cc.tag, sizeof cc.tag, "P%d", me + 1);
     CHECK(kn_session_init(&S, &sc, &cc) == 0);
     for (size_t i = 0; i < sizeof my_save; i++) my_save[i] = (uint8_t)rnd(&R);
-    uint64_t next = usys_ticks();
+    uint64_t next = usys_ticks(), waited = 0;
+    uint32_t looked = 0, slow = 0;
     uint16_t held = 0;
+    cost = me < game.fast ? cost_new : cost_old;
     uint32_t begun = usys_ms(), over_since = 0;
     kn_client_join(&S.client, (uint32_t)me + 1, begun);
     for (;;) {
@@ -349,10 +365,12 @@ static int player(int me, int out) {
         if (t < next) usleep((useconds_t)(next - t));
         uint32_t now = usys_ms();
         CHECK(now - begun < 60000u + (uint32_t)game.frames * 40, "console %d is stuck, client state %d, link %d", me, S.client.state, uds_link_state());
+        uint64_t in_calls = usys_ticks();
         uds_link_poll();
         if (host) turn_of_relay(now);
         while ((n = net.recv(net.self, buf, sizeof buf)) > 0) kn_session_recv(&S, buf, n, now);
         kn_client_update(&S.client, now);
+        in_calls = usys_ticks() - in_calls;
         kn_state st = kn_client_state(&S.client);
         CHECK(st <= KN_PLAYING, "console %d: %s; %s", me, kn_client_error_text(&S.client), uds_link_error());
         if (kn_client_can_start(&S.client) && __builtin_popcount(kn_client_present(&S.client)) == game.players)
@@ -363,13 +381,16 @@ static int player(int me, int out) {
             if (game.quit == me + 1) { uds_link_cut(false); CHECK(!fake_on); return 0; }
         }
         if (!rnd_below(&R, 8)) held ^= (uint16_t)(1u << rnd_below(&R, 10));
+        uint64_t in_frame = usys_ticks();
         kn_session_frame(&S, now, st == KN_PLAYING && (int)f >= game.frames ? NULL : &held);
+        in_calls += usys_ticks() - in_frame;
+        if (st == KN_PLAYING && (int)f < game.frames) waited += in_calls, looked++, slow += in_calls > 1000;
         if (st == KN_PLAYING && (int)S.rb.frame >= game.frames && kn_rb_confirmed_frame(&S.rb) >= S.rb.frame) {
             if (!over_since) over_since = now;
             if (now - over_since > (host ? 4000 : 1500)) break; // the others may still need something
         }
     }
-    struct { uint64_t hash; uint32_t stalls, depth, cpu; UdsStats u; } r = {toy_hash(&live), S.rb.stats.stalls, S.rb.stats.max_depth, (uint32_t)cpu_from, uds_link_stats()};
+    Report r = {toy_hash(&live), S.rb.stats.stalls, S.rb.stats.max_depth, (uint32_t)cpu_from, uds_link_stats(), (uint32_t)(S.rb.stats.replayed_frames * 1000ull / S.rb.frame), (uint32_t)(waited / looked), 100 * slow / looked};
     CHECK(write(out, &r, sizeof r) == sizeof r);
     if (!host) { // the end of the network is noticed
         while (uds_link_state() == UDS_JOINED) nap(2), uds_link_poll();
@@ -384,12 +405,14 @@ static int player(int me, int out) {
     return 0;
 }
 
-static void play(const char *what, Game g, uint32_t loss, uint32_t twice, uint32_t damage, uint32_t delay, uint32_t jitter) {
+// loss, twice and damage come on top of what was measured
+static void play(const char *what, Game g, uint32_t loss, uint32_t twice, uint32_t damage) {
     int pipes[4][2];
     pid_t pid[4];
-    struct { uint64_t hash; uint32_t stalls, depth, cpu; UdsStats u; } r, first = {0};
+    Report r, first = {0};
     fake_air();
-    air->loss_ppm = loss, air->twice_ppm = twice, air->damage_ppm = damage, air->delay_us = delay, air->jitter_us = jitter;
+    fake_like_consoles();
+    air->loss_ppm = loss, air->twice_ppm = twice, air->damage_ppm = damage;
     game = g;
     fflush(stdout);
     for (int i = 0; i < g.players; i++) {
@@ -421,26 +444,34 @@ static void play(const char *what, Game g, uint32_t loss, uint32_t twice, uint32
         CHECK(!!r.cpu == (g.kill || g.quit), "\"%s\": console %d, player left at %u", what, i, r.cpu);
         CHECK(r.stalls < 60, "\"%s\": %u frames of waiting; a lost node has to be reported", what, r.stalls);
         if (damage) CHECK(r.u.bad > 0);
-        printf("  %-34s console %d: stalls %u, deepest rollback %u, frames out %u in %u, bad %u\n", what, i, r.stalls, r.depth, r.u.frames_out, r.u.frames_in, r.u.bad);
+        printf("  %-34s console %d: stalls %u, deepest rollback %u, replayed %u in 1000, frames out %u in %u, bad %u; a frame waits %u us, over 1 ms in %u%%; calls %u us each\n", what, i, r.stalls, r.depth, r.replayed,
+               r.u.frames_out, r.u.frames_in, r.u.bad, r.waited, r.slow, r.u.call_us / (r.u.calls ? r.u.calls : 1));
+        // On an Old 3DS the calls of a frame take 2 ms and more. The game must not wait for them.
+        CHECK(r.waited < 600 && r.slow < 10, "\"%s\": console %d waits %u us a frame for the network, over 1 ms in %u%%", what, i, r.waited, r.slow);
         if (g.players == 4 && !i) CHECK(r.u.frames_out < (uint32_t)(g.frames + 700) * 3 + 300, "collected into one frame per node"); // else 9 a tick
     }
 }
 
 int main(int argc, char **argv) {
+    const bool only_games = argc > 1 && !strcmp(argv[1], "games");
     const int n = argc > 1 && !strcmp(argv[1], "quick") ? 300 : 1200;
     setvbuf(stdout, NULL, _IOLBF, 0);
-    frames();
-    beacons();
-    mailbox();
-    puts("uds: frames, beacons and mailbox ok");
-    fake_air();
-    alone();
-    puts("uds: every state and failure ok");
-    play("2 players", (Game){2, n, 0, 0}, 0, 0, 0, 1000, 2000);
-    play("4 players, 1% lost, some twice", (Game){4, n, 0, 0}, 10000, 5000, 0, 2000, 3000);
-    play("4 players, broken frames among them", (Game){4, n, 0, 0}, 0, 0, 50000, 1000, 1000);
-    play("3 players, one goes to HOME", (Game){3, n, 2, 0}, 5000, 0, 0, 1000, 2000);
-    play("3 players, one vanishes", (Game){3, n, 0, 3}, 5000, 0, 0, 1000, 2000);
+    if (!only_games) {
+        frames();
+        beacons();
+        mailbox();
+        puts("uds: frames, beacons and mailbox ok");
+        fake_air();
+        alone();
+        puts("uds: every state and failure ok");
+    }
+    play("New hosts Old", (Game){2, n, 0, 0, 1}, 0, 0, 0);
+    play("Old hosts Old", (Game){2, n, 0, 0, 0}, 0, 0, 0);
+    play("New hosts New, 2 Old", (Game){4, n, 0, 0, 2}, 0, 0, 0);
+    play("Old hosts 3, more lost, some twice", (Game){4, n, 0, 0, 0}, 10000, 5000, 0);
+    play("4 players, broken frames among them", (Game){4, n, 0, 0, 2}, 0, 0, 50000);
+    play("3 players, one goes to HOME", (Game){3, n, 2, 0, 1}, 5000, 0, 0);
+    play("3 players, one vanishes", (Game){3, n, 0, 3, 1}, 5000, 0, 0);
     puts("uds: all tests passed");
     return 0;
 }

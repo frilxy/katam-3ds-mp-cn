@@ -4,6 +4,7 @@
 
 enum {
     LOBBY_MS = 250,
+    CHOICE_MS = 100,            /* one player's choices make us send LOBBY no more often */
     PING_MS = 1000,
     RESEND_MS = 100,            /* START, DROP and DESYNC */
     DESYNC_COPIES = 10,
@@ -85,18 +86,51 @@ static void send_all(kn_host *h, kn_msg *m)
             send_to(h, i, m);
 }
 
+/* The player whose save the game is or will be about, -1 = gone. */
+static int save_owner(const kn_host *h)
+{
+    if (h->state != KN_LOBBY_SENDING)
+        return leader(h);
+    return present(h, h->uploader) ? h->uploader : -1;
+}
+
+static void look_at_treasures(kn_host *h)
+{
+    int s = save_owner(h);
+    if (h->state == KN_LOBBY_IN_GAME || s < 0)
+        return;
+    h->has_treasures = h->c[s].has_treasures;
+    memcpy(h->treasures, h->c[s].treasures, sizeof h->treasures);
+}
+
+static uint8_t colour_of(const kn_host *h, int i)
+{
+    if (!present(h, i))
+        return KN_COLOUR_OWN;
+    if (h->state == KN_LOBBY_IN_GAME)
+        return h->colours[i];
+    return h->has_treasures && kn_has_paint(h->treasures, h->c[i].colour) ? h->c[i].colour : KN_COLOUR_OWN;
+}
+
 static void send_lobby(kn_host *h, uint32_t now)
 {
+    look_at_treasures(h);
     kn_msg m = new_msg(KN_LOBBY);
     h->last_lobby = now;
     m.u.lobby.seq = ++h->seq;
     m.u.lobby.state = h->state;
     m.u.lobby.present_mask = kn_host_present(h);
     m.u.lobby.leader_slot = (uint8_t)(leader(h) < 0 ? 0 : leader(h));
+    m.u.lobby.has_treasures = h->has_treasures;
+    memcpy(m.u.lobby.treasures, h->treasures, sizeof h->treasures);
     for (int i = 0; i < KN_SLOTS; i++) {
         m.u.lobby.ping_ms[i] = KN_PING_UNKNOWN;
+        m.u.lobby.colour[i] = colour_of(h, i);
+        h->c[i].choice_waits = 0;
         if (!present(h, i))
             continue;
+        m.u.lobby.colour_seq[i] = h->c[i].colour_seq;
+        m.u.lobby.treasures_seq[i] = h->c[i].treasures_seq;
         if (h->cfg.own_addr && h->c[i].addr == h->cfg.own_addr)
             m.u.lobby.ping_ms[i] = 0;
         else if (h->c[i].have_rtt)
@@ -108,6 +142,42 @@ static void send_lobby(kn_host *h, uint32_t now)
     if (h->desync_sent && !h->desync_left)      /* not before DESYNC itself, which says more */
         m.u.lobby.desync_frame = h->desync.frame ? h->desync.frame : 1;
     send_all(h, &m);
+}
+
+/* The latest choice always goes out, at once or, if this player's last one was only just sent,
+ * a little later. */
+static void tell_choice(kn_host *h, int s, uint32_t now)
+{
+    if (now - h->c[s].told_at < CHOICE_MS) {
+        h->c[s].choice_waits = 1;
+        return;
+    }
+    h->c[s].told_at = now;
+    send_lobby(h, now);
+}
+
+static void on_colour(kn_host *h, int s, const kn_msg *m, uint32_t now)
+{
+    kn_host_client *c = &h->c[s];
+    if (h->state == KN_LOBBY_IN_GAME || (int16_t)(m->u.colour.seq - c->colour_seq) <= 0)
+        return;
+    c->colour_seq = m->u.colour.seq;
+    c->colour = m->u.colour.colour;
+    tell_choice(h, s, now);
+}
+
+static void on_treasures(kn_host *h, int s, const kn_msg *m, uint32_t now)
+{
+    kn_host_client *c = &h->c[s];
+    if (h->state == KN_LOBBY_IN_GAME || (int16_t)(m->u.treasures.seq - c->treasures_seq) <= 0)
+        return;
+    c->treasures_seq = m->u.treasures.seq;
+    c->has_treasures = m->u.treasures.present;
+    memset(c->treasures, 0, sizeof c->treasures);
+    if (c->has_treasures)
+        memcpy(c->treasures, m->u.treasures.data, sizeof c->treasures);
+    if (s == save_owner(h))         /* nobody sees the others' */
+        tell_choice(h, s, now);
 }
 
 /* The stamp is random, so nobody can answer a PING before it arrives. */
@@ -147,6 +217,7 @@ static void send_start(kn_host *h, int i, uint32_t now)
     m.u.start.player_mask = h->player_mask;
     m.u.start.save_crc32 = h->game_crc;
     memcpy(m.u.start.max_rollback, h->limits, sizeof h->limits);
+    memcpy(m.u.start.colour, h->colours, sizeof h->colours);
     h->c[i].last_start = now;
     send_to(h, i, &m);
 }
@@ -252,6 +323,9 @@ static void start_if_ready(kn_host *h, uint32_t now)
     h->seed = (uint32_t)next_random(h);
     h->game_crc = h->save_crc;
     h->player_mask = kn_host_present(h);
+    look_at_treasures(h);
+    for (int i = 0; i < KN_SLOTS; i++)
+        h->colours[i] = colour_of(h, i);
     h->state = KN_LOBBY_IN_GAME;
     clear_save(h);
     for (int i = 0; i < KN_SLOTS; i++) {
@@ -599,6 +673,7 @@ static void on_hello(kn_host *h, uint64_t addr, const kn_msg *m, kn_err err, uin
         c->nonce = nonce;
         c->tag = m->u.hello.tag;
         c->max_rollback = m->u.hello.max_rollback;
+        c->colour = KN_COLOUR_OWN;
         memcpy(c->rom, m->u.hello.rom_sha1, 20);
         memcpy(c->build, m->u.hello.build_hash, 16);
         c->joined_at = now;
@@ -620,6 +695,7 @@ static int confirm(kn_host *h, int s, uint32_t now)
     c->is = KN_HOST_PRESENT;
     c->last_rx = c->progress_at = now;
     c->last_ping = now - PING_MS;       /* measure at once */
+    c->told_at = now - CHOICE_MS;
     send_lobby(h, now);
     return 1;
 }
@@ -671,6 +747,8 @@ void kn_host_recv(kn_host *h, uint64_t addr, const uint8_t *data, size_t len, ui
     case KN_SAVE_ACK:   on_save_ack(h, s, &m, now); break;
     case KN_INPUT:      on_input(h, s, &m, data, len, now); break;
     case KN_CHECKSUM:   on_checksum(h, s, &m, now); break;
+    case KN_COLOUR:     on_colour(h, s, &m, now); break;
+    case KN_TREASURES:  on_treasures(h, s, &m, now); break;
     case KN_BYE:        remove_client(h, s, m.u.bye.reason < KN_GONE_ERROR ? (kn_gone_reason)m.u.bye.reason : KN_GONE_ERROR, now); break;
     case KN_START_ACK:
         if (h->state == KN_LOBBY_IN_GAME && m.u.start_ack.game_id == h->game_id)
@@ -766,6 +844,8 @@ void kn_host_update(kn_host *h, uint32_t now)
             continue;
         if (now - c->last_ping >= PING_MS)
             send_ping(h, i, now);
+        if (c->choice_waits)
+            tell_choice(h, i, now);
         if (h->state == KN_LOBBY_SENDING && h->save_ready && !c->loaded && now - c->last_chunk >= CHUNK_EVERY_MS)
             send_chunk(h, i, now);
         if (h->state == KN_LOBBY_IN_GAME && !c->started && now - c->last_start >= RESEND_MS)

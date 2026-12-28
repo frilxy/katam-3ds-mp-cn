@@ -22,7 +22,7 @@
 1709 shot game single_afterwards
 1719 hold ZL+ZR+START+SELECT
 1723 hold -
-1734 touch 175 225
+1734 touch door
 1764 touch 95 145
 1774 wait saves
 1784 B

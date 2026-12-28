@@ -1,5 +1,5 @@
 #include "ui_int.h"
-#include "../nametag.h" // player_colour
+#include "../nametag.h" // name_colour
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +25,8 @@ enum {
     LINE = 16, INK = 12,                // running text: pitch, and height of a capital
     PAD = 10, FRAME_PAD = 18,           // from the edge of a window to the letters, on all sides
 };
-enum { WALK_SHOTS = 10, STAR_SHOTS = 5, STAR_STEPS = 13, SHOT_STAND = 40, SHOT_STAR = 44, CELL = 32 };
+enum { WALK_SHOTS = 10, STAR_SHOTS = 5, STAR_STEPS = 13, SHOT_STAND = 40, SHOT_STAR = 44, SHOT_SPRAY = 49, CELL = 32 };
+enum { SPRAYED = 30, CLOUD = 16 }; // frames; pixels
 #define PALE RGB5(27, 27, 28)
 #define ALARM RGB5(23, 3, 4)
 #define SUN RGB5(31, 27, 8)
@@ -53,6 +54,11 @@ static struct {
     int x, dir, wait;
 } walker[MAP_PLAYERS];
 static uint32_t seed;
+enum { KIRBY_SHOTS = WALK_SHOTS + 2 }; // walking, standing, and the four clouds of the spray in one, which have the Kirby's new colours
+static uint8_t kirby[KIRBY_SHOTS][CELL * CELL]; // see to_tiles()
+static uint8_t paint[MAP_PLAYERS], wanted[MAP_PLAYERS]; // the colours of the small Kirbys
+static unsigned to_spray; // whose spray begins with the next picture
+static uint8_t spray[MAP_PLAYERS]; // 0: none, 1: the picture with the new colour, then one more for each of the SPRAYED frames
 
 static uint32_t chance(uint32_t n) {
     seed = seed * 1103515245u + 12345u;
@@ -94,11 +100,26 @@ static void put_shot(int at, unsigned anim, unsigned variant, int shot, int x, i
     blit(SPR, &p, (Box){0, 0, CELL, CELL}, cell(at).x, cell(at).y, pal);
 }
 
-static void draw_kirby(int s) { // only from the ROM
+static Box cloud_box(int s, int i) { return (Box){cell(SHOT_SPRAY + s).x + i % 2 * CLOUD, cell(SHOT_SPRAY + s).y + i / 2 * CLOUD, CLOUD, CLOUD}; }
+
+// All of these only from the ROM.
+static void draw_kirby(int s) {
     uint16_t pal[16] = {0};
-    sprite_palette((Anim){0x15, (uint8_t)s}, pal);
-    for (int i = 0; i < WALK_SHOTS; i++) put_shot(s * WALK_SHOTS + i, 1, 0, i, 16, 20, pal);
-    put_shot(SHOT_STAND + s, 0, 0, 0, 16, 20, pal);
+    sprite_palette((Anim){0x15, paint[s] < 14 ? paint[s] : (uint8_t)s}, pal);
+    for (int i = 0; i < KIRBY_SHOTS; i++)
+        lay_tiles(SPR, cell(i < WALK_SHOTS ? s * WALK_SHOTS + i : (i == WALK_SHOTS ? SHOT_STAND : SHOT_SPRAY) + s), kirby[i], pal);
+}
+
+static void draw_kirbys(void) {
+    static uint8_t px[CELL * CELL], one[CLOUD * CLOUD];
+    Pic p = {CELL, CELL, px}, cloud = {CLOUD, CLOUD, one};
+    for (int i = 0; i <= WALK_SHOTS; i++) art_sprite(&p, i < WALK_SHOTS, 0, i < WALK_SHOTS ? i : 0, 16, 20), to_tiles(kirby[i], &p);
+    for (int i = 0; i < 4; i++) {
+        art_sprite(&cloud, 0x389, 0x13, i, 8, 8);
+        for (int y = 0; y < CLOUD; y++) memcpy(px + (i / 2 * CLOUD + y) * CELL + i % 2 * CLOUD, one + y * CLOUD, CLOUD);
+    }
+    to_tiles(kirby[WALK_SHOTS + 1], &p);
+    for (int s = 0; s < MAP_PLAYERS; s++) draw_kirby(s);
 }
 
 static void draw_cursor(void) {
@@ -118,6 +139,22 @@ static int step_of_walk(uint32_t t) {
     int i = 0;
     for (t %= 40; t >= wait[i]; t -= wait[i++]) {}
     return i;
+}
+
+void ui_kirbys(const uint8_t colour[MAP_PLAYERS], unsigned sprayed) {
+    memcpy(wanted, colour, sizeof wanted);
+    to_spray |= sprayed;
+}
+
+static void paint_kirbys(void) { // for each picture
+    for (int s = 0; s < MAP_PLAYERS; s++) {
+        if (to_spray >> s & 1) spray[s] = 1;
+        else if (spray[s] && ++spray[s] > SPRAYED + 1) spray[s] = 0;
+        if (paint[s] == wanted[s]) continue;
+        paint[s] = wanted[s];
+        if (rom_art) draw_kirby(s), dirty_from[SPR] = 0, dirty_to[SPR] = 256;
+    }
+    to_spray = 0;
 }
 
 // --- Parts --------------------------------------------------------------------------
@@ -244,16 +281,25 @@ static void window(int t, Box b) {
     stretch_box(t, &art.frame, 12, 30, 33, b, pal);
 }
 
-enum { DISC = 15, BADGE = 13, START_W = 42 };
+static int key_of(char key) { return key == 'S' ? KEY_START : key == 'E' ? KEY_SELECT : key == 'X' ? KEY_X : key == 'B' ? KEY_B : KEY_A; }
 
-static void disc(int t, int x, int y, int h, char key, bool dim) { // h: DISC on a button, BADGE in a field
-    static const uint8_t in[2][15] = {{5, 3, 2, 1, 1, 0, 0, 0, 0, 0, 1, 1, 2, 3, 5}, {4, 2, 1, 1, 0, 0, 0, 0, 0, 1, 1, 2, 4}};
-    uint16_t gold = dim ? RGB5(20, 20, 20) : art.box_pal[2], ink = art.box_pal[6];
-    int w = key == 'S' ? START_W : DISC;
-    for (int j = 0; j < h; j++) fill(t, (Box){x + in[h == BADGE][j], y + j, w - 2 * in[h == BADGE][j], 1}, gold);
-    const char s[2] = {key, 0};
-    if (key == 'S') font_draw(t, FONT_SMALL, x + (43 - font_width(FONT_SMALL, "START")) / 2, y + (h - 7) / 2, "START", ink, -1);
-    else font_draw(t, FONT_TEXT, x + (16 - font_width(FONT_TEXT, s)) / 2, y + 2, s, ink, -1);
+static void draw_key(int t, int x, int y, char key, bool dim) {
+    const Pic *p = &art.key[key_of(key)];
+    blit(t, p, (Box){0, 0, p->w, p->h}, x, y, art.key_pal[dim]);
+}
+
+static void player_ping(int t, const UiPlayer *p, int x, int y, int w) {
+    const Box ping = {x + w - 68, y + 3, 56, 18};
+    char s[24];
+    inset(t, ping, art.bar_pal[p->present]);
+    if (!p->present) { // dropped out: the name stays, in grey, and the CPU plays
+        if (p->cpu && p->tag[0]) value_text(t, ping, "CPU", PALE, true);
+        return;
+    }
+    if (p->ping_ms >= 1000) snprintf(s, sizeof s, "%d.%d s", p->ping_ms / 1000, p->ping_ms % 1000 / 100); // the field holds no fourth digit
+    else if (p->ping_ms >= 0) snprintf(s, sizeof s, "%d ms", p->ping_ms);
+    else snprintf(s, sizeof s, "-");
+    value_text(t, ping, s, WHITE_, true);
 }
 
 static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
@@ -268,51 +314,44 @@ static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
         char s[3] = {'P', (char)('1' + i), 0};
         font_draw(t, FONT_ENTRY, x + 34, y + middle_of(BAR_H, FONT_ENTRY), s, bar_ink(p->present), p->present ? pal[7] : PALE);
     }
-    Box name = {x + 62, y + 3, w - 62 - 74, 18}, ping = {x + w - 68, y + 3, 56, 18};
-    char s[24];
+    Box name = {x + 62, y + 3, w - 62 - 74, 18};
     inset(t, name, pal);
-    inset(t, ping, pal);
+    player_ping(t, p, x, y, w);
     const char *shown = p->present || p->tag[0] ? p->tag : p->cpu ? "CPU" : "Waiting...";
     value_text(t, name, shown, !p->present ? PALE : p->local ? SUN : WHITE_, false);
     int right = name.x + name.w - 5; // as far from the edge as all values
-    if (p->present && p->starts) disc(t, right -= START_W, y + 5, BADGE, 'S', false), right -= 5;
+    if (p->present && p->starts) draw_key(t, right -= START_W, y + (BAR_H - KEY_H) / 2, 'S', false), right -= 5;
     // Your own name is yellow; the word is there too if the name leaves room for it.
     if (p->present && p->local && name.x + 5 + font_width(FONT_TEXT, shown) + 8 + font_width(FONT_TEXT, "You") <= right)
         font_draw(t, FONT_TEXT, right - font_width(FONT_TEXT, "You"), name.y + 2, "You", SUN, -1);
-    if (!p->present) { // dropped out: the name stays, in grey, and the CPU plays
-        if (p->cpu && p->tag[0]) value_text(t, ping, "CPU", PALE, true);
-        return;
-    }
-    if (p->ping_ms >= 1000) snprintf(s, sizeof s, "%d.%d s", p->ping_ms / 1000, p->ping_ms % 1000 / 100); // the field holds no fourth digit
-    else if (p->ping_ms >= 0) snprintf(s, sizeof s, "%d ms", p->ping_ms);
-    else snprintf(s, sizeof s, "-");
-    value_text(t, ping, s, WHITE_, true);
 }
 
 // --- Rows and buttons on the bottom screen --------------------------------------------
 
 static int row_y(int i) { // the bar
-    int h = now.rows * PITCH - GAP + (now.below[0] ? SPACE + set_text(now.below, BLOCK_W, PAD, 9).h : 0);
-    return (BUTTON_Y - h) / 2 + i * PITCH;
+    const int low = now.button[2].label[0] ? BUTTON_Y - GAP - BUTTON_H : BUTTON_Y;
+    return (low - (now.rows * PITCH - GAP)) / 2 + i * PITCH;
 }
 static Box row_box(int i) { return (Box){SPACE, row_y(i) - GAP / 2, BLOCK_W, PITCH}; } // what a finger hits
 
 static Box button_box(int i) {
+    if (i == 2) return (Box){SPACE, BUTTON_Y - GAP - BUTTON_H, BLOCK_W, BUTTON_H};
     bool only = !now.button[0].label[0] || !now.button[1].label[0];
     return (Box){only ? (LOW_W - BUTTON_W) / 2 : SPACE + i * (BUTTON_W + GAP), BUTTON_Y, BUTTON_W, BUTTON_H};
 }
 
 static void button_at(const UiButton *b, int i, Box at) {
     if (!b->label[0]) return;
-    int key = b->key == 'S' ? 50 : b->key ? 23 : 0, w = key + font_width(FONT_BUTTON, b->label);
+    int key = b->key ? art.key[key_of(b->key)].w + GAP : 0, w = key + font_width(FONT_BUTTON, b->label);
     must_fit(w <= at.w - 2 * PAD && font_has(FONT_BUTTON, b->label), b->label);
     uint16_t pal[16];
     memcpy(pal, art.box_pal, sizeof pal);
     if (b->dim) pal[1] = RGB5(11, 11, 12), pal[2] = RGB5(20, 20, 20);
     if (held == UI_BUTTON + i && !b->dim) pal[1] = RGB5(31, 22, 0), pal[2] = WHITE_;
     stretch_box(LOW, &art.box, 10, 14, 6, at, pal);
+    if (key) key += (at.w - w) & 1, w += (at.w - w) & 1; // so that both together stand exactly in the middle
     int x = at.x + (at.w - w) / 2;
-    if (key) disc(LOW, x, at.y + 7, DISC, b->key, b->dim);
+    if (key) draw_key(LOW, x, at.y + (at.h - art.key[key_of(b->key)].h) / 2, b->key, b->dim);
     font_draw(LOW, FONT_BUTTON, x + key, at.y + 7 + middle_of(15, FONT_BUTTON), b->label, b->dim ? RGB5(22, 22, 22) : WHITE_, -1);
 }
 static void button(int i) { button_at(&now.button[i], i, button_box(i)); }
@@ -341,10 +380,10 @@ static void progress_bar(int y, int percent) {
 
 static void draw_screen(void);
 
-static const Box lobby_text = {SPACE, STAGE_Y + PEOPLE_H + SPACE, WIDE_W, FOOT_Y - SPACE - (STAGE_Y + PEOPLE_H + SPACE)};
+static const Box lobby_window = {SPACE, STAGE_Y + PEOPLE_H + SPACE, WIDE_W, FOOT_Y - SPACE - (STAGE_Y + PEOPLE_H + SPACE)};
 
 static Box alert_box(void) { // where the Kirbys walk
-    if (now.kind == UI_LOBBY) return lobby_text;
+    if (now.kind == UI_LOBBY) return lobby_window;
     int h = set_text(now.alert, BLOCK_W, PAD, 4).h;
     return (Box){(TOP_W - BLOCK_W) / 2, FOOT_Y - SPACE - h, BLOCK_W, h};
 }
@@ -373,8 +412,7 @@ static void draw_screen(void) {
     head(now.icon, now.title);
     if (now.kind == UI_LOBBY) {
         for (int i = 0; i < MAP_PLAYERS; i++) player_bar(TOP, i, &now.player[i], SPACE + KIRBY_IN, STAGE_Y + i * PITCH, WIDE_W - KIRBY_IN);
-        if (now.progress >= 0) progress_bar(lobby_text.y + (lobby_text.h - BAR_H) / 2, now.progress);
-        else if (now.text[0]) text_box(TOP, lobby_text, now.text, 2, art.box_pal[1]);
+        if (now.progress >= 0) progress_bar(lobby_window.y + (lobby_window.h - BAR_H) / 2, now.progress);
         return;
     }
     Box stage = {(TOP_W - BLOCK_W) / 2, STAGE_Y, BLOCK_W, STAGE_H};
@@ -471,7 +509,7 @@ static void draw_question(int y) {
     must_fit(font_width(FONT_TEXT, q->line) <= BLOCK_W - 2 * FRAME_PAD && font_has(FONT_TEXT, q->line), q->line);
     font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, q->text)) / 2, y + FRAME_PAD, q->text, WHITE_, -1);
     font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, q->line)) / 2, y + FRAME_PAD + INK + GAP, q->line, SUN, -1);
-    for (int i = 0; i < UI_BUTTONS; i++) button_at(&q->answer[i], i, ask_button(i, y));
+    for (int i = 0; i < UI_PAIR; i++) button_at(&q->answer[i], i, ask_button(i, y));
 }
 
 static void shade(int t) { // half as bright, so that the question stands out
@@ -506,7 +544,7 @@ static void draw_notice(void) {
     int y = b.y + NOTICE_PAD;
     for (int i = 0; i < MAP_PLAYERS; i++) {
         if (!now.news[i][0]) continue;
-        const uint8_t *c = player_colour[i];
+        const uint8_t *c = name_colour(i, now.player[i].colour);
         const int x = who_x(i) + WHO_W + before_w(), w = font_width(FONT_TEXT, now.player[i].tag);
         if (now.before[0]) font_draw(LOW, FONT_TEXT, who_x(i) + WHO_W, y + 2, now.before, WHITE_, -1);
         must_fit(who_x(i) >= b.x + PAD && font_has(FONT_TEXT, now.player[i].tag), now.player[i].tag);
@@ -534,10 +572,6 @@ static void draw_low(void) {
     for (int i = 0; i < now.rows; i++) draw_row(i);
     if (now.total > now.rows) scroll_mark();
     for (int i = 0; i < UI_BUTTONS; i++) button(i);
-    if (now.below[0]) {
-        int h = set_text(now.below, BLOCK_W, PAD, 9).h;
-        text_box(LOW, (Box){SPACE, now.rows ? row_y(now.rows - 1) + BAR_H + SPACE : (BUTTON_Y - h) / 2, BLOCK_W, h}, now.below, 9, art.box_pal[1]);
-    }
     if (now.ask) shade(LOW), draw_question(ASK_Y);
 }
 
@@ -602,13 +636,13 @@ static void change_play(const UiView *v) {
     bool people = anyone(v);
     if (people != anyone(&now)) fresh = true, mark((Box){0, 0, LOW_W, H});
     fresh |= v->icon != now.icon;
-    for (int i = 0; i < UI_BUTTONS; i++)
+    for (int i = 0; i < UI_PAIR; i++)
         if (memcmp(v->button, old.button, sizeof old.button)) mark(button_box(i)); // they may move
     now = *v;
     for (int i = 0; i < MAP_PLAYERS && people; i++)
         if (memcmp(&v->player[i], &old.player[i], sizeof(UiPlayer))) mark(play_box(i));
     if (strcmp(v->alert, old.alert) || strcmp(v->below, old.below)) mark(middle());
-    for (int i = 0; i < UI_BUTTONS; i++) {
+    for (int i = 0; i < UI_PAIR; i++) {
         if (!memcmp(&v->button[i], &old.button[i], sizeof(UiButton))) continue;
         if (held == UI_BUTTON + i) held = UI_NOTHING; // it is another button now
         mark(button_box(i));
@@ -629,7 +663,7 @@ static void draw_cell(int c) {
         for (int i = 0; i < MAP_PLAYERS && anyone(&now); i++)
             if (draw_cut(play_box(i)).w) draw_player(i);
         if (draw_cut(middle()).w) draw_middle();
-        for (int i = 0; i < UI_BUTTONS; i++)
+        for (int i = 0; i < UI_PAIR; i++)
             if (draw_cut(button_box(i)).w) button(i);
     }
     draw_only(LOW, tex[LOW], (Box){0, 0, 512, 256});
@@ -673,6 +707,7 @@ void ui_init(uint16_t *const texels[UI_TEX_COUNT], uint16_t *spare_bytes) {
     held = UI_NOTHING, was_down = true;
     if (!seed) {
         seed = 7;
+        memset(paint, 0xFF, sizeof paint), memset(wanted, 0xFF, sizeof wanted);
         for (int i = 0; i < MAP_PLAYERS; i++) walker[i].x = 70 + i * 80, walker[i].dir = i % 2 ? 1 : -1, walker[i].wait = 40 * i;
     }
 }
@@ -683,7 +718,7 @@ bool ui_art(const MapMemory *mem) {
     if (mem) art_rom(), font_rom();
     else art_simple(), font_simple();
     scene(false, 0, H), scene(true, 0, H);
-    for (int i = 0; mem && i < MAP_PLAYERS; i++) draw_kirby(i);
+    if (mem) draw_kirbys();
     draw_cursor();
     dirty_from[SPR] = 0, dirty_to[SPR] = 256;
     redo = true;
@@ -698,7 +733,7 @@ static int under(const MapInput *t) {
     if (now.kind == UI_BLACK) return UI_NOTHING;
     if (now.kind == UI_OVER && (!now.ask || over_new[0])) return UI_NOTHING;
     if (now.ask) {
-        for (int i = 0; i < UI_BUTTONS; i++)
+        for (int i = 0; i < UI_PAIR; i++)
             if (now.question.answer[i].label[0] && in_box(ask_button(i, ASK_Y), t)) return UI_BUTTON + i;
         return in_box((Box){SPACE, ASK_Y, BLOCK_W, ASK_H}, t) ? UI_NOTHING : UI_BESIDE;
     }
@@ -751,14 +786,35 @@ int ui_dragged(void) {
     return n;
 }
 
+// In the lobby some ping changes several times a second. The whole page would take two pictures' time on an older 3DS.
+static bool only_pings(const UiView *v) {
+    static UiView same;
+    if (!drawn || redo || now.kind != UI_LOBBY || v->kind != UI_LOBBY || now.ask) return false;
+    same = now;
+    for (int i = 0; i < MAP_PLAYERS; i++) same.player[i].ping_ms = v->player[i].ping_ms, same.player[i].colour = v->player[i].colour;
+    if (memcmp(&same, v, sizeof same)) return false;
+    for (int i = 0; i < MAP_PLAYERS; i++) {
+        const int y = STAGE_Y + i * PITCH;
+        if (now.player[i].ping_ms == v->player[i].ping_ms) continue;
+        player_ping(TOP, &v->player[i], SPACE + KIRBY_IN, y, WIDE_W - KIRBY_IN);
+        if (dirty_from[TOP] == dirty_to[TOP]) dirty_from[TOP] = (uint16_t)y, dirty_to[TOP] = (uint16_t)(y + BAR_H);
+        if (y < dirty_from[TOP]) dirty_from[TOP] = (uint16_t)y;
+        if (y + BAR_H > dirty_to[TOP]) dirty_to[TOP] = (uint16_t)(y + BAR_H);
+    }
+    now = same;
+    return true;
+}
+
 int ui_update(const UiView *v, const MapInput *touch) {
     int was = held, tapped = UI_NOTHING;
     frame++;
+    paint_kirbys();
     walk();
     turn_star(v);
     if (!drawn || memcmp(v, &now, sizeof now) != 0) {
         if (drawn && !redo && v->kind == UI_PLAY && now.kind == UI_PLAY) {
             change_play(v);
+        } else if (only_pings(v)) {
         } else if (v->kind == UI_OVER) {
             const bool all = !drawn || redo || now.kind != UI_OVER;
             if (all) undrawn = changed = 0;
@@ -832,6 +888,15 @@ static void list_over(UiList *l) {
     }
 }
 
+// The cloud goes down over the Kirby and to and fro, as in the original's collection room (sub_081459FC, sub_081441A8).
+static void list_spray(UiList *l, int s) {
+    static const int8_t swing[15] = {-3, -6, -8, -8, -7, -5, -1, 2, 6, 8, 9, 9, 7, 4, 0};
+    static const uint8_t shown[9] = {0, 0, 1, 1, 2, 2, 3, 3, 3};
+    const int t = spray[s] - 1; // from 1 on
+    if (t < 1 || !now.player[s].present) return;
+    add(l, SPR, cloud_box(s, shown[(t - 1) % 9]), SPACE - 2 + 16 - 8 + swing[(t - 1) % 15], STAGE_Y - 8 + s * PITCH + 20 - 8 - 9 + 18 * t / SPRAYED, false);
+}
+
 UiList ui_list(bool bottom) {
     UiList l = {.count = 0};
     if (!drawn || ((now.kind == UI_PLAY || now.kind == UI_OVER) && !bottom)) return l; // the game is there
@@ -849,13 +914,14 @@ UiList ui_list(bool bottom) {
     if (!rom_art || (now.alert[0] && now.kind != UI_LOBBY)) return l;
     for (int s = 0; s < MAP_PLAYERS; s++) {
         if (now.kind == UI_LOBBY) {
-            if (now.player[s].present) add(&l, SPR, cell(s * WALK_SHOTS + step_of_walk(frame + 9u * (unsigned)s)), SPACE - 2, STAGE_Y - 8 + s * PITCH, false);
+            if (now.player[s].present) add(&l, SPR, cell(spray[s] ? SHOT_STAND + s : s * WALK_SHOTS + step_of_walk(frame + 9u * (unsigned)s)), SPACE - 2, STAGE_Y - 8 + s * PITCH, false);
             continue;
         }
         bool still = walker[s].wait > 0;
         Box c = cell(still ? SHOT_STAND + s : s * WALK_SHOTS + step_of_walk(frame + 9u * (unsigned)s));
         add(&l, SPR, c, walker[s].x - 16, FEET - 28 + s % 2 * 4, walker[s].dir < 0);
     }
+    for (int s = 0; now.kind == UI_LOBBY && s < MAP_PLAYERS; s++) list_spray(&l, s);
     return l;
 }
 

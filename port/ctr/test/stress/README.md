@@ -24,9 +24,10 @@ For every scene in `scenes.json` it fails when
 
 Budgets are what was measured, in ms. 16.74 is the limit.
 
-- New 3DS: every scene fits with 12 replays. Tightest: four players going through doors at once (16.4), because each snapshot then copies
+- New 3DS: every scene fits with 12 replays. Tightest: four players going through doors at once (14.8), because each snapshot then copies
   the maps of the room and new video memory.
-- Old 3DS: 4 replays fit in most scenes when the picture is left out; at the doors they do not (17.1). 8 replays take 17 to 26.
+- Old 3DS: 4 replays fit in most scenes when the picture is left out; at the doors they do not (17.2). 8 replays take 17 to 26.
+  An Old 3DS goes back 8 frames all the same: such a tick is caught up in the next refresh, while waiting for buttons slows everybody down.
 - Old 3DS, single pictures above the limit in the wide view: the first picture of the map (20.7), a plain white one in the opening (22.6),
   the first picture of some rooms (up to 20.3) and the grey screen after the last hit at a boss (17.2). The classic view stays below 16.
 
@@ -64,6 +65,9 @@ The model is fitted to consoles, it does not replace them. The factors are `kFit
 
 - **New 3DS:** 41,800 frames of real online games on a New 2DS XL (version 11, 2 and 3 players). The replayed logs have the same states,
   and the frame times go up and down together (correlation 0.66 to 0.85). The slowest tick in those logs was 11.4 ms.
+- After every picture the system empties the caches, L2 included, because `C3D_FrameEnd(0)` writes back all linear memory. So each frame of a
+  New 3DS starts cold. With that, one factor fits 2,926 frames of a log of version 0.12.0: 0.13 ms are left over per frame, 0.21 without.
 - **Old 3DS:** 335 frames of a single player's log and the speed test. Its costs of snapshots and replays in an online game are assumed.
-  After a rollback an Old 3DS leaves the picture out, at most twice in a row, and the model does the same.
+  After a rollback an Old 3DS leaves the picture out if it does not fit, for at most two refreshes in a row (`ctr/source/pacing.h`). The model
+  always leaves it out.
 - Loading from the card, the system's own work and waiting for the network are not in the model.

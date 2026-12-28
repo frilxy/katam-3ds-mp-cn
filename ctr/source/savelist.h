@@ -21,6 +21,7 @@ typedef struct {
     char who[SAVE_WHO_MAX]; // "Ann, Ben and Cleo", "" = one player
     bool damaged;      // it stays on the card, but cannot be played
     uint8_t percent, chests, shards;
+    uint8_t treasures[KATAM_SAVE_TREASURES]; // for the collection room
 } SaveEntry;
 
 typedef struct {

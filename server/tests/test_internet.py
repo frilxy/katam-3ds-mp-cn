@@ -26,7 +26,7 @@ from natsim import KINDS, Internet, Router
 
 CHECK = os.path.join(SERVER_DIR, "katam_check.py")
 PROJECT = os.path.dirname(SERVER_DIR)
-BOT = os.path.join(PROJECT, "build", "net", "bot")
+BOT = os.path.join(BUILD_DIR, "bot")
 AT_ONCE = 9
 LONGEST = ("c-leaving", "check-during-a-game", "four-homes", "host-plays-too")     # start first
 HOST = "203.0.113.1"            # the host's public address

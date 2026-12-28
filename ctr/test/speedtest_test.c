@@ -38,6 +38,9 @@ static struct {
     int zero_checks;
     bool glide;
     int glides;
+    // The graphics chip: how long it works on a picture, and until when.
+    double chip;
+    uint64_t chip_done;
 } f;
 
 const bool app_is_stub = false;
@@ -58,6 +61,7 @@ void app_run_frame(const uint16_t keys[APP_PLAYERS], uint8_t cpu, uint32_t flags
     f.state = (f.state ^ keys[0] ^ (uint64_t)keys[3] << 20 ^ cpu) * 1099511628211u + 1;
     if (f.leaky) f.state += ++f.outside;
     f.frames++;
+    if (full && f.now < f.chip_done) f.now = f.chip_done; // draws where the graphics chip still reads
     double k = f.scene == f.busy_scene ? 2 : 1;
     if (f.slow_every && f.frames % f.slow_every == 0) k *= 5;
     // A picture costs what a full frame costs more than a replay and its sound.
@@ -71,7 +75,9 @@ void app_run_frame(const uint16_t keys[APP_PLAYERS], uint8_t cpu, uint32_t flags
 #define MIDDLE_W 268
 static uint16_t picture[APP_FB_W * APP_FB_H], wide_picture[APP_WIDE_W * APP_WIDE_H];
 static void wide_set(bool on) { f.given_up = f.given_up && on && f.wide, f.wide = on; }
-static void get_picture(AppPicture *p) {
+static void get_picture_plain(AppPicture *p);
+static void get_picture(AppPicture *p) { get_picture_plain(p), p->for_chip = f.chip > 0; }
+static void get_picture_plain(AppPicture *p) {
     if (f.was_wide && f.middle_scenes >> f.scene & 1) *p = (AppPicture){wide_picture, MIDDLE_W, APP_FB_H, MIDDLE_W, 14, 0, APP_WIDE_OK, APP_BGR555, false};
     else *p = f.was_wide ? (AppPicture){wide_picture, APP_WIDE_W, APP_WIDE_H, APP_WIDE_W, 80, 40, APP_WIDE_OK, APP_BGR555, false}
                     : (AppPicture){picture, APP_FB_W, APP_FB_H, APP_FB_W, 0, 0, f.wide ? APP_WIDE_ROOM : APP_WIDE_OFF, APP_BGR555, false};
@@ -117,9 +123,13 @@ static void show_picture(const AppPicture *p) {
     int h = p->width == APP_WIDE_W ? APP_WIDE_H : APP_FB_H;
     CHECK(p->pixels == (wide ? wide_picture : picture) && p->stride == p->width && p->height == h);
     f.now += 40;
+    f.chip_done = f.now + (uint64_t)(f.chip * 1000);
     pictures++, wide_pictures += wide;
 }
 static void picture_ticks(uint32_t *convert, uint32_t *flush) { *convert = 30, *flush = 10; }
+static void settle(void) { if (f.now < f.chip_done) f.now = f.chip_done; }
+static int kept; static bool keeps;
+static void keep_caches(bool on) { keeps = on, kept += on; }
 static bool renderer(void) { CHECK(!f.was_wide && !f.by_hand); renders++; return true; }
 static SpeedHost host;
 static int attempts = 4; // before a scene is reached
@@ -137,7 +147,7 @@ static void reset(void) {
     f.frame = 3, f.replay = 0.5, f.save = 0.4, f.load = 0.4, f.save_lean = 0.4, f.load_lean = 0.4, f.size = 1003, f.busy_scene = -1;
     f.wide_scenes = 0x5C, f.wide_extra = 1, f.zero = 7;
     host = (SpeedHost){.ticks = ticks, .ticks_per_ms = 1000, .write = write_log, .hardware = hardware, .scenes = SPEED_SCENES,
-                       .scene = scene, .picture = show_picture, .picture_ticks = picture_ticks, .renderer = renderer, .wide_set = wide_set,
+                       .scene = scene, .picture = show_picture, .settle = settle, .keep_caches = keep_caches, .picture_ticks = picture_ticks, .renderer = renderer, .wide_set = wide_set,
                        .get_picture = get_picture, .glide_set = glide_set, .misplace = misplace, .gliding = gliding, .zero_check = zero_check, .zero_by_hand = zero_by_hand};
     game = (SpeedGame){.rom = rom, .rom_size = sizeof rom};
     log_text[0] = 0;
@@ -216,6 +226,7 @@ static void test_numbers(void) {
     CHECK(logged("268x160, drawing       2.90 / 2.90") && logged("400x240, drawing       3.40 / 3.40"));
     CHECK(logged("400x240, conversion    0.03 / 0.03") && logged("268x160, cache flush   0.01 / 0.01"));
     CHECK(logged("Busiest moment, 268x160: scene 3,"));
+    CHECK(logged("400x240, frame, caches emptied") && logged("400x240, frame, caches kept") && kept > 0 && !keeps);
     CHECK(logged("Restore                0.40 / 0.40 / 0.40 ms, 100 samples"));
     CHECK(logged("Lean snapshot          0.40 / 0.40 / 0.40 ms, 200 samples") && logged("Lean restore           0.40 / 0.40 / 0.40 ms, 100 samples"));
     CHECK(logged("Rollback 12, classic  12.04 / 12.04 / 12.04 ms, 150 samples") && logged("Rollback 8, classic    9.64 /"));
@@ -225,6 +236,17 @@ static void test_numbers(void) {
     CHECK(logged("Rollbacks after which somebody glided, wide: 150 of 150 with 8 frames, 150 of 150 with 12") && logged(" clean-ups in its rollbacks of 8 and 12 frames: "));
     CHECK(!strcmp(speedtest_line(2), "Milliseconds\taverage / 99% / worst"));
     CHECK(!strcmp(speedtest_line(99), "") && !strcmp(speedtest_line(-1), ""));
+    // With the graphics chip at work after each picture: not one time is different.
+    static char before[sizeof log_text];
+    strcpy(before, log_text);
+    for (char *at; (at = strstr(before, "conversion ")) != NULL;) memcpy(at, "to the chip", 11);
+    for (int waits = 1; waits >= 0; waits--) {
+        reset();
+        f.middle_scenes = 4, f.chip = 1;
+        if (!waits) host.settle = NULL;
+        run_all();
+        CHECK((strcmp(log_text, before) == 0) == waits); // without the wait the test has to notice
+    }
     // One frame in 50 is slow: seen at the 99th percentile. One in 200: only as the worst.
     reset();
     host.wide_set = NULL;
@@ -305,6 +327,7 @@ static void test_wide(void) {
     // The view falls back now and then: no verdict from a mixture.
     reset();
     f.flicker = 20;
+    host.keep_caches = NULL; // so that some of the rollbacks meet a small one
     run_all();
     CHECK(starts(0, "Classic view: PASS") && starts(1, "Wide view: not judged") && !logged("WRONG"));
     reset();

@@ -6,9 +6,9 @@
 'use strict';
 const fs = require('fs'), { ROOT, KEEP } = require('./songs.js');
 const { Core } = require(ROOT + '/port/core/tests/core.js'), { Ref, at } = require(ROOT + '/port/core/tests/reference/reference.js');
-const NAMES = ['MUSIC', 'CURSOR', 'OK', 'BACK', 'ERROR', 'JOIN', 'START'], INFO = at('gSoundInfo'), BLOCK = 548, N = 264, RATE = 32731;
+const NAMES = ['MUSIC', 'CURSOR', 'OK', 'BACK', 'ERROR', 'JOIN', 'START', 'SPRAY'], INFO = at('gSoundInfo'), BLOCK = 548, N = 264, RATE = 32731;
 const songs = fs.readFileSync(ROOT + '/third_party/katam/sound/song_table.inc', 'latin1').split('\n').map((l) => /^\s*song (\w+)/.exec(l)).filter(Boolean).map((m) => m[1]);
-const SONG = ['mus_menu', 'se_main_menu_cursor', 'se_main_menu_select', 'se_main_menu_back', 'se_main_menu_delete_save', 'se_item_collect', 'se_kirby_mirror_standard'].map((n) => songs.indexOf(n));
+const SONG = ['mus_menu', 'se_main_menu_cursor', 'se_main_menu_select', 'se_main_menu_back', 'se_main_menu_delete_save', 'se_item_collect', 'se_kirby_mirror_standard', 'se_apply_spray_paint'].map((n) => songs.indexOf(n));
 let bad = 0;
 const check = (ok, text) => { if (!ok) bad++; console.log(ok ? 'ok  ' : 'FAIL', text); };
 

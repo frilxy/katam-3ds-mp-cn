@@ -28,21 +28,28 @@ typedef struct {
     uint32_t networks;
     // how the air is
     uint32_t loss_ppm, twice_ppm, damage_ppm, delay_us, jitter_us;
+    uint32_t down_ppm;          // lost on the way from the host, besides loss_ppm
+    uint32_t late_ppm, late_us; // these frames take so much longer, and those behind them wait
     uint32_t overflowed;
 } Air;
 extern Air *air;
 extern int fake_me; // which console this process is
 
 void fake_air(void);        // before fork()
+void fake_like_consoles(void); // the air as it was measured between a New and an Old 3DS side by side
 void fake_vanish(int console); // out of reach, without a goodbye. Also when its process was killed
 
 // What goes wrong on this console
 extern struct FakeTrouble {
     int32_t init, scan, create, connect, pull, send; // this result instead
-    bool prepare, no_thread;
+    bool prepare, no_thread, no_radio; // the last one: only no memory for the thread that sends and fetches
     uint32_t slow_ms;   // every call that may take long
     int32_t hang_join;  // the thread does not come to an end
 } trouble;
+// How long the calls take on this console, us. All 0 at first
+typedef struct { uint32_t send, pull, empty; uint32_t rare_ppm, rare; } FakeCost; // rare: instead, now and then
+extern FakeCost cost;
+extern const FakeCost cost_new, cost_old; // measured on a New and on an Old 3DS
 // What was called
 extern struct FakeCalls { int inits, exits, scans, creates, connects, closes, threads; } calls;
 extern int fake_on; // the service is claimed

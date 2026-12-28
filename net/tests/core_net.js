@@ -8,7 +8,7 @@
 'use strict';
 const path = require('path'), cp = require('child_process'), dgram = require('dgram');
 const { Core, doors, player, tasks, fn, ROOT } = require('../../port/core/tests/core.js');
-const createNet = require('../../build/net/core_net.js');
+const createNet = require(path.join(process.env.KATAM_NET_BUILD || path.join(__dirname, '../../build/net'), 'core_net.js'));
 const SECONDS = +process.env.PLAY || 90, JOBS = Math.min(4, +process.env.JOBS || 3), RUN_SEED = +process.env.SEED || 1;
 const TICK = 1000 / 59.7275, MARK = 0x300; // MARK: L+R, which the game itself does not use here, ask for the next door
 const WORDS = 14; // of a hash: the total, then 12 parts
@@ -48,10 +48,11 @@ CASES.push(
 for (const ms of [100, 180]) CASES.push({ name: `stops of 0.2 s, ${ms} ms`, players: 2, ms, plan: 'together',
     faults: [1121, 1161, 1201, 1361, 1391, 1451, 1521].map((after) => ({ who: 0, kind: 'freeze', ms: 200, after })).concat([1137, 2000, 2010].map((after) => ({ who: 1, kind: 'freeze', ms: 200, after }))) });
 
-// Consoles that can go back less far than the others. Equal ones with the same buttons and links beside them.
-for (const [ms, limits] of [[6, 0], [6, [0, 4]], [50, 0], [50, [0, 4]], [75, 0], [75, [0, 4]], [75, [0, 2]], [100, [0, 4]]])
-    CASES.push({ name: `${ms} ms, ${limits ? '12 and ' + limits[1] : 'equal'}`, players: 2, ms, plan: 'together', limits, fixed: [30, 5] });
+// Consoles that can go back less far than the others; 408: up to 8 frames, but the others hear of 4. Equal ones with the same buttons and links beside them.
+for (const [ms, limits] of [[6, 0], [6, [0, 4]], [50, 0], [50, [0, 4]], [75, 0], [75, [0, 4]], [75, [0, 2]], [100, [0, 4]], [6, [0, 408]], [75, [0, 408]], [100, [408, 408]]])
+    CASES.push({ name: `${ms} ms, ${limits ? (limits[0] || 12) + ' and ' + limits[1] : 'equal'}`, players: 2, ms, plan: 'together', limits, fixed: [30, 5] });
 CASES.push({ name: '75 ms, 12 12 12 4', players: 4, ms: 75, plan: 'doors', limits: [0, 0, 0, 4] },
+    { name: '75 ms, 12 12 408 408, boss', players: 4, ms: 75, plan: 'bosses', limits: [0, 0, 408, 408] },
     { name: '25 ms, 12 12 4 4, boss', players: 4, ms: 25, plan: 'bosses', limits: [0, 0, 4, 4] },
     { name: '50 ms, 4 leads, leaves', players: 3, ms: 50, plan: 'together', limits: [4], faults: [{ who: 0, kind: 'silent', after: 1500 }] });
 

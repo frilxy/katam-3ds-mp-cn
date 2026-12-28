@@ -4,6 +4,7 @@
 #include "../source/ui/ui_tag.h"
 #include "../source/ui/ui_int.h"
 #include <dirent.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,20 +19,21 @@ static uint16_t read(int t, int u, int v) {
     return texel[t][(v / 8 * (ui_tex_w[t] / 8) + u / 8) * 64 + z[u & 7] + 2 * z[v & 7]];
 }
 
+static void show_quad(const UiQuad *q, int left, int top, int w) {
+    if (q->u + q->w > ui_tex_w[q->tex] || q->v + q->h > ui_tex_h[q->tex]) errors++;
+    for (int y = 0; y < q->h; y++)
+        for (int x = 0; x < q->w; x++) {
+            uint16_t c = read(q->tex, q->u + (q->flip & MAP_FLIP_X ? q->w - 1 - x : x), q->v + y);
+            int sx = q->x + x, sy = q->y + y;
+            if (!(c & 1) || sx < 0 || sx >= w || sy < 0 || sy >= 240) continue;
+            for (int k = 0; k < 3; k++) page[top + sy][left + sx][k] = (uint8_t)((c >> (11 - 5 * k) & 31) * 255 / 31);
+        }
+}
+
 static void show(bool bottom) {
     UiList l = ui_list(bottom);
     int left = bottom ? 40 : 0, top = bottom ? 244 : 0, w = bottom ? 320 : 400;
-    for (int i = 0; i < l.count; i++) {
-        const UiQuad *q = &l.quads[i];
-        if (q->u + q->w > ui_tex_w[q->tex] || q->v + q->h > ui_tex_h[q->tex]) errors++;
-        for (int y = 0; y < q->h; y++)
-            for (int x = 0; x < q->w; x++) {
-                uint16_t c = read(q->tex, q->u + (q->flip & MAP_FLIP_X ? q->w - 1 - x : x), q->v + y);
-                int sx = q->x + x, sy = q->y + y;
-                if (!(c & 1) || sx < 0 || sx >= w || sy < 0 || sy >= 240) continue;
-                for (int k = 0; k < 3; k++) page[top + sy][left + sx][k] = (uint8_t)((c >> (11 - 5 * k) & 31) * 255 / 31);
-            }
-    }
+    for (int i = 0; i < l.count; i++) show_quad(&l.quads[i], left, top, w);
 }
 
 static void save_page(const char *dir, const char *name) {
@@ -76,7 +78,7 @@ static int tags(char **arg) {
             for (int k = 0; k < 3; k++) page[y][x][k] = on ? in[(v * w + u) * 3 + k] : 0;
         }
     tag_init(tex);
-    tag_set(mode == 2 ? wide : name);
+    tag_set(mode == 2 ? wide : name, NULL);
     // The edge is dark, and complete: a letter never touches the picture behind it.
     for (int slot = 0; slot < 4; slot++) {
         TagHead one[4] = {{0}};
@@ -361,7 +363,73 @@ static void check_button(int x, int y, int w, int h, const char *label, const ch
     expect(abs(s.y0 + s.y1 - (2 * y + h - 1)) <= 2 + below, name);
 }
 
-static int row_y(int i) { return (BUTTON_TOP - (view.rows * PITCH - GAP)) / 2 + i * PITCH; }
+// The letter on the sign of a button is exactly in the middle of the ring, by the pixels that are visible: half a pixel
+// is seen at this size. The ring and its field are the same from all sides.
+static void check_keys(void) {
+    static const char *const name[KEYS] = {"sign A", "sign B", "sign X", "sign START", "sign SELECT"};
+    for (int k = 0; k < KEYS; k++) {
+        const Pic *p = &art.key[k];
+        expect(p->w == (k == KEY_START ? START_W : k == KEY_SELECT ? SELECT_W : KEY_W) && p->h == KEY_H, name[k]);
+        Seen s = {999, 999, -1, -1};
+        for (int y = 0; y < p->h; y++) {
+            int from = 0, to = p->w - 1; // inside the ring
+#define AT(x) p->px[y * p->w + (x)]
+            while (from < p->w && !AT(from)) from++;
+            while (to >= 0 && !AT(to)) to--;
+            expect(from < to && from + to == p->w - 1 && AT(from) == KEY_WHITE && AT(to) == KEY_WHITE, name[k]);
+            while (from < to && AT(from) == KEY_WHITE) from++;
+            while (to > from && AT(to) == KEY_WHITE) to--;
+            for (int x = from; from < to && x <= to; x++) { // else a row of the ring only
+                if (AT(x) != KEY_WHITE) continue;
+                if (x < s.x0) s.x0 = x;
+                if (x > s.x1) s.x1 = x;
+                if (y < s.y0) s.y0 = y;
+                if (y > s.y1) s.y1 = y;
+            }
+        }
+#undef AT
+        expect(s.x1 > 0 && s.x0 + s.x1 == p->w - 1 && s.y0 + s.y1 == p->h - 1, name[k]);
+        expect(s.x0 >= 3 && s.y0 == 4, name[k]); // room for the edge, and all letters of one height
+    }
+    expect(art.key_pal[0][KEY_WHITE] == 0x7FFF && art.key_pal[1][KEY_WHITE] != 0x7FFF, "a sign that is grey");
+}
+
+static int free_h(void) { return view.button[2].label[0] ? BUTTON_TOP - GAP - BUTTON_H : BUTTON_TOP; } // above the buttons
+// The names in the colours of the spray paints: a new colour alone draws a name again, all 14 are light enough for letters
+// with a dark edge, and no two are alike. dir: the 14 names below each other, on the blue of a window and on grey.
+static void check_name_colours(const char *dir) {
+    static uint16_t tex[TAG_TEX_W * TAG_TEX_H];
+    static const char *const name[] = {"Mr. Yellow_9", "gjpqy-Lime", "Ann", "WWWWWWWWWWWW"};
+    static const uint8_t under[2][3] = {{0, 123, 255}, {110, 110, 100}};
+    tag_init(tex);
+    expect(tag_set(name, NULL) && !tag_set(name, NULL), "a name is drawn once");
+    memset(page, 24, sizeof page);
+    for (int c = 0; c < 14; c++) {
+        const uint8_t all[4] = {(uint8_t)c, (uint8_t)c, (uint8_t)c, (uint8_t)c}, *rgb = name_colour(1, (uint8_t)c);
+        expect(rgb[0] * 30 + rgb[1] * 59 + rgb[2] * 11 >= 14000, "a colour too dark for a name");
+        for (int d = 0; d < c; d++) {
+            const uint8_t *o = name_colour(0, (uint8_t)d);
+            expect(abs(rgb[0] - o[0]) + abs(rgb[1] - o[1]) + abs(rgb[2] - o[2]) >= 60, "two colours too much alike");
+        }
+        expect(c < 4 ? name_colour(c, 0xFF) == rgb : name_colour(1, 200) == name_colour(1, 1), "the slot's own colour");
+        expect(tag_set(name, all) && !tag_set(name, all), "a new colour draws the name again");
+        for (int k = 0; k < 2; k++)
+            for (int y = 0; y < 18; y++)
+                for (int x = 0; x < 110; x++) {
+                    uint16_t v = tag_texel(tex, x, 48 + (c % 2) * 18 + y);
+                    uint8_t *to = page[8 + c / 2 * 20 + y][8 + (c % 2 * 2 + k) * 97 + x % 97];
+                    if (x >= 97) continue;
+                    to[0] = v & 1 ? (uint8_t)(v >> 11 << 3) : under[k][0], to[1] = v & 1 ? (uint8_t)(v >> 6 << 3) : under[k][1], to[2] = v & 1 ? (uint8_t)(v >> 1 << 3) : under[k][2];
+                }
+    }
+    expect(tag_set(name, NULL), "back to the colours of the slots");
+    char to_file[300];
+    snprintf(to_file, sizeof to_file, "%s/48_name_colours.ppm", dir);
+    FILE *f = fopen(to_file, "wb");
+    if (f) fprintf(f, "P6\n%d %d\n255\n", W, H), fwrite(page, 1, sizeof page, f), fclose(f);
+}
+
+static int row_y(int i) { return (free_h() - (view.rows * PITCH - GAP)) / 2 + i * PITCH; }
 
 static int value_x, label_top, label_end;
 // Label and value of a row are complete, and there is room between them and at the end of the bar.
@@ -407,12 +475,12 @@ static void check_row(int i, const char *name) {
         value_x = box;
     }
     expect(last > 68 && last < box - 3 && (box < RIGHT - 12) == (view.row[i].value[0] != 0), name);
-    expect(y >= SPACE && y + 24 <= BUTTON_TOP - SPACE, name);
+    expect(y >= SPACE && y + 24 <= free_h() - SPACE, name);
 }
 
 // The window under the players of the lobby: in its place, with the text in the middle.
 static void check_text_box(void) {
-    if (view.kind != UI_LOBBY || !view.text[0]) return;
+    if (view.kind != UI_LOBBY || !view.alert[0]) return;
     Seen s = {999, 999, -1, -1};
     int top = 0, bottom = 0;
     uint16_t field = read(UI_TEX_TOP, 384, 180), white = 0xFFFF;
@@ -458,10 +526,10 @@ static void check_block(const char *name) {
     int buttons = (view.button[0].label[0] != 0) + (view.button[1].label[0] != 0);
     update(&view, &up);
     const int right = view.total > view.rows ? RIGHT : 320; // beside a long list there is its mark
-    Area all = differs(empty, 0, 0, right, 240), rows = differs(empty, 0, 0, right, BUTTON_TOP);
+    Area all = differs(empty, 0, 0, right, 240), rows = differs(empty, 0, 0, right, free_h());
     if (all.x1 >= 0) expect(all.x0 >= LEFT && all.x1 < RIGHT && all.y0 >= SPACE && all.y1 < 240 - SPACE, "the edges");
     if (buttons == 2) expect(all.x0 == LEFT && all.x1 == RIGHT - 1 && all.y1 == 240 - SPACE - 1, "the edges of two buttons");
-    if (view.rows) expect(near(rows.x0 + rows.x1, LEFT + STAR + RIGHT - 1) && abs(rows.y0 + rows.y1 - (BUTTON_TOP - 1)) <= 1, "the rows in the middle");
+    if (view.rows) expect(near(rows.x0 + rows.x1, LEFT + STAR + RIGHT - 1) && abs(rows.y0 + rows.y1 - (free_h() - 1)) <= 1, "the rows in the middle");
     const UiView keep = view;
     view.cursor = -1;
     update(&view, &up);
@@ -471,6 +539,7 @@ static void check_block(const char *name) {
         if (b >= 0 && (!view.button[b].label[0] || view.button[b].dim)) continue;
         int x = b < 0 ? LEFT : buttons == 1 ? (320 - BUTTON_W) / 2 : LEFT + b * (BUTTON_W + GAP), y = b < 0 ? row_y(i) : BUTTON_TOP;
         int w = b < 0 ? RIGHT - LEFT : BUTTON_W, h = b < 0 ? 24 : BUTTON_H;
+        if (b == 2) x = LEFT, y = free_h(), w = RIGHT - LEFT; // the wide one
         for (int corner = 0; corner < 5; corner++) {
             const MapInput in = {.down = true, .x = (int16_t)(corner == 4 ? x + w / 2 : corner & 1 ? x + w - 1 : x), .y = (int16_t)(corner == 4 ? y + h / 2 : corner & 2 ? y + h - 1 : y)};
             update(&view, &in);
@@ -502,6 +571,7 @@ static void check_windows(void) {
                 v.kind = window[k].kind, v.progress = v.number = -1;
                 const char *s = pass ? text[i] : "";
                 if (v.kind == UI_PLAY) strcpy(v.below, s);
+                else if (v.kind == UI_LOBBY) strcpy(v.alert, s);
                 else strcpy(v.text, s);
                 update(&v, &(MapInput){0});
                 if (!pass) memcpy(empty[window[k].tex], texel[window[k].tex], sizeof empty[0]);
@@ -540,6 +610,7 @@ static void check_looks(const char *name) {
         for (int i = 0; i < UI_BUTTONS; i++) {
             if (!view.button[i].label[0]) continue;
             int x = buttons == 1 ? (320 - BUTTON_W) / 2 : LEFT + i * (BUTTON_W + GAP), y = BUTTON_TOP, w = BUTTON_W, h = BUTTON_H;
+            if (i == 2) x = LEFT, y = free_h(), w = RIGHT - LEFT;
             MapInput in = {.down = press, .x = (int16_t)(x + 9), .y = (int16_t)(y + 9)}, off = {.down = press, .x = 1, .y = 1};
             run(1);
             update(&view, &in);
@@ -568,6 +639,76 @@ static void check_looks(const char *name) {
                 if (view.player[slot].present && !--left) break;
             expect(s.x1 < LEFT + 28 && s.x0 >= LEFT && s.y0 >= 36 + slot * PITCH && s.y1 < 36 + slot * PITCH + 24, "a Kirby in the lobby");
         }
+    }
+}
+
+// The spray in the lobby, against the original's own words for it: x = 0x70 - (9 * sin(t * 0x800 / 30) >> 14) and
+// y = 0x81 + 18 * t / 30 for t = 1..30, with the Kirby at 0x70, 0x8A, and the pictures of its animation in turn.
+static void check_spray(void) {
+    static uint16_t before[2][32 * 32];
+    const uint8_t own[4] = {255, 255, 255, 255}, next[4] = {13, 4, 255, 0};
+    ui_kirbys(own, 0), run(40);
+    for (int round = 0; round < 2; round++) { // the second one begins in the middle of the first
+        ui_kirbys(next, 0xF);
+        for (int t = 0; t <= 30 + (round ? 20 : -15); t++) {
+            run(1);
+            UiList l = ui_list(false);
+            const bool on = t >= 1 && t <= 30;
+            expect(l.count == (on ? 9 : 5), "spray: how long it takes");
+            for (int s = 0; s < 4 && on; s++) {
+                const UiQuad *k = &l.quads[1 + s], *q = &l.quads[5 + s];
+                const int sine = (int)floor(sin((t * 0x800 / 30 & 0x3FF) * 6.283185307 / 1024) * 16384 + 0.5);
+                const int kx = k->x + 16, ky = k->y + 20;
+                expect(q->x + 8 == kx - (int)floor(9 * sine / 16384.0) && q->y + 8 == ky - 9 + 18 * t / 30, "spray: its way");
+                expect(k->v == 160 && k->u == s * 32, "spray: the Kirby stands");
+                expect(q->w == 16 && q->h == 16 && q->x >= 0 && q->x + 16 <= LEFT + 34, "spray: neither cut off nor over the name");
+            }
+        }
+    }
+    // The other colours arrive without a spray, and at once.
+    for (int k = 0; k < 2; k++) {
+        ui_kirbys(k ? next : own, 0), run(1);
+        expect(ui_list(false).count == 5, "a colour without a spray");
+        for (int i = 0; i < 32 * 32; i++) before[k][i] = read(UI_TEX_SPRITES, i % 32, i / 32);
+    }
+    expect(memcmp(before[0], before[1], sizeof before[0]) != 0, "a colour without a spray: it is there");
+    ui_kirbys(own, 0), run(1);
+}
+
+// A new ping or colour in the lobby takes little drawing, and looks like the whole page drawn again.
+static void check_pings(void) {
+    static uint16_t little[512 * 256];
+    static const int ping[] = {7, 1188, -1, 999, 31};
+    const UiView before = view;
+    for (int i = 0; i < 20; i++) {
+        view.player[i % 4].ping_ms = ping[i % 5], view.player[(i + 1) % 4].ping_ms = ping[(i + 2) % 5];
+        view.player[i % 3].colour = (uint8_t)(i % 14);
+        ui_count = 0, run(1);
+        expect(ui_count > 0 && ui_count < 2 * 3 * 56 * 18, "pings: little to draw");
+        memcpy(little, texel[UI_TEX_TOP], sizeof little);
+        view.player[3].present = !view.player[3].present, run(1);
+        view.player[3].present = !view.player[3].present, ui_count = 0, run(1);
+        expect(ui_count > 50000, "pings: this was the whole page");
+        expect(!memcmp(little, texel[UI_TEX_TOP], sizeof little), "pings: as on a page drawn whole");
+    }
+    const uint8_t next[4] = {1, 4, 9, 12}, own[4] = {255, 255, 255, 255};
+    ui_count = 0, ui_kirbys(next, 0xF), run(1);
+    expect(ui_count == 4 * 12 * 32 * 32, "four Kirbys in new colours, nothing else");
+    ui_kirbys(own, 0), view = before, run(40);
+}
+
+// ui_test ROM DIR spray: each picture of it, as the lobby and as the small Kirbys alone on violet.
+static void spray_pictures(const char *dir) {
+    char name[16];
+    ui_kirbys((uint8_t[4]){255, 255, 255, 255}, 0), run(40);
+    ui_kirbys((uint8_t[4]){4, 5, 9, 12}, 0xF);
+    for (int t = 0; t < 32; t++) {
+        run(1);
+        snprintf(name, sizeof name, "lobby_%02d", t), save(dir, name);
+        UiList l = ui_list(false);
+        for (size_t i = 0; i < sizeof page / 3; i++) memcpy(((uint8_t *)page) + 3 * i, "\xFF\0\xFF", 3);
+        for (int i = 1; i < l.count; i++) show_quad(&l.quads[i], 0, 0, 400);
+        snprintf(name, sizeof name, "kirbys_%02d", t), save_page(dir, name);
     }
 }
 
@@ -735,8 +876,8 @@ static void made_up(SaveList *l, int count) {
 
 // What lies over the map: the question and the notice. Both also with the longest names and texts.
 static void check_over(const char *dir) {
-    static const char *const say[] = {"Can't save. Is the SD card full, locked or missing?", "No HOME Menu in multiplayer.\nTouch the door on the map to leave.", "No saving without WWWWWWWWWWWW.", "Out of sync, saving is off.\nLeave and start again."};
-    NifLobby l = {.player = {{true, "Ann", 17, 0}, {true, "WWWWWWWWWWWW", 124, NIF_LEFT}, {true, "gjpqy-Lime", 31, NIF_LOST}, {true, "WWWWWWWWWWWW", 88, NIF_LOST}}};
+    static const char *const say[] = {"Can't save. Is the SD card full, locked or missing?", "No HOME Menu in multiplayer.", "No saving without WWWWWWWWWWWW.", "Out of sync, saving is off.\nLeave and start again."};
+    NifLobby l = {.player = {{true, "Ann", 17, 0, NIF_OWN_COLOUR, 0}, {true, "WWWWWWWWWWWW", 124, NIF_LEFT, NIF_OWN_COLOUR, 0}, {true, "gjpqy-Lime", 31, NIF_LOST, NIF_OWN_COLOUR, 0}, {true, "WWWWWWWWWWWW", 88, NIF_LOST, NIF_OWN_COLOUR, 0}}};
     char name[40];
     for (int kind = 0; kind < 15; kind++)
         for (int ask = 0; ask < 2; ask++) {
@@ -795,17 +936,26 @@ int main(int n, char **arg) {
     expect(dark, "black before the look");
     if (!ui_art(f ? &mem : NULL)) return 1;
     if (n == 15) return tags(arg);
+    const bool only_spray = n == 4 && !strcmp(arg[3], "spray");
     printf("art from the ROM: %d\n", ui_art_ready());
-    if (ui_art_ready()) check_scenes(), check_numbers();
-    check_over(arg[2]);
+    if (ui_art_ready() && !only_spray) check_scenes(), check_numbers();
+    if (!only_spray) check_keys(), check_name_colours(arg[2]), check_over(arg[2]);
 
     Config cfg;
     config_defaults(&cfg);
     strcpy(cfg.tag, "Ann"), strcpy(cfg.server, "203.0.113.5:27885"), cfg.mac_link = true;
-    NifLobby lobby = {.player = {{true, "Ann", 17, 0}, {true, "Mr. Yellow_9", 124, 0}, {false, "", -1, 0}, {false, "", -1, 0}}, .leader_slot = 0};
+    NifLobby lobby = {.player = {{true, "Ann", 17, 0, NIF_OWN_COLOUR, 0}, {true, "Mr. Yellow_9", 124, 0, NIF_OWN_COLOUR, 0}, {false, "", -1, 0, NIF_OWN_COLOUR, 0}, {false, "", -1, 0, NIF_OWN_COLOUR, 0}}, .leader_slot = 0};
     UiState s = {&cfg, &lobby, NIF_LOBBY, -1, false, "Connected to your computer.", "Version 0.12.0, build 1A2B3C4D", NULL};
     Menu m;
     menu_init(&m);
+    if (only_spray) {
+        m.screen = SCR_LOBBY, m.room = true, m.host = true;
+        for (int i = 0; i < 4; i++) lobby.player[i] = (NifPlayer){.present = true, .ping_ms = 20 + 9 * i, .colour = (uint8_t[]){4, 5, 9, 12}[i]};
+        for (int i = 0; i < 4; i++) strcpy(lobby.player[i].tag, (const char *[]){"Ann", "Mr. Yellow_9", "Cleo", "WWWWWWWWWWWW"}[i]);
+        ui_from_menu(&view, &m, &s);
+        spray_pictures(arg[2]);
+        return 0;
+    }
     run(300);
 #define SHOT(name) ui_from_menu(&view, &m, &s), run(20), save(arg[2], name), check_touch(name), check_looks(name)
     SHOT("01_main");
@@ -843,8 +993,17 @@ int main(int n, char **arg) {
     m.save_id = 1, m.save = longest.entry[0]; SHOT("04d_lobby_longest");
     m.save_id = 0;
     m.host = false;
-    lobby = (NifLobby){.player = {{true, "Ann", 17, 0}, {true, "Mr. Yellow_9", 124, 0}, {true, "gjpqy-Lime", 31, 0}, {true, "WWWWWWWWWWWW", 1188, 0}}, .local_slot = 1};
+    lobby = (NifLobby){.player = {{true, "Ann", 17, 0, NIF_OWN_COLOUR, 0}, {true, "Mr. Yellow_9", 124, 0, NIF_OWN_COLOUR, 0}, {true, "gjpqy-Lime", 31, 0, NIF_OWN_COLOUR, 0}, {true, "WWWWWWWWWWWW", 1188, 0, NIF_OWN_COLOUR, 0}}, .local_slot = 1};
     SHOT("05_lobby_guest");
+    // A wide button above the two, with rows and without, and grey.
+    for (int i = 0; i < 4; i++) {
+        static const char *const shot[] = {"47_collection_guest", "47b_collection_grey", "47c_collection_host", "47d_collection_host_grey"};
+        m.host = i > 1, m.room = i % 2 == 0, ui_from_menu(&view, &m, &s);
+        expect(view.button[2].dim == (i % 2 != 0) && ui_keys(&view, UI_BUTTON + 2, &m) == MK_SELECT, "the collection room");
+        run(20), save(arg[2], shot[i]), check_touch(shot[i]), check_looks(shot[i]);
+    }
+    m.host = false;
+    if (ui_art_ready()) ui_from_menu(&view, &m, &s), run(1), check_spray(), check_pings();
     s.net = NIF_STARTING, lobby.start_percent = 64; SHOT("06_sharing");
     s.net = NIF_LOBBY;
     static const SaveList none = {.next_id = 1, .next_order = 1};
@@ -880,23 +1039,26 @@ int main(int n, char **arg) {
     ui_from_menu(&view, &m, &s), run(2);
     expect(ui_keys(&view, tap(150, row_y(3) + 12, 150, row_y(3) + 12), &m) == MK_A && m.cursor == 5, "the second tap");
     expect(ui_keys(&view, tap(80, 210, 80, 210), &m) == MK_X && ui_keys(&view, tap(240, 210, 240, 210), &m) == MK_B, "the buttons of the list");
+    for (int i = 0; i < 2; i++) { // a finger on a button
+        update(&view, &(MapInput){.down = true, .x = (int16_t)(i ? 240 : 80), .y = 210}), save(arg[2], i ? "46b_held_right" : "46_held_left");
+        update(&view, &(MapInput){.down = true, .x = 160, .y = 4}), run(2); // and off it again
+    }
     m.list = NULL, m.save_id = 0;
     m.screen = SCR_SETTINGS; m.cursor = 1; SHOT("07_settings");
     m.screen = SCR_LINK; m.cursor = 0; SHOT("08_link");
-    static const char link_help[] = "Sends logs to your computer.\nRun devlink.py pair there first.";
-    expect(!strcmp(view.text, "Connected to your computer."), "connected: nothing more to say");
-    s.link = "Off"; SHOT("08b_link_off"); expect(!strcmp(view.text, link_help), "off: how to begin");
-    s.link = "Looking for a computer..."; SHOT("08c_link_looking"); expect(!strcmp(view.text, link_help), "looking: how to begin");
+    expect(!strcmp(view.text, s.link), "connected");
+    s.link = "Off"; SHOT("08b_link_off"); expect(!view.text[0], "off: the row says it");
+    s.link = "Looking for a computer..."; SHOT("08c_link_looking"); expect(!strcmp(view.text, s.link), "looking");
     s.link = "Pairing failed. Trying again..."; SHOT("08d_link_failed"); expect(!strcmp(view.text, s.link), "trouble is told");
     s.link = "Connected to your computer.";
     s.number = 482913, s.number_early = true; SHOT("09b_number_early"); s.number_early = false; SHOT("09_number");
     s.number = -1; m.screen = SCR_FORGET; SHOT("10_forget");
-    menu_message(&m, SCR_ONLINE, "The server has a different version. Update the game or the server."); SHOT("11_notice");
+    menu_message(&m, SCR_ONLINE, "The server has a different version."); SHOT("11_notice");
     menu_init(&m); m.cursor = 2; s.alert = "Can't save the settings.\nIs the SD card full or locked?"; SHOT("12_alert"); s.alert = NULL;
     ui_page(&view, "Speed test", "Step 3 of 6: playing back 12 frames", NULL, "Cancel"); view.icon = UI_ICON_SETTINGS; view.progress = 47; run(20); save(arg[2], "13_speedtest"); check_looks("13_speedtest");
     ui_page(&view, "Speed test", "Classic view: PASS, 8 frames (target 12)\nWide view: FAIL, 8 frames do not fit\nHeavy rooms, 12: classic 3/3, wide 3/3\nPage at address 0: yes\nFile: /3ds/katam/speedtest.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14_speedresult"); check_looks("14_speedresult");
     ui_page(&view, "Speed test as an Old 3DS", "Classic view: not even 2 frames back fit\nWide view: not even 2 frames back fit\nHeavy rooms, 4: classic 0/3, wide 0/3\nPage at address 0: yes\nA real Old 3DS can only be slower.\nFile: /3ds/katam/speedtest-old3ds.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14b_speedresult_old"); check_looks("14b_speedresult_old");
-    ui_page(&view, "ROM problem", "No ROM found. Put your own dump of the USA version on the SD card.\n\n/3ds/katam/katam.gba", "Try again", "Quit"); run(20); save(arg[2], "15_rom_missing"); check_looks("15_rom_missing");
+    ui_page(&view, "ROM problem", "No ROM found. Copy your own USA dump to the SD card.\n\n/3ds/katam/katam.gba", "Try again", "Quit"); run(20); save(arg[2], "15_rom_missing"); check_looks("15_rom_missing");
     lobby.player[3].present = false;
     leave(&view, &lobby, 0);
     expect(view.player[3].cpu && !view.player[0].cpu, "an empty slot is a CPU in play");
@@ -924,8 +1086,8 @@ int main(int n, char **arg) {
     ui_players(&view, &lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 dropped out."); run(20); save(arg[2], "20_play_alert"); check_looks("20_play_alert"); check_touch("play");
     // A text wider than the window breaks after a sentence; one that fits stays in one line.
     static const char *const sentence[][2] = {
-        {"This ROM is damaged or patched. Dump your cartridge again.", "This ROM is damaged or patched.\nDump your cartridge again."},
-        {"No answer. Check the address. Is the server running?", "No answer.\nCheck the address. Is the server running?"}};
+        {"Can't use the Wi-Fi. Try to restart the console.", "Can't use the Wi-Fi.\nTry to restart the console."},
+        {"No answer. Check the address. Is it the right one?", "No answer.\nCheck the address. Is it the right one?"}};
     for (size_t i = 0; i < sizeof sentence / sizeof *sentence; i++) {
         static uint8_t first[H][W][3];
         for (int k = 0; k < 2; k++) {
@@ -946,20 +1108,19 @@ int main(int n, char **arg) {
     check_titles();
     // The longest messages of the program, each where it can appear.
     static const char *const message[] = {
-        "The server has a different version. Update the game or the server.",
-        "WWWWWWWWWWWW has a different version.\nYou both need the same one.",
+        "The server has a different version.",
+        "WWWWWWWWWWWW has a different version.",
         "That didn't work. Is the SD card full?",
-        "Can't save. The SD card may be full or locked.\n\nClose the game before you take it out.",
-        "This game needs the faster processor of the New Nintendo 3DS, New 3DS XL or New 2DS XL. It cannot run on this console. Sorry!",
-        "This ROM is damaged or patched. Dump your cartridge again.\n\n/3ds/katam/katam.gba",
+        "Is the SD card full or locked?",
+        "This is the Europe version. Only the USA version works.\n\n/3ds/katam/katam.gba",
         "You need a recent Luma3DS with the plugin loader off (L + D-Pad down + SELECT).\n\nROM and save 0x08000000+0x1010000: svcControlMemory failed E0A01BF5"};
     static const char *const notice[] = {
-        "The game didn't close properly last time. There's a report in /3ds/katam/diag on the SD card.",
+        "The game didn't close properly last time.\nReport: /3ds/katam/diag",
         "No sound. Press L + D-Pad down + SELECT, then Miscellaneous options, Dump DSP firmware.",
         "SD card full. Not all saves can be shown."};
     static const char *const in_play[] = {
-        "Can't save.\nIs the SD card full, locked or missing?", "No saving without WWWWWWWWWWWW.", "No HOME Menu in multiplayer.\nTouch the door on the map to leave."};
-    static const char *const title[] = {"New Nintendo 3DS needed", "Startup problem", "Pair with this computer?"};
+        "Can't save.\nIs the SD card full, locked or missing?", "No saving without WWWWWWWWWWWW.", "No HOME Menu in multiplayer."};
+    static const char *const title[] = {"Not saved", "Startup problem", "ROM problem"};
     static const char *const report[] = {"Saving...", "Saved", "Not saved", "Not in this build", "Report problem"};
     for (size_t i = 0; i < sizeof message / sizeof *message; i++)
         ui_page(&view, title[i % 3], message[i], "Try again", "Leave anyway"), run(1), check_texts(message[i]);
@@ -995,7 +1156,7 @@ int main(int n, char **arg) {
                 for (int i = 0; lob && i < 4; i++) view.player[i] = (UiPlayer){.present = i < rows, .ping_ms = 20, .tag = "Ann"};
                 if (lob) {
                     strcpy(view.button[0].label, "Begin"), view.button[0].key = 'S', strcpy(view.button[1].label, "Leave"), view.button[1].key = 'B';
-                    strcpy(view.text, rows == 1 ? "Playing on Ann's save." : "Playing on WWWWWWWWWWWW's save.");
+                    strcpy(view.alert, rows == 1 ? "This save is damaged." : "Can't read the save. Check the SD card.");
                 }
                 run(20);
                 snprintf(shot, sizeof shot, "3%d_%s_rows", rows, lob ? "lobby" : "menu");
@@ -1034,6 +1195,7 @@ int main(int n, char **arg) {
         run(2);
         memcpy(part, texel[UI_TEX_TOP], sizeof part), memcpy(sprites, texel[UI_TEX_SPRITES], sizeof sprites);
         expect(ui_art(NULL) && !ui_art_ready(), "the simple look");
+        check_keys();
         run(2), save(arg[2], "24_simple");
         expect(memcmp(part, texel[UI_TEX_TOP], sizeof part), "it is another one");
         MapMemory other = {.rom = rom, .rom_size = 0x100000};

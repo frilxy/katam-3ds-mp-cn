@@ -500,7 +500,7 @@ void speedtest_page(const SpeedGame *game) {
     not_slow = NULL;
     SpeedHost host = {
         .ticks = svcGetSystemTick, .ticks_per_ms = SYSCLOCK_ARM11 / 1000.0, .emulator = emulator && !old3ds_pretend("judge"), .write = write_line,
-        .hardware = hardware, .picture = video_upload_picture, .picture_ticks = video_upload_ticks, .renderer = renderer,
+        .hardware = hardware, .picture = video_upload_picture, .settle = video_wait_chip, .keep_caches = video_keep_caches, .picture_ticks = video_upload_ticks, .renderer = renderer,
         .wide_set = app_wide_set, .get_picture = app_picture,
         .scenes = sub_080551FC ? ROOMS + 1 : 0, .scene = scene, .heavy = sub_080551FC ? SPEED_HEAVY : 0,
     };

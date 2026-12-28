@@ -22,7 +22,7 @@ tools: $(B)/model $(B)/game.elf
 $(B)/model: $(HERE)/model.c $(HERE)/cpu.h $(HERE)/thumb.h
 	@clang -O3 -Wall -o $@ $< -lz
 $(B)/game.elf: $(HERE)/guest.c $(R)/ctr/source/video_conv.c $(LIB) $(HERE)/Makefile
-	@$(T)gcc $(ARCH) -I$(R)/ctr/source -c $(HERE)/guest.c -o $(B)/guest.o
+	@$(T)gcc $(ARCH) -mno-unaligned-access -I$(R)/ctr/source -c $(HERE)/guest.c -o $(B)/guest.o
 	@$(T)gcc $(ARCH) -c $(R)/ctr/source/video_conv.c -o $(B)/conv.o
 	@$(T)gcc $(ARCH) -nostartfiles -Wl,-Ttext=0x00100000,-e,guest_entry,--gc-sections,--no-enum-size-warning,--no-warnings $(KATAM_LEAN_LINK) \
 	    $(B)/guest.o $(B)/conv.o $(LIB) -lm -o $@

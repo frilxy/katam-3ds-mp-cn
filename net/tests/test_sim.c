@@ -31,6 +31,7 @@ typedef struct {
     int max_rollback, save_interval, slow_only, app_limits, record;
     int every[KN_SLOTS];            /* if set: each player's own save interval */
     int limit[KN_SLOTS];            /* if set: each player's own rollback limit */
+    int told[KN_SLOTS];             /* if set: the limit that this player tells the others */
     kn_pace_mode pace;
     fault faults[3];
     uint32_t frames;
@@ -484,6 +485,7 @@ static void run_case(const sim_case *kase, uint64_t seed, int print)
         sc.game = (kn_rb_callbacks){ g_save, g_load, g_advance, g_sum, c };
         sc.start = g_start;
         sc.max_rollback = (uint8_t)(K->limit[i] ? K->limit[i] : K->max_rollback);
+        sc.told_rollback = (uint8_t)K->told[i];
         sc.save_interval = (uint8_t)(K->every[i] ? K->every[i] : K->save_interval);
         sc.pace = K->pace;
         sc.trace = K->record ? on_trace : NULL;
@@ -680,16 +682,23 @@ static void mixed_consoles(int short_games)
 {
     /* sound: up to this delay everyone must play at full speed.
      * calm: up to this one the Old console has next to nothing to correct. */
-    static const struct { const char *name; int players, limit[KN_SLOTS]; double sound, calm; } who[] = {
-        { "New", 2, { 12, 12 }, 125, 0 },
-        { "New, Old 6", 2, { 12, 6 }, 125, 25 },
-        { "New, Old 4", 2, { 12, 4 }, 100, 50 },
-        { "New, Old 2", 2, { 12, 2 }, 75, 75 },
-        { "3 New, Old 6", 4, { 12, 12, 12, 6 }, 100, 25 },
-        { "3 New, Old 4", 4, { 12, 12, 12, 4 }, 100, 50 },
-        { "3 New, Old 2", 4, { 12, 12, 12, 2 }, 50, 50 },
-        { "2 New, 2 Old 4", 4, { 12, 12, 4, 4 }, 25, 0 },
-        { "Old 4, Old 4", 2, { 4, 4 }, 25, 0 },
+    static const struct { const char *name; int players, limit[KN_SLOTS]; double sound, calm; int told[KN_SLOTS]; } who[] = {
+        { "New", 2, { 12, 12 }, 125, 0, { 0 } },
+        { "New, Old 6", 2, { 12, 6 }, 125, 25, { 0 } },
+        { "New, Old 4", 2, { 12, 4 }, 100, 50, { 0 } },
+        { "New, Old 2", 2, { 12, 2 }, 75, 75, { 0 } },
+        { "3 New, Old 6", 4, { 12, 12, 12, 6 }, 100, 25, { 0 } },
+        { "3 New, Old 4", 4, { 12, 12, 12, 4 }, 100, 50, { 0 } },
+        { "3 New, Old 2", 4, { 12, 12, 12, 2 }, 50, 50, { 0 } },
+        { "2 New, 2 Old 4", 4, { 12, 12, 4, 4 }, 25, 0, { 0 } },
+        { "Old 4, Old 4", 2, { 4, 4 }, 25, 0, { 0 } },
+        /* What the app does: an Old one goes back up to 8, and says 4. */
+        { "New, Old 8/4", 2, { 12, 8 }, 100, 50, { 0, 4 } },
+        { "3 New, Old 8/4", 4, { 12, 12, 12, 8 }, 100, 50, { 0, 0, 0, 4 } },
+        { "2 New, 2 Old 8/4", 4, { 12, 12, 8, 8 }, 100, 0, { 0, 0, 4, 4 } },
+        { "New, 3 Old 8/4", 4, { 12, 8, 8, 8 }, 100, 0, { 0, 4, 4, 4 } },
+        { "Old 8/4, Old 8/4", 2, { 8, 8 }, 100, 0, { 4, 4 } },
+        { "New, Old 8", 2, { 12, 8 }, 125, 0, { 0 } },
     };
     static const double delays[] = { 5, 25, 50, 75, 100, 125 };
     printf("Per console: rollback limit: frames per second, stalled ticks, rollbacks per second, frames replayed per\n"
@@ -700,6 +709,7 @@ static void mixed_consoles(int short_games)
         for (unsigned d = 0; d < sizeof delays / sizeof *delays; d++) {
             sim_case c = { .name = who[w].name, .players = who[w].players, .delay = delays[d], .jitter = d ? 10 : 4, .loss = 0.02, .app_limits = 1 };
             memcpy(c.limit, who[w].limit, sizeof c.limit);
+            memcpy(c.told, who[w].told, sizeof c.told);
             run_case(&c, 7000 + d, EACH);
             int same = 1;
             for (int i = 0; i < c.players; i++) {
@@ -724,11 +734,17 @@ static void mixed_consoles(int short_games)
         for (int p = 0; p < c.players; p++) {
             c.limit[p] = 1 + (int)rnd_below(&q, i % 2 ? 12 : KN_RB_MAX_ROLLBACK);
             c.every[p] = 1 + (int)rnd_below(&q, 4);
+            if (rnd_below(&q, 2)) c.told[p] = 1 + (int)rnd_below(&q, (uint32_t)c.limit[p]);
+            if (i % 4 == 3) {               /* New and Old ones as in the app */
+                c.limit[p] = rnd_below(&q, 2) ? 12 : 8;
+                c.told[p] = c.limit[p] == 8 ? 4 : 0;
+                c.every[p] = 0;
+            }
         }
         if (i % 3 == 0) c.faults[0] = (fault){ (int)rnd_below(&q, (uint32_t)c.players), i % 2 ? GO_SILENT : SAY_BYE, rnd_below(&q, 1000), 0 };
         run_case(&c, 8000 + (uint64_t)i, QUIET);
     }
-    printf("%d short games, each player with another limit from 1 to %d, some leave: all converged\n", short_games, KN_RB_MAX_ROLLBACK);
+    printf("%d short games, each player with another limit from 1 to %d or 12 and 8 told as 4, some leave: all converged\n", short_games, KN_RB_MAX_ROLLBACK);
 }
 
 /* Player 1 hosts. The others are 3 ms +-2 away from it, now and then up to 40 ms more, so two hops from each other. */
@@ -737,14 +753,14 @@ static void local_wireless(void)
     static const struct { const char *name; int players, limit[KN_SLOTS]; } who[] = {
         { "New hosts New", 2, { 12, 12 } },
         { "New hosts 3 New", 4, { 12, 12, 12, 12 } },
-        { "New hosts Old", 2, { 12, 4 } },
-        { "Old hosts New", 2, { 4, 12 } },
-        { "New: 2 New, Old", 4, { 12, 12, 12, 4 } },
-        { "Old hosts 3 New", 4, { 4, 12, 12, 12 } },
-        { "New: New, 2 Old", 4, { 12, 12, 4, 4 } },
-        { "Old: 2 New, Old", 4, { 4, 12, 12, 4 } },
-        { "Old hosts Old", 2, { 4, 4 } },
-        { "Old hosts 3 Old", 4, { 4, 4, 4, 4 } },
+        { "New hosts Old", 2, { 12, 8 } },
+        { "Old hosts New", 2, { 8, 12 } },
+        { "New: 2 New, Old", 4, { 12, 12, 12, 8 } },
+        { "Old hosts 3 New", 4, { 8, 12, 12, 12 } },
+        { "New: New, 2 Old", 4, { 12, 12, 8, 8 } },
+        { "Old: 2 New, Old", 4, { 8, 12, 12, 8 } },
+        { "Old hosts Old", 2, { 8, 8 } },
+        { "Old hosts 3 Old", 4, { 8, 8, 8, 8 } },
     };
     printf("Local wireless. After the name how often per frame the host passes packets on, 0 = at once. Columns as in \"mixed\".\n");
     for (int l = 0; l < 2; l++)
@@ -755,6 +771,7 @@ static void local_wireless(void)
                                .link = { -1, 3, 3, 3 }, .host_polls = polls, .app_limits = 1 };
                 snprintf(name, sizeof name, "%s %d", who[w].name, polls);
                 memcpy(c.limit, who[w].limit, sizeof c.limit);
+                for (int i = 0; i < c.players; i++) c.told[i] = c.limit[i] == 8 ? 4 : 0;     /* an Old one */
                 run_case(&c, 7100 + w, EACH);
                 for (int i = 0; i < c.players; i++)
                     CHECK(K->frames / ((C[i].finished_at - C[i].started_at) / 1e6) > 59.4, "player %d too slow", i);

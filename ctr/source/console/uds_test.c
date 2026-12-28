@@ -54,7 +54,12 @@ static void page(const char *text, const char *a, const char *b, int percent) {
 static void look_at_lid(void) {
     static bool closed;
     u8 open = 1;
-    if (!shell || R_FAILED(PTMU_GetShellState(&open))) return;
+    if (!shell) return;
+    if (R_FAILED(PTMU_GetShellState(&open))) {
+        shell = false;
+        ptmuExit();
+        return;
+    }
     if (closed && open) deeds[DEED_LID]++;
     closed = !open;
 }
@@ -79,7 +84,7 @@ static void allow(bool home, bool sleep) {
     aptSetHomeAllowed(home);
     aptSetSleepAllowed(sleep);
 }
-static int done(Deed d) { return deeds[d]; }
+static int done(Deed d) { return d == DEED_LID && !shell ? -1 : deeds[d]; }
 
 int uds_test_line_count(void) { return uds_measure_line_count(); }
 const char *uds_test_line(int i) { return uds_measure_line(i); }
