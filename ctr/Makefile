@@ -21,7 +21,7 @@ HOSTCC     ?= clang
 
 TITLE   := Kirby & the Amazing Mirror
 ABOUT   := $(TITLE)\nGame Boy Advance
-AUTHOR  :=
+AUTHOR  := nyannurs
 GAME    ?= # 1 = the real game
 AUTO    ?= # 1 = driven by a script
 NAME    := katam$(if $(GAME),-full)
