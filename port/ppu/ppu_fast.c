@@ -135,15 +135,46 @@ static void add_lines(PpuFrame *f, int i, int y0, int y1) {
     for (int y = y0; y < y1; y++) f->line_sprites[y][i >> 5] |= 1u << (i & 31);
 }
 
+// sprites: how many of f->sprite are filled in. middle: of each of them, x and y one after the other, step half-words from
+// one to the next; or NULL, then it is that of the sprite's box.
+static __attribute__((noinline)) void take_sheens(PpuFrame *f, const PpuSheens *in, int sprites, const int16_t *middle, size_t step) {
+    f->sheens = in;
+    memset(f->sheen_set, 0xFF, sizeof f->sheen_set);
+    for (int k = 0; k < in->sets; k++) {
+        f->sheen_set[in->bank[k]] = (uint8_t)k;
+        for (int i = 0; i < in->rows[k] * 16; i++) f->sheen_pal[k][i] = (uint16_t)encode(in->pal[k][0][i]);
+    }
+    for (int i = 0; i < sprites; i++) {
+        PpuSprite *s = &f->sprite[i];
+        uint32_t set = f->sheen_set[s->attr >> 4 & 15];
+        s->sheen = 0;
+        if (set == 0xFF || s->is256) continue;
+        for (int k = 0; k < in->count; k++) {
+            const PpuSheen *g = &in->sheen[k];
+            if (g->set != set || (g->tiles && (uint32_t)(s->tile - g->tile) >= g->tiles)) continue;
+            int x = middle ? middle[(size_t)i * step] : s->x + s->box_w / 2, y = middle ? middle[(size_t)i * step + 1] : s->y + s->box_h / 2;
+            int far = x - g->x > PPU_SHEEN_NEAR || g->x - x > PPU_SHEEN_NEAR || y - g->y > PPU_SHEEN_NEAR || g->y - y > PPU_SHEEN_NEAR;
+            s->sheen = (uint8_t)(k + 1);
+            s->sheen_x = (int16_t)(far ? x : g->x);
+            s->sheen_y = (int16_t)(far ? y : g->y);
+            break;
+        }
+    }
+}
+
 #ifndef PPU_WIDE
+void ppu_begin_sheens(PpuFrame *f, const PpuSheens *sheens) { take_sheens(f, sheens, PPU_SPRITES, NULL, 0); }
+
 void ppu_begin(PpuFrame *f, const void *vram, const uint16_t *pal, const uint16_t *oam, uint32_t fix) {
     f->vram = vram;
     f->fix = fix;
+    f->sheens = NULL;
     for (int i = 0; i < 512; i++) f->pal[i] = (uint16_t)encode(pal[i]);
     memset(f->line_sprites, 0, sizeof f->line_sprites);
 
     for (int i = 0; i < 128; i++) {
         PpuSprite *s = &f->sprite[i];
+        s->sheen = 0;
         uint32_t a0 = oam[i * 4], a1 = oam[i * 4 + 1], a2 = oam[i * 4 + 2];
         uint32_t mode = a0 >> 10 & 3, shape = a0 >> 14, size = a1 >> 14;
         int affine = a0 >> 8 & 1, twice = a0 >> 9 & 1;
@@ -524,10 +555,53 @@ INLINE void obj_affine(int to, void *line, const uint16_t *pal, const PpuFrame *
 }
 
 // One sprite. line: element for x = 0. pal: object colours, for DIRECT.
+// A sprite with a sheen. The row goes along: into the line of the sprites in bits 11 to 14.
+#define ROW_SHIFT 11
+#define DEEP_ROW_SHIFT 12
+static __attribute__((noinline)) void obj_sheen(int to, uint16_t *line, const PpuFrame *f, const PpuSprite *s, int row, int one_d) {
+    const uint8_t *vram = OBJ_TILES(f, s), *rows = f->sheens->sheen[s->sheen - 1].row;
+    const uint32_t count = OBJ_TILE_COUNT(s), wrap = f->fix & PPU_FIX_OBJ_TILE_WRAP ? 0x3FF : ~0u, attr = s->attr;
+    const uint16_t *pal = f->sheen_pal[f->sheen_set[attr >> 4 & 15]];
+    const int far = s->y + row - s->sheen_y - s->sheen_x + 128;
+#define PX(at, e) { uint32_t q = (e); if (q) { int u = far + (at); uint32_t r = rows[u < 0 ? 0 : u > 255 ? 255 : u]; \
+        line[at] = to == DIRECT ? pal[r << 4 | q] : (uint16_t)(attr | q | r << ROW_SHIFT); } }
+    if (!s->affine) {
+        int ty = s->flip & 2 ? s->h - 1 - row : row, n = s->w >> 3, x = s->x;
+        uint32_t tile = s->tile + (uint32_t)(ty >> 3) * (one_d ? (uint32_t)n : 32), step = 1;
+        if (s->flip & 1) tile += (uint32_t)n - 1, step = ~0u;
+        for (; n > 0; n--, x += 8, tile += step) {
+            if (x <= -8) continue;
+            if (x >= PPU_W) break;
+            uint32_t t = tile & wrap, v;
+            if (t >= count || !(v = *(const Word *)(const void *)(vram + t * 32 + (uint32_t)(ty & 7) * 4))) continue;
+            if (s->flip & 1) v = flip4(v);
+            for (int i = x; v; i++, v >>= 4) PX(i, v & 15)
+        }
+        return;
+    }
+    uint32_t w8 = (uint32_t)s->w << 8, h8 = (uint32_t)s->h << 8, pitch = one_d ? (uint32_t)s->w >> 3 : 32;
+    int x = s->x, end = x + s->box_w, dx = -(s->box_w / 2), dy = row - s->box_h / 2;
+    if (x < 0) dx -= x, x = 0;
+    if (end > PPU_W) end = PPU_W;
+    uint32_t pa = (uint32_t)s->pa, pc = (uint32_t)s->pc;
+    uint32_t u = pa * (uint32_t)dx + (uint32_t)(s->pb * dy) + w8 / 2, v = pc * (uint32_t)dx + (uint32_t)(s->pd * dy) + h8 / 2;
+    for (; x < end; x++, u += pa, v += pc) {
+        if (u >= w8 || v >= h8) continue;
+        uint32_t t = (s->tile + (v >> 11) * pitch + (u >> 11)) & wrap;
+        if (t >= count) continue;
+        uint32_t two = vram[t * 32 + (v >> 8 & 7) * 4 + (u >> 9 & 3)];
+        PX(x, u & 0x100 ? two >> 4 : two & 15)
+    }
+#undef PX
+}
+// i: palette * 16 + colour
+#define SHEEN_COLOUR(f, i, row) (f)->sheen_pal[(f)->sheen_set[(i) >> 4 & 15]][(row) << 4 | ((i) & 15)]
+
 INLINE void obj_draw(int to, void *line, const uint16_t *pal, const PpuFrame *f, int i, int y, int one_d) {
     const PpuSprite *s = &f->sprite[i];
     int row = y - s->y;
     if (UNLIKELY(row < 0)) row += 256; // only with PPU_FIX_OBJ_Y_WRAP
+    if (UNLIKELY(s->sheen) && to != SHAPE) { obj_sheen(to, line, f, s, row, one_d); return; }
     if (s->affine) obj_affine(to, line, pal, f, s, row, one_d);
     else obj_plain(to, line, pal, f, s, row, one_d);
 }
@@ -577,8 +651,9 @@ static __attribute__((noinline)) void obj_direct(uint16_t *line, const uint16_t 
 }
 
 // Move the sprite pixels of one priority into the picture.
-INLINE void obj_merge(int kind, const PpuWork *w, Blocks blocks, uint32_t prio, int x0, int x1,
-                      const Paint *p) {
+// sheens: some may have one. fading, evy, up: what p->pal has been through; the colours of a sheen have not.
+INLINE void obj_merge(int kind, int sheens, int fading, uint32_t evy, int up, const PpuWork *w, Blocks blocks, uint32_t prio,
+                      int x0, int x1, const Paint *p) {
     const uint16_t *obj = w->obj + 8, *pal = p->pal;
     uint16_t *line = p->line;
     uint32_t *deep = p->deep_line;
@@ -596,29 +671,44 @@ INLINE void obj_merge(int kind, const PpuWork *w, Blocks blocks, uint32_t prio, 
             uint32_t e = obj[x];
             if ((e >> OBJ_PRIO_SHIFT & care) != want) continue;
             uint32_t i = e & 255;
+            uint32_t row = sheens ? e >> ROW_SHIFT & 15 : 0;
+            if (kind == DEEP) {
+                deep[x] = deep[x] << 16 | flags | i | (e & OBJ_SEMI) << 1 | row << DEEP_ROW_SHIFT;
+                continue;
+            }
+            uint32_t c = pal[i], own = 0;
+            if (row) {
+                own = SHEEN_COLOUR(w->pal_owner, i, row);
+                c = (fading ? fade(own, evy, up) : own) | (c & MARK);
+            }
             if (kind == PLAIN) {
-                line[x] = pal[i];
-            } else if (kind == MIX) {
-                // Only semi-transparent pixels, or all of them if sprites are a first target.
-                uint32_t c = pal[i], d = line[x];
-                if ((d & MARK) && ((e & OBJ_SEMI) || flags))
-                    c = mix(w->pal_owner->pal[256 + i], d, p->eva, p->evb);
                 line[x] = (uint16_t)c;
             } else {
-                deep[x] = deep[x] << 16 | flags | i | (e & OBJ_SEMI) << 1;
+                // Only semi-transparent pixels, or all of them if sprites are a first target.
+                uint32_t d = line[x];
+                if ((d & MARK) && ((e & OBJ_SEMI) || flags))
+                    c = mix(row ? own : w->pal_owner->pal[256 + i], d, p->eva, p->evb);
+                line[x] = (uint16_t)c;
             }
         }
     }
 }
 
 static __attribute__((noinline)) void obj_merge_plain(const PpuWork *w, Blocks b, uint32_t pr, int x0, int x1, const Paint *p) {
-    obj_merge(PLAIN, w, b, pr, x0, x1, p);
+    obj_merge(PLAIN, 0, 0, 0, 0, w, b, pr, x0, x1, p);
 }
 static __attribute__((noinline)) void obj_merge_mix(const PpuWork *w, Blocks b, uint32_t pr, int x0, int x1, const Paint *p) {
-    obj_merge(MIX, w, b, pr, x0, x1, p);
+    obj_merge(MIX, 0, 0, 0, 0, w, b, pr, x0, x1, p);
 }
 static __attribute__((noinline)) void obj_merge_deep(const PpuWork *w, Blocks b, uint32_t pr, int x0, int x1, const Paint *p) {
-    obj_merge(DEEP, w, b, pr, x0, x1, p);
+    obj_merge(DEEP, 0, 0, 0, 0, w, b, pr, x0, x1, p);
+}
+
+static __attribute__((noinline)) void obj_merge_sheen(int kind, int fading, uint32_t evy, int up, const PpuWork *w, Blocks b,
+                                                      uint32_t pr, int x0, int x1, const Paint *p) {
+    if (kind == PLAIN) obj_merge(PLAIN, 1, fading, evy, up, w, b, pr, x0, x1, p);
+    else if (kind == MIX) obj_merge(MIX, 1, fading, evy, up, w, b, pr, x0, x1, p);
+    else obj_merge(DEEP, 1, 0, 0, 0, w, b, pr, x0, x1, p);
 }
 
 // --- one piece of a line --------------------------------------------------
@@ -650,15 +740,16 @@ static void fill(uint16_t *line, int x0, int x1, uint32_t c) {
 }
 
 // The colour of a deep pixel. Index 0 is what lies behind all layers.
+#define HAS_ROW(e) (sheens && (e) >> DEEP_ROW_SHIFT & 15)
+#define ROW_COLOUR(e) (uint32_t)SHEEN_COLOUR(lp->f, e, (e) >> DEEP_ROW_SHIFT & 15)
 #ifdef PPU_WIDE
-#define COLOUR(e) ((e) & 0x1FF ? pal[(e) & 0x1FF] : w->far_line[8 + x])
-#define FADED(e) ((e) & 0x1FF ? faded[(e) & 0x1FF] : fade(w->far_line[8 + x], lp->evy, effect == 2))
+#define COLOUR(e) (HAS_ROW(e) ? ROW_COLOUR(e) : (e) & 0x1FF ? pal[(e) & 0x1FF] : w->far_line[8 + x])
+#define FADED(e) (HAS_ROW(e) ? fade(ROW_COLOUR(e), lp->evy, effect == 2) : (e) & 0x1FF ? faded[(e) & 0x1FF] : fade(w->far_line[8 + x], lp->evy, effect == 2))
 #else
-#define COLOUR(e) pal[(e) & 0x1FF]
-#define FADED(e) faded[(e) & 0x1FF]
+#define COLOUR(e) (HAS_ROW(e) ? ROW_COLOUR(e) : pal[(e) & 0x1FF])
+#define FADED(e) (HAS_ROW(e) ? fade(ROW_COLOUR(e), lp->evy, effect == 2) : faded[(e) & 0x1FF])
 #endif
-static __attribute__((noinline)) void deep_finish(const PpuWork *w, const LinePlan *lp, uint32_t *deep,
-                                                  uint16_t *line, int x0, int x1) {
+INLINE void deep_colours(int sheens, const PpuWork *w, const LinePlan *lp, uint32_t *deep, uint16_t *line, int x0, int x1) {
     const uint16_t *pal = lp->f->pal, *faded = w->fade_pal[0];
     uint32_t effect = lp->effect, eva = lp->eva, evb = lp->evb;
     uint32_t alpha_flags = DEEP_SEMI | (effect == 1 ? DEEP_T1 : 0);
@@ -669,6 +760,15 @@ static __attribute__((noinline)) void deep_finish(const PpuWork *w, const LinePl
         else c = COLOUR(e);
         line[x] = (uint16_t)c;
     }
+}
+static __attribute__((noinline)) void deep_plain(const PpuWork *w, const LinePlan *lp, uint32_t *deep, uint16_t *line, int x0, int x1) {
+    deep_colours(0, w, lp, deep, line, x0, x1);
+}
+static __attribute__((noinline)) void deep_sheens(const PpuWork *w, const LinePlan *lp, uint32_t *deep, uint16_t *line, int x0, int x1) {
+    deep_colours(1, w, lp, deep, line, x0, x1);
+}
+static void deep_finish(const PpuWork *w, const LinePlan *lp, uint32_t *deep, uint16_t *line, int x0, int x1) {
+    (UNLIKELY(lp->f->sheens) ? deep_sheens : deep_plain)(w, lp, deep, line, x0, x1);
 }
 
 #ifdef PPU_WIDE
@@ -734,15 +834,19 @@ static void piece(PpuWork *w, LinePlan *lp, int which, uint32_t control, int x0,
         if ((layers & 16) && lp->o.blocks[prio]) {
             int marked = t2 >> 4 & 1, first = t1 >> 4 & 1;
             int mixes = kind == DEEP || (kind == MIX && (semi || (lp->effect == 1 && first)));
-            if (mixes || !lp->direct) obj_own(w, f, &lp->o, lp->y, lp->one_d);
+            int direct = lp->direct && !(f->sheens && (marked || (fading && first))); // a sheen has only its own colours
+            if (mixes || !direct) obj_own(w, f, &lp->o, lp->y, lp->one_d);
             if (kind == DEEP) {
                 p.deep = 0x100 | (first ? DEEP_T1 : 0) | (marked ? DEEP_T2 : 0);
-                obj_merge_deep(w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
+                if (UNLIKELY(f->sheens)) obj_merge_sheen(DEEP, 0, 0, 0, w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
+                else obj_merge_deep(w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
             } else {
                 p.pal = (fading && first ? w->fade_pal[marked] : marked ? w->mark_pal : f->pal) + 256;
                 p.deep = lp->effect == 1 && first;
-                if (!mixes && lp->direct)
+                if (!mixes && direct)
                     obj_direct(p.line, p.pal, f, &lp->o, prio, lp->y, lp->one_d);
+                else if (UNLIKELY(f->sheens))
+                    obj_merge_sheen(mixes ? MIX : PLAIN, fading && first, lp->evy, lp->effect == 2, w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
                 else if (mixes)
                     obj_merge_mix(w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
                 else

@@ -54,6 +54,7 @@ static void take_sprite(PpuFrame *f, int i, const PpuWideSprite *in, const int16
     uint32_t mode = in->a0 >> 10 & 3, shape = in->a0 >> 14, size = in->a1 >> 14;
     int turned = in->a0 >> 8 & 1, twice = in->a0 >> 9 & 1;
     s->box_h = 0; // not in the picture
+    s->sheen = 0;
     if ((!turned && twice) || mode >= 2) return;
     s->x = in->x;
     s->y = in->y;
@@ -227,7 +228,7 @@ static int plan_plain(PpuWideFrame *wf, const PpuWideScene *s) {
         if (to > wide) to = wide;
         t->pairs = NULL;
         t->tiles = 0;
-        if (o->affine || o->is256 || o->tile + (uint32_t)(((o->h >> 3) - 1) * pitch + wide - 1) >= o->tile_count) continue;
+        if (o->sheen || o->affine || o->is256 || o->tile + (uint32_t)(((o->h >> 3) - 1) * pitch + wide - 1) >= o->tile_count) continue;
         t->tile = o->tiles + (o->tile + (uint32_t)(o->flip & 1 ? wide - 1 - from : from)) * 32;
         t->x = (int16_t)(o->x + from * 8);
         t->y = o->y;
@@ -272,11 +273,13 @@ void ppu_wide_begin(PpuWideFrame *wf, const PpuWideScene *s) {
     PpuFrame *f = &wf->f;
     f->vram = s->vram;
     f->fix = 0;
+    f->sheens = NULL;
     f->scene = s;
     f->layers = FAR_LAYER | 2 | 8;
     for (int i = 0; i < 512; i++) f->pal[i] = (uint16_t)encode(s->pal[i]);
     memset(f->line_sprites, 0, sizeof f->line_sprites);
     for (int i = 0; i < s->sprites; i++) take_sprite(f, i, &s->sprite[i], s->affine);
+    if (s->sheens) take_sheens(f, s->sheens, s->sprites, &s->sprite[0].middle_x, sizeof s->sprite[0] / 2);
     f->keeps = keep_room(f, s);
     memset(&wf->line, 0, sizeof wf->line);
     memcpy(wf->line.io, s->io, sizeof wf->line.io);

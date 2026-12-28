@@ -340,7 +340,7 @@ class HostOwn(Host, unittest.TestCase):
                 seq += rng.random() < .9
                 what, step = rng.random(), rng.randrange(1, 20) / 64
                 slot = rng.choice(list(players)) if players else None
-                colour = colour_body(seq, rng.randrange(17))
+                colour = colour_body(seq, rng.randrange(26))
                 save = treasures_body(seq, rng.choice(
                     [None, treasures(*rng.sample(range(14), 9))]))
                 seen = []

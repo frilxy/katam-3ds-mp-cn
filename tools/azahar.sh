@@ -2,7 +2,7 @@
 # Run a .3dsx or .cia in Azahar as a New 3DS and collect what it writes to its SD card.
 #
 #   tools/azahar.sh [options] FILE
-#     -n NAME      instance, a or b (default: whichever is free). Each has its own
+#     -n NAME      instance, a or b (default: whichever is free; with AZAHAR_PAIR=2 the second two, c and d). Each has its own
 #                  data folder. There are only these two, so never more than two
 #                  emulators run; a further start waits for its turn.
 #     -w SECONDS   how long to wait for a turn (default 900)
@@ -21,7 +21,7 @@
 #     -v PERCENT   volume (default 0)
 #     -m old       as an Old 3DS (default: new). Memory and cores, not the speed
 #
-# Several people and programs share the two instances. -d, -p, -g and the run itself all
+# Several people and programs share the instances. -d, -p, -g and the run itself all
 # happen while this script has the instance to itself. Whatever is deleted, put or copied
 # outside this script may hit the run of somebody else.
 #
@@ -57,7 +57,9 @@ done
 shift $((OPTIND - 1))
 [ $# -eq 1 ] && [ -f "$1" ] || die "give one .3dsx or .cia file"
 case $model in old|new) ;; *) die "the model must be old or new" ;; esac
-case $name in a|b|"") ;; *) die "the instance must be a or b: never more than two" ;; esac
+case $name in a|b|"") ;; *) die "the instance must be a or b" ;; esac
+names=${name:-a b}
+[ "${AZAHAR_PAIR:-1}" = 2 ] && names=$(echo "$names" | tr ab cd) # a second pair beside the first: never more than four, 2 GB each
 file=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 if [ -n "$movie" ]; then
     [ -f "$movie" ] && movie=$(cd "$(dirname "$movie")" && pwd -P)/$(basename "$movie") || die "cannot read $movie"
@@ -86,7 +88,7 @@ take() {
 }
 waited=0 got=
 while :; do
-    for n in ${name:-a b}; do
+    for n in $names; do
         if take "$n"; then got=$n; break; fi
     done
     [ -z "$got" ] || break

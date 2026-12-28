@@ -15,7 +15,7 @@
 1525 glide 10
 2625 hold ZL+ZR+START+SELECT
 2629 hold -
-2655 touch door
+2655 touch 175 225
 2695 touch 95 145
 2705 wait online
 2785 B

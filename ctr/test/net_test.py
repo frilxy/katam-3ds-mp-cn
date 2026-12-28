@@ -174,17 +174,17 @@ def play(count, last=None, frames=None, **net):
 
 
 def colours():
-    """Everybody starts with the same colours, only with those that player 1's save has, and the Old 3DS says 4."""
+    """Everybody starts with the same colours, only with those that player 1's save has and the extra ones, and the Old 3DS says 4."""
     g = Game(delay=80, jitter=20, loss=10)
-    for i, colour in enumerate((3, 13, 7, 3)):
+    for i, colour in enumerate((3, 13, 7, 23)):
         g.join("Peer%d" % (i + 1), players=4, frames=600, colour=colour, paints=1 << 3 | 1 << 13 if not i else 0x3FFF,
                **(dict(rollback=8, told=4) if i > 1 else {}))
     outs, log = g.finish(60)
     healthy(outs, log)
     for o in outs:
-        expect("COLOURS 3 13 255 3 limits 12 12 4 4\n" in o, "the same colours everywhere", outs, log)
+        expect("COLOURS 3 13 255 23 limits 12 12 4 4\n" in o, "the same colours everywhere", outs, log)
         expect(re.search(r"REPLAY \d+ hashes, 0 wrong", o), "replay without rollback", outs, log)
-    return "3 13 own 3"
+    return "3 13 own 23"
 
 
 def leave_at_any_time():

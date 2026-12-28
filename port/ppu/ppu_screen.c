@@ -23,6 +23,7 @@ static void take_sprites(PpuFrame *f, const PpuWideScene *in) {
     for (int i = 0; i < in->sprites; i++) {
         const PpuWideSprite *a = &in->sprite[i];
         PpuSprite *s = &f->sprite[i];
+        s->sheen = 0;
         uint32_t mode = a->a0 >> 10 & 3, shape = a->a0 >> 14, size = a->a1 >> 14;
         int turned = a->a0 >> 8 & 1, twice = a->a0 >> 9 & 1;
         if ((!turned && twice) || mode >= 2) continue;
@@ -48,6 +49,7 @@ static void take_sprites(PpuFrame *f, const PpuWideScene *in) {
         }
         add_lines(f, i, s->y, s->y + s->box_h);
     }
+    if (in->sheens) take_sheens(f, in->sheens, in->sprites, &in->sprite[0].middle_x, sizeof in->sprite[0] / 2);
 }
 
 // --- backgrounds ------------------------------------------------------------
@@ -393,14 +395,18 @@ static void part(PpuWork *w, Plan *plan, uint32_t control, int x0, int x1) {
         if ((layers & 16) && lp->o.blocks[prio]) {
             int marked = t2 >> 4 & 1, first = t1 >> 4 & 1;
             int mixes = kind == DEEP || (kind == MIX && (semi || (lp->effect == 1 && first)));
-            if (mixes || !lp->direct) obj_own(w, f, &lp->o, lp->y, lp->one_d);
+            int direct = lp->direct && !(f->sheens && (marked || (fading && first))); // a sheen has only its own colours
+            if (mixes || !direct) obj_own(w, f, &lp->o, lp->y, lp->one_d);
             if (kind == DEEP) {
                 p.deep = 0x100 | (first ? DEEP_T1 : 0) | (marked ? DEEP_T2 : 0);
-                obj_merge_deep(w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
+                if (UNLIKELY(f->sheens)) obj_merge_sheen(DEEP, 0, 0, 0, w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
+                else obj_merge_deep(w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
             } else {
                 p.pal = (fading && first ? w->fade_pal[marked] : marked ? w->mark_pal : f->pal) + 256;
                 p.deep = lp->effect == 1 && first;
-                if (!mixes && lp->direct) obj_direct(p.line, p.pal, f, &lp->o, prio, lp->y, lp->one_d);
+                if (!mixes && direct) obj_direct(p.line, p.pal, f, &lp->o, prio, lp->y, lp->one_d);
+                else if (UNLIKELY(f->sheens))
+                    obj_merge_sheen(mixes ? MIX : PLAIN, fading && first, lp->evy, lp->effect == 2, w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
                 else if (mixes) obj_merge_mix(w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
                 else obj_merge_plain(w, lp->o.blocks[prio], (uint32_t)prio, x0, x1, &p);
             }
@@ -503,6 +509,7 @@ void ppu_screen_draw(const PpuWideScene *in, const PpuScreen *s, uint16_t *out, 
     }
     f->vram = in->vram;
     f->fix = 0;
+    f->sheens = NULL;
     f->scene = in;
     for (int i = 0; i < 512; i++) f->pal[i] = (uint16_t)encode(in->pal[i]);
     take_sprites(f, in);

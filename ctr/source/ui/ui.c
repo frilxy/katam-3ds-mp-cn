@@ -1,5 +1,6 @@
 #include "ui_int.h"
 #include "../nametag.h" // name_colour
+#include "../../../port/core/paints.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,6 +58,7 @@ static uint32_t seed;
 enum { KIRBY_SHOTS = WALK_SHOTS + 2 }; // walking, standing, and the four clouds of the spray in one, which have the Kirby's new colours
 static uint8_t kirby[KIRBY_SHOTS][CELL * CELL]; // see to_tiles()
 static uint8_t paint[MAP_PLAYERS], wanted[MAP_PLAYERS]; // the colours of the small Kirbys
+static uint8_t laid[MAP_PLAYERS]; // which picture has the colours of this moment, + 1; 0: none, all have the still ones
 static unsigned to_spray; // whose spray begins with the next picture
 static uint8_t spray[MAP_PLAYERS]; // 0: none, 1: the picture with the new colour, then one more for each of the SPRAYED frames
 
@@ -104,10 +106,13 @@ static Box cloud_box(int s, int i) { return (Box){cell(SHOT_SPRAY + s).x + i % 2
 
 // All of these only from the ROM.
 static void draw_kirby(int s) {
-    uint16_t pal[16] = {0};
-    sprite_palette((Anim){0x15, paint[s] < 14 ? paint[s] : (uint8_t)s}, pal);
+    enum { MIDDLE = 16 + 20 }; // as draw_kirbys() places them
+    StillKirby still;
+    kirby_still(paint[s] < PAINT_END ? paint[s] : (uint8_t)s, false, &still);
+    laid[s] = 0;
     for (int i = 0; i < KIRBY_SHOTS; i++)
-        lay_tiles(SPR, cell(i < WALK_SHOTS ? s * WALK_SHOTS + i : (i == WALK_SHOTS ? SHOT_STAND : SHOT_SPRAY) + s), kirby[i], pal);
+        lay_tiles_rows(SPR, cell(i < WALK_SHOTS ? s * WALK_SHOTS + i : (i == WALK_SHOTS ? SHOT_STAND : SHOT_SPRAY) + s), kirby[i],
+                       (const uint16_t (*)[16])still.pal, still.rows, still.row + STILL_AT - MIDDLE, false);
 }
 
 static void draw_kirbys(void) {
@@ -141,6 +146,35 @@ static int step_of_walk(uint32_t t) {
     return i;
 }
 
+static int shot_of(int s) { // which picture of a small Kirby is on the screen
+    const bool still = now.kind == UI_LOBBY ? spray[s] : walker[s].wait > 0;
+    return still ? WALK_SHOTS : step_of_walk(frame + 9u * (unsigned)s);
+}
+static Box kirby_cell(int s, int shot) { return cell(shot < WALK_SHOTS ? s * WALK_SHOTS + shot : SHOT_STAND + s); }
+
+// The paints that move: only the picture that is shown now, half of the Kirbys in each frame. They move every other one.
+static void move_paint(int s) {
+    enum { MIDDLE = 16 + 20 }; // as draw_kirbys() places them
+    const PaintSheen *sheen = paint_sheen(paint[s]);
+    const bool turned = now.kind != UI_LOBBY && walker[s].dir < 0;
+    const int shot = shot_of(s);
+    uint16_t pal[16];
+    uint8_t row[2 * CELL] = {0};
+    const Box c = kirby_cell(s, shot);
+    if (((int)frame & 1) != (s & 1) && laid[s] == shot + 1) return;
+    laid[s] = (uint8_t)(shot + 1);
+    if (sheen) {
+        for (int i = 0; i < 2 * CELL; i++) row[i] = (uint8_t)paint_sheen_row(sheen, frame, i - MIDDLE, 0);
+        lay_tiles_rows(SPR, c, kirby[shot], sheen->body, sheen->rows, row, turned);
+    } else {
+        paint_colours(paint[s], frame, false, pal);
+        lay_tiles(SPR, c, kirby[shot], pal);
+    }
+    if (dirty_from[SPR] == dirty_to[SPR]) dirty_from[SPR] = (uint16_t)c.y, dirty_to[SPR] = (uint16_t)(c.y + c.h);
+    if (c.y < dirty_from[SPR]) dirty_from[SPR] = (uint16_t)c.y;
+    if (c.y + c.h > dirty_to[SPR]) dirty_to[SPR] = (uint16_t)(c.y + c.h);
+}
+
 void ui_kirbys(const uint8_t colour[MAP_PLAYERS], unsigned sprayed) {
     memcpy(wanted, colour, sizeof wanted);
     to_spray |= sprayed;
@@ -150,7 +184,8 @@ static void paint_kirbys(void) { // for each picture
     for (int s = 0; s < MAP_PLAYERS; s++) {
         if (to_spray >> s & 1) spray[s] = 1;
         else if (spray[s] && ++spray[s] > SPRAYED + 1) spray[s] = 0;
-        if (paint[s] == wanted[s]) continue;
+        const bool moves = paint[s] >= PAINT_RAINBOW && paint[s] < PAINT_END, over_game = now.kind == UI_PLAY || now.kind == UI_OVER;
+        if (paint[s] == wanted[s] && !(laid[s] && (over_game || !moves))) continue;
         paint[s] = wanted[s];
         if (rom_art) draw_kirby(s), dirty_from[SPR] = 0, dirty_to[SPR] = 256;
     }
@@ -548,7 +583,7 @@ static void draw_notice(void) {
         const int x = who_x(i) + WHO_W + before_w(), w = font_width(FONT_TEXT, now.player[i].tag);
         if (now.before[0]) font_draw(LOW, FONT_TEXT, who_x(i) + WHO_W, y + 2, now.before, WHITE_, -1);
         must_fit(who_x(i) >= b.x + PAD && font_has(FONT_TEXT, now.player[i].tag), now.player[i].tag);
-        font_draw(LOW, FONT_TEXT, x, y + 2, now.player[i].tag, RGB5(c[0] >> 3, c[1] >> 3, c[2] >> 3), 0);
+        font_draw_name(LOW, FONT_TEXT, x, y + 2, now.player[i].tag, c, 0);
         font_draw(LOW, FONT_TEXT, x + w + who_gap(), y + 2, now.news[i], WHITE_, -1);
         y += WHO_H;
     }
@@ -851,6 +886,8 @@ int ui_update(const UiView *v, const MapInput *touch) {
     } else if (held != was) {
         redraw(was), redraw(held);
     }
+    for (int s = 0; rom_art && now.kind != UI_BLACK && now.kind != UI_PLAY && now.kind != UI_OVER && s < MAP_PLAYERS; s++)
+        if (paint[s] >= PAINT_RAINBOW && paint[s] < PAINT_END && (now.kind != UI_LOBBY || now.player[s].present)) move_paint(s);
     return tapped;
 }
 
@@ -914,12 +951,10 @@ UiList ui_list(bool bottom) {
     if (!rom_art || (now.alert[0] && now.kind != UI_LOBBY)) return l;
     for (int s = 0; s < MAP_PLAYERS; s++) {
         if (now.kind == UI_LOBBY) {
-            if (now.player[s].present) add(&l, SPR, cell(spray[s] ? SHOT_STAND + s : s * WALK_SHOTS + step_of_walk(frame + 9u * (unsigned)s)), SPACE - 2, STAGE_Y - 8 + s * PITCH, false);
+            if (now.player[s].present) add(&l, SPR, kirby_cell(s, shot_of(s)), SPACE - 2, STAGE_Y - 8 + s * PITCH, false);
             continue;
         }
-        bool still = walker[s].wait > 0;
-        Box c = cell(still ? SHOT_STAND + s : s * WALK_SHOTS + step_of_walk(frame + 9u * (unsigned)s));
-        add(&l, SPR, c, walker[s].x - 16, FEET - 28 + s % 2 * 4, walker[s].dir < 0);
+        add(&l, SPR, kirby_cell(s, shot_of(s)), walker[s].x - 16, FEET - 28 + s % 2 * 4, walker[s].dir < 0);
     }
     for (int s = 0; now.kind == UI_LOBBY && s < MAP_PLAYERS; s++) list_spray(&l, s);
     return l;

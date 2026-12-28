@@ -19,7 +19,7 @@
 2700 stats
 2860 hold ZL+ZR+START+SELECT
 2864 hold -
-2890 touch door
+2890 touch 175 225
 2930 touch 95 145
 2940 wait online
 2960 B

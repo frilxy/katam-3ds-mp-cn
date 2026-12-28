@@ -2,6 +2,7 @@
 //   map_test <rom> <directory with states> [directory for pictures]
 #include "../source/map/map.c" // the tests also look inside
 #include "map_view.h"
+#include "../../port/core/paints.h"
 
 static unsigned long checks;
 #define CHECK(c)                                                                                                       \
@@ -688,17 +689,17 @@ static void test_scenes(void) {
         CHECK(names == 4);
         for (int i = 1; i < names; i++) CHECK(x[i] >= x[i - 1] + w[i - 1] + 2);
     }
-    for (int k = 0; k < 3; k++) { // a name takes the colour of its Kirby, also when only that changes, and back
-        static const uint8_t painted[4] = {0xFF, 6, 13, 3};
-        MapPlayers pl = {.people = 15, .colour = k == 1 ? painted : NULL};
+    for (int k = 0; k < 4; k++) { // a name takes the colour of its Kirby, also when only that changes, and back
+        static const uint8_t painted[2][4] = {{0xFF, 6, 13, 3}, {14, 20, 23, 19}};
+        MapPlayers pl = {.people = 15, .colour = k % 2 ? painted[k / 2] : NULL};
         for (int i = 0; i < 4; i++) pl.tag[i] = who[0][i];
         frames(12, &pl);
         for (int s = 0; s < 4; s++) {
-            const uint8_t *c = name_colour(s, k == 1 ? painted[s] : 0xFF);
+            const uint8_t *c = name_letter(name_colour(s, k % 2 ? painted[k / 2][s] : 0xFF), 0, 3);
             const Box b = cell_tag(s);
             int body = 0;
             for (int i = 0; i < m.tag_w[s] * b.h; i++) body += view_texel(MAP_TEX_ATLAS, b.x + i % m.tag_w[s], b.y + i / m.tag_w[s]) == (uint16_t)(c[0] >> 3 << 11 | c[1] >> 3 << 6 | c[2] >> 3 << 1 | 1);
-            CHECK(body > 15);
+            CHECK(body > (k == 3 && s == 1 ? 3 : 15)); // RAINBOW: one letter of it
         }
     }
     for (int x = 8; x < 320; x += 16) // nothing to press
@@ -1142,6 +1143,28 @@ static void make_pictures(void) {
     picture("title");
 }
 
+// The heads in our own spray paints, with every ability and as a UFO: the same dots as another program draws by the same rule.
+static void test_heads(void) {
+    static const uint64_t want[PAINT_COUNT] = {
+        0x29a0f19b98693a4du, 0x4803561a9a30ae52u, 0x91f80ee75d660a79u,
+        0x31d36f759db58279u, 0xd8741e46eca654c7u, 0xc9d12dce1cc5ff8fu,
+        0x1daf20e3161610beu, 0xc6b8132db8be223cu, 0xa5803810e544b5abu,
+        0x7751dda3d2a62e83u,
+    };
+    static uint16_t dots[28][32 * 32];
+    for (int c = 0; c < PAINT_COUNT; c++) {
+        for (int a = 0; a < 28; a++) { // the last one is the UFO
+            KirbyView k[MAP_PLAYERS] = {{.color = (uint8_t)(PAINT_OURS + c), .ability = a < 27 ? (uint8_t)a : 14, .ufo = a == 27}};
+            while (tex_heads(k)) {}
+            for (int i = 0; i < 32 * 32; i++) {
+                const uint16_t v = view_texel(MAP_TEX_ATLAS, cell_head(0).x + i % 32, cell_head(0).y + i / 32);
+                dots[a][i] = v ? (uint16_t)(0x8000 | v >> 11 | (v >> 1 & 0x3E0) | (v & 0x3E) << 9) : 0;
+            }
+        }
+        CHECK(hash((const uint8_t *)dots, sizeof dots) == want[c]);
+    }
+}
+
 int main(int argc, char **argv) {
     size_t n;
     if (argc < 3) return 2;
@@ -1168,6 +1191,7 @@ int main(int argc, char **argv) {
     test_touch();
     test_scenes();
     test_looks();
+    test_heads();
     test_animation();
     test_flicker();
     test_read_only();

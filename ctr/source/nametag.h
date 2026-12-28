@@ -20,6 +20,10 @@ typedef struct {
 Rect nametag_put(int px, int py, float w, float h, Rect view, Rect drawn);
 Rect nametag_place(int px, int py, float w, float h, Rect picture); // view and drawn are the same
 
-// Red, green, blue for the name of a Kirby with that colour: 0..13 as the game counts its spray paints, anything else is the
+// Red, green, blue for the name of a Kirby with that colour: 0..13 as the game counts its spray paints, 14..23 for ours
+// (port/core/paints.h), anything else is the
 // one that the slot has by itself. Close to the Kirby, but light enough for letters over any room.
 const uint8_t *name_colour(int slot, uint8_t colour);
+// The colour of letter i of n, spaces not counted, in a name that has this one: all the same but in RAINBOW's.
+const uint8_t *name_letter(const uint8_t *rgb, int i, int n);
+int name_letters(const char *tag); // how many, spaces not counted

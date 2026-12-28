@@ -108,7 +108,8 @@ MAX_AHEAD = 32           # frames ahead of the slowest other player; a console s
 KEEP_FRAMES = 1024       # inputs kept per player, to check repeats against
 MAX_CHECKSUMS = 32       # unmatched checksums kept per player
 OWN_COLOUR = 0xFF        # the slot's own; others are spray paints
-PAINTS = 14
+SAVE_PAINTS = 14         # 0..13: the game's spray paints, found in the save
+PAINTS = 24              # all; 14..23 are there from the start, for everybody
 PAINTS_AT = 20           # in the treasures, u32: bit n is paint n
 NO_TREASURES = bytes(36)
 
@@ -729,9 +730,11 @@ class Relay:
         if self.state == IN_GAME:
             return self.colours[slot]
         paints = int.from_bytes(self.treasures[PAINTS_AT:PAINTS_AT + 4], "little")
-        if self.has_treasures and client.colour < PAINTS and paints >> client.colour & 1:
-            return client.colour
-        return OWN_COLOUR
+        if client.colour < SAVE_PAINTS:
+            allowed = self.has_treasures and paints >> client.colour & 1
+        else:
+            allowed = client.colour < PAINTS
+        return client.colour if allowed else OWN_COLOUR
 
     def on_colour(self, client, data, now):
         seq, colour = S_COLOUR.unpack_from(data, HEAD)

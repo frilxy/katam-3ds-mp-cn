@@ -11,7 +11,7 @@
 70 shot game goes_on_alone
 80 hold ZL+ZR+START+SELECT
 84 hold -
-95 touch door
+95 touch 175 225
 125 touch 95 145
 135 wait online
 215 B

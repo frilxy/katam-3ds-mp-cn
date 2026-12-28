@@ -363,7 +363,27 @@ static const Patch kCollectionPatch[] = {
     { -10, -5, 11, -2, 0, 0, 21, 3, 0, NULL },
     ENDPATCH,
 };
-static const Layout kCollection = { { { kOnly30, kOnly20, kCollectionPatch, 0, 0 }, MIDDLE, MIDDLE, MIDDLE }, NULL, 0 };
+// It has five rows of fields here, one more than the original: see TallGrid(). What stood below them is that much lower, and
+// all of it LIFT lines higher than it would be then: as much is free above it, up to the title, as below it.
+// port/core/paint_room.inc shows rows two to five in the original's screen while the cursor is on the last one, and keeps
+// what that has no room for 0x100 lines below.
+#define ROW_HEIGHT 21
+#define LIFT 11
+#define PPU_ROOM_UP 0x1D0A // background 0 then
+#define PPU_ROOM 0x1F02
+static bool8 sRowsUp;
+static bool PlaceCollection(const struct Sprite *a, int *dx UNUSED, int *dy)
+{
+    *dy -= LIFT;
+    if (a->y >= 200)
+        *dy -= 0x100;
+    else if (a->y >= 120) // in the box
+        *dy += ROW_HEIGHT;
+    if (sRowsUp && (a->y >= 200 || a->y < 120))
+        *dy += ROW_HEIGHT;
+    return true;
+}
+static const Layout kCollection = { { { kOnly30, kOnly20, kCollectionPatch, 0, 0 }, { kOnly30, kOnly20, NULL, 0, ROW_HEIGHT - LIFT }, MIDDLE, MIDDLE }, PlaceCollection, 0 };
 
 // How to play a sub-game: the picture ends in a blue bar.
 static const Patch kHackPatch[] = { { -20, 18, 50, 20, 0, 18, 1, 2, 0, NULL }, { -20, 20, 50, 30, 0, 19, 1, 1, 0, NULL }, ENDPATCH };
@@ -509,6 +529,7 @@ static const Layout kWorldMap = { { { kOnly32, kOnly22, NULL, WORLD_RIGHT, WORLD
 // By the sum of the whole map, or of its first 3 rows where the rest changes. The first one that fits
 // counts: special ones before backgrounds that several screens share.
 // bg: which background has it; 0: any.
+#define COLLECTION 0x17E279D0
 static const struct { u32 sum; const Layout *layout; u8 bg; } kKnown[] = {
     { 0x1E20A8F6, &kIntro }, { 0x2EF56F33, &kIntroLogo }, { 0xDBE43AEA, &kTitle }, { 0xEB1E7E00, &kMenu }, { 0x4F57088E, &kLake },
     { 0xD2AE24DF, &kFilmSky }, { 0x2A9EFDAE, &kFilmSky }, { 0xA72AC92C, &kFilmTunnel }, { 0xB19E900A, &kFilmClouds }, { 0x5DBE9EE0, &kFilmMeadow },
@@ -516,7 +537,7 @@ static const struct { u32 sum; const Layout *layout; u8 bg; } kKnown[] = {
     { 0x9D1AA0FC, &kAir }, { 0x8EA2312C, &kGate, 2 }, { 0x0836A951, &kPiece, 8 }, { 0x8EA2312C, &kNewMirror, 1 },
     { 0xC96D884E, &kTheEnd }, { 0x01734910, &kComplete }, { 0x71437947, &kChampion }, { 0x4494FCD8, &kGameOver },
     { 0x0CD88AD1, &kCable }, { 0xE9C3BE47, &kLinkError }, { 0x9FEF801A, &kLinkError }, { 0x5BE4A687, &kUsing, 8 },
-    { 0x44060F4D, &kHelp }, { 0x17E279D0, &kCollection },
+    { 0x44060F4D, &kHelp }, { COLLECTION, &kCollection },
 };
 
 static PpuScreen sScreen;
@@ -1047,11 +1068,12 @@ static void Assemble(const PpuWideFill *f)
     }
 }
 
+static const PpuWideFill *sFillOf; // what is in sFill
+
 // Assembled once, and again if the artwork has changed. x, y: where cell 0, 0 of the background is.
 static const PpuWideFill *Fill(const PpuWideScreen *s, int bg, int number, const u16 *map, int stride, int x, int y)
 {
     static u32 last;
-    static const PpuWideFill *now;
     static int before, turns;
     const PpuWideFill *f = &kPpuWideFill[number];
     u16 cnt = s->scene->io[4 + bg];
@@ -1063,11 +1085,11 @@ static const PpuWideFill *Fill(const PpuWideScreen *s, int bg, int number, const
         || f->sw * f->sh > (int)sizeof sArt)
         return NULL;
     sum = ArtNumber(f, s->c->vram, cnt, map, stride);
-    if (sum != last || f != now) {
+    if (sum != last || f != sFillOf) {
         Unpack(f, s->c->vram, cnt, map, stride);
         Assemble(f);
         last = sum;
-        now = f;
+        sFillOf = f;
         sStats.filled++;
     }
     out->px = sFill;
@@ -1088,6 +1110,57 @@ static const PpuWideFill *Fill(const PpuWideScreen *s, int bg, int number, const
         out->x += ((turns - x) & 0x100);
     }
     return f;
+}
+
+// The Collection Room with five rows, from the original's four: after line 88 of its screen comes a row again, and then the
+// rest. The stripes behind it do not move. They are colours 4 to 6; everything from line FIRST on is made anew.
+static void TallGrid(const PpuWideScreen *s)
+{
+    enum { FIRST = 8, TOP = 24, NEW = 89, H = PPU_WIDE_H - 40 - FIRST }; // above TOP the original has its title
+    static const PpuWideFill art = { .sw = PPU_W, .sh = PPU_H };
+    static u32 last;
+    const u8 *vram = s->c->vram;
+    const u16 *map = (const u16 *)(vram + 0x1F * 0x800);
+    PpuScreenFill *out = &sScreen.fill;
+    u32 sum = ArtNumber(&art, vram, PPU_ROOM, map, 32);
+    int x, y, r;
+
+    if (sum != last || sFillOf != &art) {
+        Unpack(&art, vram, PPU_ROOM, map, 32);
+        for (y = 0; y < H; y++) {
+            int line = FIRST + y, from = line + LIFT;
+            const u16 *cells = &kStripes[(line >> 3 & 7) * 3];
+            u8 *px = sFill + y * PPU_WIDE_W;
+
+            if (from >= NEW)
+                from -= from < NEW + ROW_HEIGHT ? 2 * ROW_HEIGHT : ROW_HEIGHT;
+
+            for (x = 0; x < PPU_WIDE_W; x++) {
+                int column = x - (PPU_WIDE_W - PPU_W) / 2;
+                bool32 inside = column >= 0 && column < PPU_W && from >= TOP && from < PPU_H;
+                u8 v = inside ? sArt[from * PPU_W + column] : 0;
+
+                if (!inside || (v >= 4 && v <= 6)) {
+                    u16 e = cells[Rest(column >> 3, 3)];
+                    int cx = e & 0x400 ? 7 - (column & 7) : column & 7, cy = e & 0x800 ? 7 - (line & 7) : line & 7;
+
+                    v = vram[(e & 0x3FF) * 32 + cy * 4 + cx / 2] >> (cx & 1) * 4 & 15;
+                }
+                px[x] = v;
+            }
+        }
+        last = sum;
+        sFillOf = &art;
+        sStats.filled++;
+    }
+    memset(out, 0, sizeof *out);
+    out->px = sFill;
+    out->w = PPU_WIDE_W;
+    out->h = H;
+    out->y = PPU_WIDE_H - H;
+    for (r = 0; r < PPU_SCREEN_ROWS; r++)
+        if (sScreen.tiles[0].y + r * 8 >= out->y)
+            sScreen.tiles[0].first[r] = sScreen.tiles[0].end[r] = 0;
 }
 
 static void BuildTiles(const PpuWideScreen *s, int bg, const Layer *l, u8 how)
@@ -1442,6 +1515,15 @@ PpuWideScreenWay PpuWideScreenDraw(PpuWideScreen *s)
     else if (mode > 2)
         on = 0;
     sStats.frames++;
+    sRowsUp = on & 1 && io[4] == PPU_ROOM_UP;
+    if (sRowsUp) { // the background with all of the original's rows is still there
+        u32 sum[2];
+
+        Sum((const u16 *)(s->c->vram + 0x1F * 0x800), sum);
+        sRowsUp = sum[0] == COLLECTION || sum[1] == COLLECTION;
+        if (sRowsUp)
+            s->scene->io[4] = PPU_ROOM;
+    }
     l = FindLayout(s, on & ~turned);
     sScreen.layers = on;
     sScreen.turned = turned;
@@ -1458,6 +1540,8 @@ PpuWideScreenWay PpuWideScreenDraw(PpuWideScreen *s)
             BuildShift(s, bg);
         }
     }
+    if (l == &kCollection && on & 1)
+        TallGrid(s);
     BuildWindow(s, 0);
     BuildWindow(s, 1);
     s->scene->sprites = 0;

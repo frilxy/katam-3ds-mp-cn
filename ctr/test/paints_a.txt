@@ -1,0 +1,38 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+80 A
+81 wait saves
+95 A
+96 wait lobby
+110 SELECT
+111 wait room
+140 UP
+200 shot room paints_a_first
+210 RIGHT
+220 RIGHT
+230 RIGHT
+240 RIGHT
+250 RIGHT
+260 RIGHT
+270 A
+340 shot room paints_a_rainbow
+350 B
+351 wait lobby
+700 shot lobby paints_a_lobby
+704 shot lobby paints_a_lobby2
+1000 START
+1010 wait game
+1310 shot game paints_a_game
+1320 shot game paints_a_game2
+1330 stats
+1340 touch door
+1370 touch 95 145
+1380 wait online
+1440 B
+1447 B
+1450 wait main
+1460 START

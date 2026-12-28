@@ -15,7 +15,7 @@ $(P)/pause.o: $(R)/port/ctr/pause.c $(C)/source/app.h
 	@$(EMCC) $(GFLAGS) -I$(C)/source -I$(R)/port/ctr -c $< -o $@
 $(P)/%.o: $(C)/%.c $(wildcard $(C)/source/*.h $(C)/source/ui/*.h $(C)/source/map/*.h)
 	@mkdir -p $(@D)
-	@$(EMCC) -O2 -g0 -std=gnu11 -Wall -Wextra -c $< -o $@
+	@$(EMCC) -O2 -g0 -std=gnu11 -Wall -Wextra -DREAL_GAME -c $< -o $@
 $(P)/katam-wide.js: $(SCREENO) $(WEBOBJ) $(PAUSEO)
 	@$(EMCC) -O2 --profiling-funcs -Wl,--fatal-warnings -sGLOBAL_BASE=167772160 -sINITIAL_MEMORY=201326592 -sSTACK_SIZE=1048576 \
 	    -sENVIRONMENT=node -sMODULARIZE=1 -sEXPORT_NAME=createCore --no-entry \

@@ -24,7 +24,7 @@
 256 shot game pause_a_after
 260 hold ZL+ZR+START+SELECT
 264 hold -
-285 touch door
+285 touch 175 225
 325 touch 95 145
 335 wait online
 355 B

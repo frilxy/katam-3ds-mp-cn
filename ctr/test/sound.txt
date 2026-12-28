@@ -22,7 +22,7 @@
 2409 stats
 2419 hold ZL+ZR+START+SELECT
 2423 hold -
-2439 touch door
+2439 touch 175 225
 2479 touch 95 145
 2489 wait saves
 2499 B

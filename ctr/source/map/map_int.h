@@ -30,11 +30,21 @@ typedef struct {
 } Anim;
 Anim rd_anim(uint32_t a);
 void sprite_palette(Anim a, uint16_t pal[16]);
+// The colours of a small Kirby that stands still. A paint with a sheen has several rows of them, and each pixel those of its place,
+// dx + dy from the origin of the sprite, as in the game at a moment that shows the paint well.
+typedef struct {
+    int rows;
+    uint16_t pal[10][16];
+    uint8_t row[128]; // by dx + dy + STILL_AT
+} StillKirby;
+#define STILL_AT 64
+void kirby_still(uint8_t colour, bool ufo, StillKirby *k); // with that spray paint, also one of ours
 // Draws the first picture of an animation, its origin at (x, y), inside the given box of the atlas.
 typedef struct {
     int x, y, w, h;
 } Box;
 void sprite_draw(Anim a, const uint16_t *pal, Box clip, int x, int y);
+void sprite_draw_still(Anim a, const StillKirby *k, Box clip, int x, int y);
 
 // --- map_state.c: what the game knows.
 #define STEADY 13 // frames until a change is shown; rollback goes back 12 at most

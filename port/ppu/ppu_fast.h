@@ -8,6 +8,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "ppu_sheen.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,6 +63,8 @@ typedef struct {
     uint16_t tile;
     uint8_t mode, affine, is256, flip; // flip: 1 = horizontal, 2 = vertical
     int16_t pa, pb, pc, pd;
+    int16_t sheen_x, sheen_y; // its middle
+    uint8_t sheen;      // number in PpuSheens + 1, or 0
 #ifdef PPU_WIDE
     const uint8_t *tiles; // tile 0 of this sprite's numbering
     uint32_t tile_count;
@@ -75,6 +78,9 @@ typedef struct {
     uint16_t pal[512];   // output format, marker bit clear
     uint32_t line_sprites[PPU_H][PPU_SPRITES / 32]; // bit i = sprite i covers this line
     PpuSprite sprite[PPU_SPRITES];
+    const PpuSheens *sheens;         // NULL: none, and the next two are not set
+    uint8_t sheen_set[16];           // by sprite palette
+    uint16_t sheen_pal[PPU_SHEENS][256]; // output format: row * 16 + colour
 #ifdef PPU_WIDE
     uint32_t layers; // backgrounds that can be drawn
     const struct PpuWideScene *scene;
@@ -110,6 +116,9 @@ typedef struct {
 
 // vram: 96 KB. pal, oam: 512 half-words each. pal and oam are not needed after this returns.
 void ppu_begin(PpuFrame *f, const void *vram, const uint16_t *pal, const uint16_t *oam, uint32_t fix);
+
+// After ppu_begin(), if there are any. They must stay until the last line is drawn.
+void ppu_begin_sheens(PpuFrame *f, const PpuSheens *sheens);
 
 // Call before the first line of each picture, on the core that owns w.
 void ppu_work_begin(PpuWork *w, const PpuFrame *f);

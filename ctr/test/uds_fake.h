@@ -47,9 +47,18 @@ extern struct FakeTrouble {
     int32_t hang_join;  // the thread does not come to an end
 } trouble;
 // How long the calls take on this console, us. All 0 at first
-typedef struct { uint32_t send, pull, empty; uint32_t rare_ppm, rare; } FakeCost; // rare: instead, now and then
+typedef struct {
+    uint32_t send, pull, empty;
+    uint32_t rare_ppm, rare; // rare: instead, now and then
+    // The same numbers in every run, however busy the computer is: for who reads usys_ticks() right before and right after a call
+    // it takes just as long as this says, and of each kind every so many-th one is a rare one, or the worst.
+    bool exact;
+    uint32_t rare_each, worst_each, worst;
+} FakeCost;
 extern FakeCost cost;
 extern const FakeCost cost_new, cost_old; // measured on a New and on an Old 3DS
 // What was called
 extern struct FakeCalls { int inits, exits, scans, creates, connects, closes, threads; } calls;
 extern int fake_on; // the service is claimed
+// Beside the thread of uds_link.c the game itself must not send or fetch: it would wait. True: beside the one of uds_measure.c neither
+extern bool fake_beside;

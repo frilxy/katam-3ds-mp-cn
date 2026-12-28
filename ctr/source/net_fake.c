@@ -140,7 +140,7 @@ void nif_set_treasures(const uint8_t *treasures) {
 
 void nif_set_colour(uint8_t colour) {
     if (n.state != NIF_CONNECTING && n.state != NIF_LOBBY) return;
-    if (colour > 13) colour = NIF_OWN_COLOUR;
+    if (colour >= NIF_PAINTS) colour = NIF_OWN_COLOUR;
     if (colour != n.wish && n.state == NIF_LOBBY) n.picks++;
     n.wish = colour;
 }
@@ -157,7 +157,8 @@ static void colours(NifLobby *l) {
     for (int i = 0; i < APP_PLAYERS; i++) {
         NifPlayer *p = &l->player[i];
         uint8_t c = i == l->local_slot ? n.wish : i == 3 && turns % 2 ? 0 : wish[i];
-        p->colour = p->present && l->has_treasures && c <= 13 && paints >> c & 1 ? c : NIF_OWN_COLOUR;
+        const bool there = c < NIF_SAVE_PAINTS ? l->has_treasures && paints >> c & 1 : c < NIF_PAINTS;
+        p->colour = p->present && there ? c : NIF_OWN_COLOUR;
         p->colour_picks = i == l->local_slot ? n.picks : i == 3 && l->has_treasures && paints & 1 ? turns : 0;
     }
 }

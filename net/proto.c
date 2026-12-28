@@ -60,9 +60,11 @@ int kn_tag_valid(const char *t, size_t len)
     return 1;
 }
 
-int kn_has_paint(const uint8_t treasures[KN_TREASURES_SIZE], uint8_t colour)
+int kn_has_paint(const uint8_t *treasures, uint8_t colour)
 {
-    return colour < KN_PAINTS && (treasures[20 + colour / 8] >> (colour % 8) & 1);
+    if (colour >= KN_SAVE_PAINTS)
+        return colour < KN_PAINTS;
+    return treasures && (treasures[20 + colour / 8] >> (colour % 8) & 1);
 }
 
 uint32_t kn_crc32(const uint8_t *data, size_t len)

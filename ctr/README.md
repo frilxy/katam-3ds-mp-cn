@@ -1,4 +1,4 @@
-# Kirby & the Amazing Mirror, Multiplayer Port: how to play
+# Kirby & the Amazing Mirror for Nintendo 3DS: how to play
 
 This is an unofficial fan project. It contains no game data: you need your own copy of the game.
 

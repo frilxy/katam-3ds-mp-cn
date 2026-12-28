@@ -18,7 +18,7 @@ void KatamBoot(const uint8_t *sram, uint32_t sram_len);
 
 // After KatamBoot(). Starts play for up to four people without the link-cable lobby.
 // player_mask: bit s = slot s is a person. The other slots are CPU from frame 0.
-// colour: of the Kirby in each slot, 0..13 as the game counts them, or KATAM_OWN_COLOUR. NULL: all have their own.
+// colour: of the Kirby in each slot, 0..13 as the game counts them, 14..23 for ours (paints.h), or KATAM_OWN_COLOUR. NULL: all have their own.
 #define KATAM_OWN_COLOUR 0xFF // the slot's own: 0 pink, 1 yellow, 2 red, 3 green
 void KatamStartSession(uint8_t player_mask, uint8_t local_slot, uint32_t seed, const uint8_t colour[KATAM_PLAYERS]);
 

@@ -93,7 +93,7 @@ static struct Measure {
     uint32_t looks;
 } *m;
 
-static char lines[MEASURE_LINES][150], verdict[256];
+static char lines[MEASURE_LINES][180], verdict[256];
 static int line_count;
 int uds_measure_line_count(void) { return line_count; }
 const char *uds_measure_line(int i) { return i >= 0 && i < line_count ? lines[i] : ""; }

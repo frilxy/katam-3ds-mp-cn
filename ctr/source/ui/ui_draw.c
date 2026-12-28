@@ -89,6 +89,24 @@ void lay_tiles(int tex, Box b, const uint8_t *px, const uint16_t pal[16]) { // b
     }
 }
 
+void lay_tiles_rows(int tex, Box b, const uint8_t *px, const uint16_t (*pal)[16], int rows, const uint8_t *row, bool turned) {
+    uint16_t c[16][16] = {{0}};
+    for (int r = 0; r < rows; r++)
+        for (int i = 1; i < 16; i++) c[r][i] = (uint16_t)(pal[r][i] << 11 | (pal[r][i] & 0x3E0) << 1 | (pal[r][i] >> 9 & 0x3E) | 1);
+#ifndef __3DS__
+    ui_count += (unsigned)(b.w * b.h);
+#endif
+    for (int y = 0; y < b.h; y += 8) {
+        uint16_t *to = texel(tex, b.x, b.y + y);
+        for (int x = 0; x < b.w; x += 8)
+            for (int i = 0; i < 64; i++) {
+                static const uint8_t across[4] = {0, 1, 0, 1}, down[4] = {0, 0, 1, 1};
+                const int in = x + across[i & 3] + 2 * across[i >> 2 & 3] + 4 * across[i >> 4], dy = down[i & 3] + 2 * down[i >> 2 & 3] + 4 * down[i >> 4];
+                *to++ = c[row[(turned ? b.w - 1 - in : in) + y + dy]][*px++];
+            }
+    }
+}
+
 // Both ends as they are and the column after the left end repeated between them.
 void stretch_bar(int tex, const Pic *p, int cap, int end, int x, int y, int w, const uint16_t *pal) {
     blit(tex, p, (Box){0, 0, cap, p->h}, x, y, pal);

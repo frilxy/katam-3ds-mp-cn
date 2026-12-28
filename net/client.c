@@ -697,7 +697,7 @@ uint8_t kn_client_colour(const kn_client *c, int slot)
         return c->lobby.colour[slot];
     uint8_t colour = own ? c->colour : c->lobby.colour[slot];
     const uint8_t *treasures = kn_client_treasures(c);
-    return treasures && kn_has_paint(treasures, colour) ? colour : KN_COLOUR_OWN;
+    return kn_has_paint(treasures, colour) ? colour : KN_COLOUR_OWN;
 }
 
 uint8_t kn_client_colour_picks(const kn_client *c, int slot)

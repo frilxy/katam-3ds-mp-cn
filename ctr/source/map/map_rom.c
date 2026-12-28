@@ -1,5 +1,6 @@
 // Reading the game's ROM and work RAM, and unpacking its graphics.
 #include "map_int.h"
+#include "../../../port/core/paints.h"
 #include <string.h>
 
 static MapMemory mem;
@@ -130,7 +131,24 @@ void sprite_palette(Anim a, uint16_t pal[16]) {
     first_picture(a, &f, pal);
 }
 
-void sprite_draw(Anim a, const uint16_t *pal, Box clip, int x, int y) {
+void kirby_still(uint8_t colour, bool ufo, StillKirby *k) {
+    enum { WIDEST = 56, OUTSIDE = 100 }; // where the colours of RAINBOW on a small head are the furthest apart; the white band is not there
+    _Static_assert(PAINT_ROWS <= sizeof k->pal / sizeof *k->pal, "all rows of a sheen");
+    const PaintSheen *sheen = paint_sheen(colour);
+    *k = (StillKirby){.rows = 1};
+    if (sheen) {
+        const uint32_t frame = sheen->around ? WIDEST : OUTSIDE;
+        k->rows = sheen->rows;
+        memcpy(k->pal, ufo ? sheen->ufo : sheen->body, (size_t)k->rows * sizeof *k->pal);
+        for (int i = 0; i < 128; i++) k->row[i] = (uint8_t)paint_sheen_row(sheen, frame, i - STILL_AT, 0);
+    } else if (paint_is_ours(colour)) {
+        memcpy(k->pal[0], (ufo ? kPaintUfo : kPaintBody)[colour - PAINT_OURS], sizeof k->pal[0]);
+    } else {
+        sprite_palette((Anim){ufo ? 0x1A0 : 0x15, colour}, k->pal[0]);
+    }
+}
+
+static void draw(Anim a, const uint16_t *pal, const StillKirby *still, Box clip, int x, int y) {
     static const uint8_t size[3][4][2] = {
         {{1, 1}, {2, 2}, {4, 4}, {8, 8}}, {{2, 1}, {4, 1}, {4, 2}, {8, 4}}, {{1, 2}, {1, 4}, {2, 4}, {4, 8}}};
     uint16_t own[16] = {0};
@@ -157,9 +175,12 @@ void sprite_draw(Anim a, const uint16_t *pal, Box clip, int x, int y) {
                     if (a1 & 0x2000) dy = wh[1] * 8 - 1 - dy;
                     dx += left, dy += top;
                     if (v && dx >= clip.x && dx < clip.x + clip.w && dy >= clip.y && dy < clip.y + clip.h)
-                        atlas_put(dx, dy, pal[v]);
+                        atlas_put(dx, dy, still ? still->pal[still->row[(dx - x + dy - y + STILL_AT) & 127]][v] : pal[v]);
                 }
             }
         }
     }
 }
+
+void sprite_draw(Anim a, const uint16_t *pal, Box clip, int x, int y) { draw(a, pal, NULL, clip, x, y); }
+void sprite_draw_still(Anim a, const StillKirby *k, Box clip, int x, int y) { draw(a, NULL, k, clip, x, y); }

@@ -1,6 +1,8 @@
 // The two textures: the picture behind the map, and an atlas of everything drawn over it.
 // Unpacking and drawing a new view is cut into steps small enough for one frame each.
 #include "map_int.h"
+#include "../nametag.h"
+#include "../../../port/core/paints.h"
 #include <string.h>
 
 enum {
@@ -45,7 +47,6 @@ enum {
     HEADS = 0x08350AAC, // per ability
     HATS = 0x08350B30,
     HEAD_COLOURS = 0x08350A3C,
-    BODY_ANIM = 0x15, // variant = colour of the Kirby
 };
 
 static uint16_t *back, *atlas;
@@ -396,17 +397,21 @@ bool tex_step(void) {
 
 // --- Kirbys, letters, signs -----------------------------------------------------------
 
-static void head_colours(const KirbyView *k, uint16_t pal[16]) {
+static void head_colours(const KirbyView *k, StillKirby *still) {
     Anim own = rd_anim(HEAD_COLOURS + 4u * k->ability);
-    uint16_t body[16] = {0};
+    uint16_t pal[16] = {0};
     if (k->ability == 17 && k->color == 2) own = (Anim){0x201, 2};
-    if (own.anim) {
-        if (k->ufo) own.variant = (uint8_t)(own.variant + k->color);
-        sprite_palette(own, pal);
-        if (k->ufo) return;
+    if (own.anim && k->ufo) {
+        kirby_still(k->color, true, still);
+        if (paint_is_ours(k->color)) return;
+        own.variant = (uint8_t)(own.variant + k->color);
+        sprite_palette(own, still->pal[0]);
+        return;
     }
-    sprite_palette((Anim){BODY_ANIM, k->color}, body);
-    memcpy(pal, body, (own.anim ? 12 : 16) * sizeof *pal);
+    kirby_still(k->color, false, still);
+    if (!own.anim) return;
+    sprite_palette(own, pal); // the last four are the ability's
+    for (int r = 0; r < still->rows; r++) memcpy(still->pal[r] + 12, pal + 12, 4 * sizeof *pal);
 }
 
 bool tex_heads(const KirbyView k[MAP_PLAYERS]) {
@@ -415,12 +420,12 @@ bool tex_heads(const KirbyView k[MAP_PLAYERS]) {
         if (head_valid[s] && was->ability == k[s].ability && was->color == k[s].color && was->ufo == k[s].ufo) continue;
         *was = k[s];
         head_valid[s] = true;
-        uint16_t pal[16] = {0};
+        StillKirby still;
         Box c = cell_head(s);
         Anim hat = rd_anim(HATS + 4u * k[s].ability);
         clear(c);
-        head_colours(&k[s], pal);
-        sprite_draw(rd_anim(HEADS + 4u * k[s].ability), pal, c, c.x + HEAD_X, c.y + HEAD_Y);
+        head_colours(&k[s], &still);
+        sprite_draw_still(rd_anim(HEADS + 4u * k[s].ability), &still, c, c.x + HEAD_X, c.y + HEAD_Y);
         if (hat.anim) sprite_draw(hat, NULL, c, c.x + HEAD_X, c.y + HEAD_Y);
         head_box[s] = visible(c);
         return true;
@@ -430,13 +435,18 @@ bool tex_heads(const KirbyView k[MAP_PLAYERS]) {
 
 int tex_text(Box cell, const char *s, const uint8_t *rgb) {
     uint16_t body[180] = {0};
-    uint16_t in = rgb ? (uint16_t)(rgb[0] >> 3 | rgb[1] >> 3 << 5 | rgb[2] >> 3 << 10) : 0, edge = rgb ? 0 : 0x7FFF;
-    int w = 1;
+    uint16_t in[180] = {0}, edge = rgb ? 0 : 0x7FFF;
+    const int letters = name_letters(s);
+    int w = 1, letter = 0;
     for (; *s; s++) {
         const uint16_t *g;
         int n = text_columns(*s, &g);
         if (w + n + 1 > cell.w) break;
-        for (int i = 0; i < n; i++) body[w + i] = (uint16_t)(g[i] << 1);
+        const uint8_t *c = rgb && *s != ' ' ? name_letter(rgb, letter++, letters) : rgb;
+        for (int i = 0; i < n; i++) {
+            body[w + i] = (uint16_t)(g[i] << 1);
+            in[w + i] = c ? (uint16_t)(c[0] >> 3 | c[1] >> 3 << 5 | c[2] >> 3 << 10) : 0;
+        }
         w += n + (n ? 1 : 0);
     }
     clear(cell);
@@ -444,7 +454,7 @@ int tex_text(Box cell, const char *s, const uint8_t *rgb) {
         unsigned near = body[x] | body[x + 1] | (x ? body[x - 1] : 0u);
         near |= near << 1 | near >> 1;
         for (int y = 0; y < 11; y++) {
-            if (body[x] >> y & 1) atlas_put(cell.x + x, cell.y + y, in);
+            if (body[x] >> y & 1) atlas_put(cell.x + x, cell.y + y, in[x]);
             else if (near >> y & 1) atlas_put(cell.x + x, cell.y + y, edge);
         }
     }

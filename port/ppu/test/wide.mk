@@ -10,7 +10,7 @@ WEBOBJ := $(shell find $(WEB)/obj -name '*.o' ! -path '*/platform/ppu.o' ! -path
     ! -path '*/platform/main.o' ! -name 'host_web.o' ! -name 'audio_out_web.o' ! -name 'sram_web.o' ! -path '*/src/sprite.o' ! -path '*/src/hud.o' ! -path '*/src/level.o')
 # bios_math.c is included by platform/bios.c.
 COREC  := $(filter-out bios_math.c,$(notdir $(wildcard $(CORE)/*.c)))
-WIDEO  := $(addprefix $(W)/core/,$(COREC:.c=.o)) $(addprefix $(W)/,sprite.o hud.o level.o wide_list.o ppu_port.o ppu_wide_game.o ppu_fast.o ppu_capture.o ppu_wide.o ppu_wide_screens.o ppu_screen.o ppu_wide_around.o wide_node.o)
+WIDEO  := $(addprefix $(W)/core/,$(COREC:.c=.o)) $(addprefix $(W)/,sprite.o hud.o level.o wide_list.o ppu_port.o ppu_wide_game.o ppu_fast.o ppu_capture.o ppu_wide.o ppu_wide_screens.o ppu_screen.o ppu_wide_around.o ppu_paints.o wide_node.o)
 GFLAGS := -O2 -g0 -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fwrapv -funsigned-char -Wno-everything \
     -Werror=implicit-function-declaration -DPORTABLE -DNONMATCHING -DMODERN=1 -DPORT_GLOBAL_BASE=167772160u \
     -I$(WEB)/port-src/include -I$(WEB)/generated -I$(WEB)/port-src -I$(KP) -I$(KP)/.. -I$(R)/port \
@@ -19,7 +19,7 @@ PFLAGS := -O2 -g0 -std=gnu11 -Wall -Wextra -DPPU_FORMAT=1 -I.
 RENAME := -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8 -DDrawToOamBuffer=GameDrawToOamBuffer
 # The test build has one more function in front, which can leave out all sprites.
 TESTFRONT := -DDisplaySprite=WideDisplaySprite -Dsub_081564D8=Wide_sub_081564D8
-WIDE_EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer KatamStartSession \
+WIDE_EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer KatamStartSession KatamStartRoom KatamRoomColour WideTestSheens WideTestPalette \
     KatamFrame KatamStateSize KatamStateSave KatamStateLoad malloc free WideTestInit WideTestSet WideTestRule WideTestWorld WideTestNoPieces WideTestGround WideTestFront \
     WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestForget WideTestAlwaysList WideTestList WideTestDrawn WideTestBottom WideTestIsRoom WideTestPieces WideTestRoomCells PpuPortCapture WideTestGlide WideTestGlideOffset
 empty :=
@@ -43,7 +43,7 @@ $(W)/wide_list.o: test/wide_list.c
 $(W)/hud.o: test/wide_hud.c $(WEB)/port-src/src/hud.c
 	@mkdir -p $(@D)
 	@$(EMCC) $(GFLAGS) -c $< -o $@
-$(W)/ppu_port.o $(W)/ppu_wide_game.o $(W)/ppu_wide_screens.o $(W)/ppu_wide_around.o: $(W)/%.o: %.c $(HDRS)
+$(W)/ppu_port.o $(W)/ppu_wide_game.o $(W)/ppu_wide_screens.o $(W)/ppu_wide_around.o $(W)/ppu_paints.o: $(W)/%.o: %.c $(HDRS)
 	@mkdir -p $(@D)
 	@$(EMCC) $(GFLAGS) $(EXTRA) -DPPU_FORMAT=1 -DPPU_WIDE_TEST $(TESTFRONT) -I. -c $< -o $@
 $(W)/ppu_fast.o $(W)/ppu_capture.o $(W)/ppu_wide.o $(W)/ppu_screen.o: $(W)/%.o: %.c ppu_fast.c $(HDRS)
@@ -77,7 +77,7 @@ CTRF := -O2 -g0 $(ARMF) -mword-relocations -mstructure-size-boundary=32 -fno-sho
     -DPORT_GLOBAL_BASE=0x00100000u -D__3DS__ -DPPU_FORMAT=1 -DPPU_PORT_RGBA32=0 -DPPU_WIDE_SIM -I$(R)/port/ctr \
     -I$(WEB)/port-src/include -I$(WEB)/generated -I$(WEB)/port-src -I$(KP)/.. -I$(KP) -I$(R)/ctr/source -I$(R)/port -I. \
     -include port/prelude.h -include port/ram_symbols.h -include port/rom_data.h
-SIMO := $(addprefix $(W)/arm/,ppu_fast.o ppu_wide.o ppu_capture.o ppu_port.o ppu_wide_game.o ppu_wide_screens.o ppu_screen.o ppu_wide_around.o sim_frame.o video_conv.o)
+SIMO := $(addprefix $(W)/arm/,ppu_fast.o ppu_wide.o ppu_capture.o ppu_port.o ppu_wide_game.o ppu_wide_screens.o ppu_screen.o ppu_wide_around.o ppu_paints.o sim_frame.o video_conv.o)
 wide-frame-sim: $(B)/armsim $(W)/arm/frame.elf
 	$(B)/armsim -frame $(W)/arm/frame.elf $(R)/third_party/katam/baserom.gba $(SCENES)
 $(W)/arm/frame.elf: $(SIMO)
@@ -87,7 +87,7 @@ $(W)/arm/ppu_screen.o: EXTRA := -mgeneral-regs-only
 $(W)/arm/ppu_fast.o $(W)/arm/ppu_wide.o $(W)/arm/ppu_capture.o $(W)/arm/ppu_screen.o: $(W)/arm/%.o: %.c ppu_fast.c $(HDRS)
 	@mkdir -p $(@D)
 	@$(ARMCC) $(ARMF) -O2 -DPPU_FORMAT=1 $(EXTRA) -c $< -o $@
-$(W)/arm/ppu_port.o $(W)/arm/ppu_wide_game.o $(W)/arm/ppu_wide_screens.o $(W)/arm/ppu_wide_around.o: $(W)/arm/%.o: %.c $(HDRS)
+$(W)/arm/ppu_port.o $(W)/arm/ppu_wide_game.o $(W)/arm/ppu_wide_screens.o $(W)/arm/ppu_wide_around.o $(W)/arm/ppu_paints.o: $(W)/arm/%.o: %.c $(HDRS)
 	@mkdir -p $(@D)
 	@$(ARMCC) $(CTRF) $(EXTRA) -c $< -o $@
 $(W)/arm/video_conv.o: $(R)/ctr/source/video_conv.c

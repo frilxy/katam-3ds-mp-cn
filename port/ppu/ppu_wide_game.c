@@ -18,6 +18,7 @@
 #include "gba/gba.h"
 
 #include "core/wide_rect.h"
+#include "ppu_paints.h"
 #include "ppu_port.h"
 #include "ppu_wide.h"
 #include "ppu_wide_game.h"
@@ -1062,6 +1063,8 @@ static int AddSprite(const struct Note *n, const struct Placed *p, int dx, int d
         out = &sScene.sprite[sScene.sprites++];
         out->x = x;
         out->y = y;
+        out->middle_x = n->sprite.x - n->off_x + dx;
+        out->middle_y = n->sprite.y - n->off_y + dy;
         out->a0 = a0;
         out->a1 = a1;
         if (tiles) {
@@ -2031,6 +2034,8 @@ static int BuildSprites(const struct View *v)
             dy += Hovering(v, n) - Waiting(v, n) - Falling(v, n, &p);
             MoveOutside(n->sprite.animId, n->at, n->sprite.x - n->off_x, n->sprite.y - n->off_y, v->left, v->top, &dx, &dy);
             dy += OnLedge(v, n);
+            if (OfKirby(n->at, &slot) && n->at == &gKirbys[slot].base.sprite)
+                PpuPaintsPlace(slot, n->sprite.x - n->off_x + dx, n->sprite.y - n->off_y + dy);
             trouble = AddSprite(n, &p, dx, dy, tiles, count, i < displayed ? &check : NULL);
 #ifdef PPU_WIDE_TEST
             if (!check.display) {
@@ -2166,6 +2171,7 @@ static void FillScene(const PpuCapture *c)
 
     sScene.vram = c->vram;
     sScene.tiles = &sTileCache;
+    sScene.sheens = c->sheens;
     memcpy(sScene.io, c->line[0].io, sizeof sScene.io);
     memcpy(sScene.pal, c->pal, sizeof sScene.pal);
     for (i = 0; i < 128; i++)
@@ -2372,6 +2378,8 @@ void PpuWideAddOam(const PpuWideScreen *s)
         out->a2 = o[2];
         out->tiles = sScene.vram + 0x10000;
         out->tile_count = 0x400;
+        out->middle_x = out->x + kSize[(o[0] >> 14 << 2 | o[1] >> 14) % 12][0] / 2;
+        out->middle_y = out->y + kSize[(o[0] >> 14 << 2 | o[1] >> 14) % 12][1] / 2;
         sScene.sprites++;
     }
 }
@@ -2403,6 +2411,7 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
 
     NotesEnd();
     GlideDraw();
+    PpuPaints(c, GameplayScreen(c), sWide.on);
     if (!sWide.on) {
         p->reason = WIDE_OFF;
         sWide.now = FALSE;

@@ -921,12 +921,13 @@ Result = collections.namedtuple("Result", "checked mismatch regions last_good fr
 
 
 def colours(log):
-    """Of the Kirbys in slots 0 to 3. 255 is the slot's own, which is all there was before version 0.12.1."""
+    """Of the Kirbys in slots 0 to 3. 255 is the slot's own, which is all there was before version 0.12.1; 14 to 23 are
+    not in the original."""
     try:
         found = [int(x) for x in log.header["colours"].split(",")]
     except (KeyError, ValueError):
         return [255] * 4
-    return found if len(found) == 4 and all(0 <= x < 14 or x == 255 for x in found) else [255] * 4
+    return found if len(found) == 4 and all(0 <= x < 24 or x == 255 for x in found) else [255] * 4
 
 
 def run_game(log, ops, game, rom=None, node="node"):

@@ -15,7 +15,7 @@
 136 wait frame 5900
 145 hold ZL+ZR+START+SELECT
 149 hold -
-160 touch door
+160 touch 175 225
 175 wait frame 6090
 176 touch 95 145
 190 wait online

@@ -12,7 +12,7 @@
 11000 stats
 11050 hold ZL+ZR+START+SELECT
 11054 hold -
-11080 touch door
+11080 touch 175 225
 11120 touch 95 145
 11130 wait online
 11210 B

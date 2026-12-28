@@ -14,7 +14,7 @@ enum {
     BAR_LEFT = 44, BAR_RIGHT = 145,    // the empty bar of the help page, between its two dots
     BAR_LINE = 129,
 };
-enum { UI_WORLD = 0x08361FA8, UI_AREA = 0x08361E14, UI_LETTERS = 0x08362104, UI_FIRST = 0x80, KIRBY = 0x08350AAC, KIRBY_COLOURS = 0x15 };
+enum { UI_WORLD = 0x08361FA8, UI_AREA = 0x08361E14, UI_LETTERS = 0x08362104, UI_FIRST = 0x80, KIRBY = 0x08350AAC };
 enum { NONE, INK, EDGE, BODY }; // BODY + n: colour n of the Kirby
 
 #define CANVAS_W 176
@@ -25,6 +25,7 @@ static struct {
     uint8_t page, wide;
     bool valid;
     int x, y, w, h; // where the canvas goes, in the pixels of the original
+    int corner;     // x + y of the Kirby's corner on it
 } shown;
 
 #define LETTERS 6
@@ -34,7 +35,7 @@ static struct {
     uint16_t col[7];
 } big[LETTERS]; // PAUSED
 static uint8_t kirby[32][32]; // from the corner
-static int kirby_w, kirby_h;
+static int kirby_w, kirby_h, kirby_at; // at: dx + dy of its corner, seen from the origin of the sprite
 
 // The word is put together from letters of WORLD MAP, SWITCH and QUIT. They have no E.
 static void read_letters(void) {
@@ -82,6 +83,7 @@ static void read_kirby(void) {
         if (y >= b) b = y + 1;
     }
     memset(kirby, 0, sizeof kirby);
+    kirby_at = l - 16 + t - 20;
     kirby_w = r > l ? r - l : 0, kirby_h = b > t ? b - t : 0;
     for (int y = 0; y < kirby_h; y++) memcpy(kirby[y], px + (t + y) * 32 + l, (size_t)kirby_w);
 }
@@ -132,6 +134,7 @@ static int big_text(int x, int line, bool draw) {
 }
 
 static void put_kirby(int x, int line) { // his feet stand where the edge of the letters ends
+    shown.corner = x + line + 2 - kirby_h;
     for (int y = 0; y < kirby_h; y++)
         for (int i = 0; i < kirby_w; i++)
             if (kirby[y][i]) dot(x + i, line + 2 - kirby_h + y, (uint8_t)(BODY + kirby[y][i]));
@@ -204,18 +207,23 @@ void pause_draw(const AppPicture *p, const AppPause *who, const char *tag) {
         shown.page = who->page, shown.wide = wide, shown.valid = true;
         lay_out(shown.tag, who->page, wide);
     }
-    uint16_t colour[BODY + 16] = {0, who->ink, who->edge}, body[16] = {0};
-    if (!help) sprite_palette((Anim){KIRBY_COLOURS, who->colour}, body);
-    for (int i = 0; i < 16; i++) colour[BODY + i] = whiter(body[i], who->white);
+    enum { ALL = BODY + 10 * 16 };
+    uint16_t colour[ALL] = {0, who->ink, who->edge};
+    StillKirby still = {0};
+    if (!help) kirby_still(who->colour, false, &still);
+    for (int i = 0; i < still.rows * 16; i++) colour[BODY + i] = whiter(still.pal[i / 16][i % 16], who->white);
     if (p->colours != APP_BGR555)
-        for (int i = 0; i < BODY + 16; i++) colour[i] = (uint16_t)(colour[i] << 11 | (colour[i] << 1 & 0x7C0) | (colour[i] >> 9 & 0x3E));
+        for (int i = 0; i < ALL; i++) colour[i] = (uint16_t)(colour[i] << 11 | (colour[i] << 1 & 0x7C0) | (colour[i] >> 9 & 0x3E));
     uint16_t *px = (uint16_t *)(uintptr_t)p->pixels; // drawn anew by the game in each frame that has a picture
     for (int y = 0; y < CANVAS_H; y++) {
         int ty = p->top + shown.y + y;
         if (ty < 0 || ty >= p->height) continue;
         for (int x = 0; x < CANVAS_W; x++) {
             int tx = p->left + shown.x + x;
-            if (canvas[y][x] && tx >= 0 && tx < p->width) px[ty * p->stride + tx] = colour[canvas[y][x]];
+            int c = canvas[y][x];
+            if (!c || tx < 0 || tx >= p->width) continue;
+            if (c >= BODY) c += 16 * still.row[(x + y - shown.corner + kirby_at + STILL_AT) & 127];
+            px[ty * p->stride + tx] = colour[c];
         }
     }
 }

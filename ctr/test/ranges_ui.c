@@ -1,6 +1,7 @@
 // All that the menu draws, for ranges_seen.c: the test of its pages, and the nametags.
 #include "ranges_seen.h"
 #define fread ranges_rom
+#define ONLY_MENU // the pause screen comes in a game, and then the whole ROM is there
 #define main ui_test
 #include "ui_test.c"
 #undef main

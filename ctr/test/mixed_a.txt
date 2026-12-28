@@ -23,7 +23,7 @@
 2725 hold L+R+START+SELECT
 2729 hold -
 2745 shot game mixed_log
-2755 touch door
+2755 touch 175 225
 2795 touch 95 145
 2805 wait online
 2825 B

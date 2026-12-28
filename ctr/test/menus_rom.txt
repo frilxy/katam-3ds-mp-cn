@@ -37,7 +37,7 @@
 668 hold -
 673 touch 82 210
 685 shot game 10_report
-885 touch 238 210
+865 touch 238 210
 905 shot game 11_leave_online
 910 touch 82 210
 918 wait online

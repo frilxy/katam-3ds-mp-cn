@@ -7,7 +7,7 @@
 7309 shot game played
 7319 hold ZL+ZR+START+SELECT
 7323 hold -
-7339 touch door
+7339 touch 175 225
 7379 touch 95 145
 7389 wait saves
 7399 B
@@ -20,7 +20,7 @@
 8729 stats
 8731 hold ZL+ZR+START+SELECT
 8735 hold -
-8749 touch door
+8749 touch 175 225
 8779 touch 95 145
 8789 wait saves
 8799 B

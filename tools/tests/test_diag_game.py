@@ -86,12 +86,12 @@ class Game(unittest.TestCase):
     def test_colours(self):
         """The colours of the Kirbys are part of the state, so the log has to say them. A log without them is from before they could be chosen."""
         inputs = [((keys(f, 0), keys(f, 1), 0, 0), 12) for f in range(FRAMES)]
-        said = "colours=13,2,255,0\n"
-        r = diag.replay(self.record(inputs, inputs, 1, colours=(13, 2, 255, 0), more=said))
+        said = "colours=13,2,255,20\n"
+        r = diag.replay(self.record(inputs, inputs, 1, colours=(13, 2, 255, 20), more=said))
         self.assertEqual((r.checked, r.mismatch, r.frame), (15, None, FRAMES))
-        self.assertEqual(diag.replay(self.record(inputs, inputs, 1, colours=(13, 2, 255, 0))).mismatch, 0)
+        self.assertEqual(diag.replay(self.record(inputs, inputs, 1, colours=(13, 2, 255, 20))).mismatch, 0)
         self.assertEqual(diag.replay(self.record(inputs, inputs, 1, more=said)).mismatch, 0)
-        for wrong in ("13,2,255", "13,2,255,14", "a,b,c,d", ""):
+        for wrong in ("13,2,255", "13,2,255,24", "a,b,c,d", ""):
             self.assertEqual(diag.colours(diag.Log(util.FILE_HEADER + util.chunk(diag.CH_HEADER, b"colours=%s\n" % wrong.encode()))), [255] * 4)
 
     def test_one_file(self):

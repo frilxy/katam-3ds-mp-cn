@@ -42,7 +42,7 @@
 2529 shot game moved_back
 2549 hold ZL+ZR+START+SELECT
 2553 hold -
-2559 touch door
+2559 touch 175 225
 2599 shot paused leave
 2609 touch 95 145
 2659 B

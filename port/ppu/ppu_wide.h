@@ -11,6 +11,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "ppu_sheen.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,6 +79,7 @@ typedef struct {
     uint16_t a0, a1, a2;    // as in OAM; the positions in a0 and a1 are ignored
     uint16_t tile_count;
     const uint8_t *tiles;   // tile 0 of the numbering in a2
+    int16_t middle_x, middle_y; // where the whole figure is, for PpuSheen
 } PpuWideSprite;
 
 typedef struct PpuWideScene {
@@ -85,6 +87,7 @@ typedef struct PpuWideScene {
     uint16_t io[44];        // I/O registers 0x00 to 0x57, the same for all lines
     uint16_t pal[512];
     int16_t affine[32][4];
+    const PpuSheens *sheens; // may be NULL
     PpuWideTiles room, front;
     PpuWideFar far;
     PpuWideTileCache *tiles; // may be NULL
@@ -97,7 +100,7 @@ typedef struct PpuWideScene {
 typedef struct PpuWideFrame PpuWideFrame;
 typedef struct PpuWideWork PpuWideWork;
 extern const size_t ppu_wide_frame_size, ppu_wide_work_size; // both need 8-byte alignment
-#define PPU_WIDE_FRAME_MAX 32768
+#define PPU_WIDE_FRAME_MAX 36864
 #define PPU_WIDE_WORK_MAX 16384
 
 // Once per picture. The scene must stay as it is until the last line is drawn.

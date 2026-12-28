@@ -27,21 +27,22 @@ static void clear(Box b) {
         for (int x = b.x; x < b.x + b.w; x++) texels[((y >> 3) * (TAG_TEX_W >> 3) + (x >> 3)) * 64 + spread[x & 7] + 2 * spread[y & 7]] = 0;
 }
 
-static uint16_t colour(int slot) {
+static const uint8_t *colour(int slot) {
     // The red of the player lists is too dark for letters one pixel wide over a cave.
     static const uint8_t red[3] = {255, 128, 100};
     const uint8_t *c = name_colour(slot, paint[slot]);
     if (c == name_colour(2, 0xFF)) c = red;
-    return RGB5(c[0] >> 3, c[1] >> 3, c[2] >> 3);
+    return c;
 }
 
 static void draw_pointer(int slot) {
     static const char down[POINT_H][POINT_W + 1] = {"#######", "#ooooo#", ".#ooo#.", "..#o#..", "...#..."};
+    const uint8_t *body = colour(slot);
     for (int up = 0; up < 2; up++)
         for (int y = 0; y < POINT_H; y++)
             for (int x = 0; x < POINT_W; x++) {
                 char c = down[up ? POINT_H - 1 - y : y][x];
-                if (c != '.') dot(pointer(slot, up).x + x, pointer(slot, up).y + y, c == '#' ? EDGE : colour(slot));
+                if (c != '.') dot(pointer(slot, up).x + x, pointer(slot, up).y + y, c == '#' ? EDGE : RGB5(body[0] >> 3, body[1] >> 3, body[2] >> 3));
             }
 }
 
@@ -69,7 +70,7 @@ bool tag_set(const char *const tag[4], const uint8_t paints[4]) {
             Box b = place(s, large);
             clear(b);
             width[s][large] = 0;
-            if (*t) width[s][large] = (uint8_t)(font_draw_to(dot, large ? FONT_TEXT : FONT_SMALL, b.x + 1, b.y + 1, shown[s], colour(s), EDGE) + 2);
+            if (*t) width[s][large] = (uint8_t)(font_draw_name_to(dot, large ? FONT_TEXT : FONT_SMALL, b.x + 1, b.y + 1, shown[s], colour(s), EDGE) + 2);
         }
     }
     return any;

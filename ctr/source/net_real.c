@@ -29,7 +29,8 @@
 extern uint64_t KatamStateHash(uint32_t *regions) __attribute__((weak));
 
 _Static_assert(NIF_TAG_MAX == KN_TAG_MAX && APP_PLAYERS == KN_SLOTS, "same limits on both sides");
-_Static_assert(NIF_TREASURES == KN_TREASURES_SIZE && NIF_OWN_COLOUR == KN_COLOUR_OWN, "same bytes on both sides");
+_Static_assert(NIF_TREASURES == KN_TREASURES_SIZE && NIF_OWN_COLOUR == KN_COLOUR_OWN && NIF_SAVE_PAINTS == KN_SAVE_PAINTS && NIF_PAINTS == KN_PAINTS,
+               "same bytes on both sides");
 _Static_assert(MAX_ROLLBACK <= KN_RB_MAX_ROLLBACK, "within what the session can do");
 
 static kn_session s;

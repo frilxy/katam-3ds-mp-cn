@@ -17,7 +17,7 @@
 7975 stats
 8035 hold ZL+ZR+START+SELECT
 8039 hold -
-8065 touch door
+8065 touch 175 225
 8105 touch 95 145
 8115 wait online
 8195 B

@@ -14,10 +14,10 @@
 671 wait game
 971 shot game room_b_game
 981 stats
-990 hold L+R+START+SELECT
+990 hold L+R+ZL+ZR+START+SELECT
 994 hold -
 1000 wait left 1
-1030 touch door
+1030 touch 175 225
 1060 touch 95 145
 1070 wait online
 1110 B

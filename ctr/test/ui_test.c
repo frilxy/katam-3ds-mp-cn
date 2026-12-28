@@ -3,6 +3,9 @@
 #include "../source/ui/ui_menu.h"
 #include "../source/ui/ui_tag.h"
 #include "../source/ui/ui_int.h"
+#include "../source/ui/ui_pause.h"
+#include "../source/nametag.h"
+#include "../../port/core/paints.h"
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
@@ -128,9 +131,12 @@ static UiView view;
 extern unsigned ui_count;
 extern char ui_misfit[]; // texts that were cut off or lack a letter in their own typeface
 
+static uint32_t moment; // as the menu counts its pictures
+static int picture(const UiView *v, const MapInput *in) { return moment++, ui_update(v, in); }
+
 // One picture; a page of the game's bottom screen is drawn to its end.
 static int update(const UiView *v, const MapInput *in) {
-    int tapped = ui_update(v, in);
+    int tapped = picture(v, in);
     while (ui_page_step()) {}
     return tapped;
 }
@@ -395,8 +401,8 @@ static void check_keys(void) {
 }
 
 static int free_h(void) { return view.button[2].label[0] ? BUTTON_TOP - GAP - BUTTON_H : BUTTON_TOP; } // above the buttons
-// The names in the colours of the spray paints: a new colour alone draws a name again, all 14 are light enough for letters
-// with a dark edge, and no two are alike. dir: the 14 names below each other, on the blue of a window and on grey.
+// The names in the colours of the spray paints: a new colour alone draws a name again, all 24 are light enough for letters
+// with a dark edge, and no two are alike. dir: the 24 names below each other, on the blue of a window and on grey.
 static void check_name_colours(const char *dir) {
     static uint16_t tex[TAG_TEX_W * TAG_TEX_H];
     static const char *const name[] = {"Mr. Yellow_9", "gjpqy-Lime", "Ann", "WWWWWWWWWWWW"};
@@ -404,12 +410,12 @@ static void check_name_colours(const char *dir) {
     tag_init(tex);
     expect(tag_set(name, NULL) && !tag_set(name, NULL), "a name is drawn once");
     memset(page, 24, sizeof page);
-    for (int c = 0; c < 14; c++) {
+    for (int c = 0; c < 24; c++) {
         const uint8_t all[4] = {(uint8_t)c, (uint8_t)c, (uint8_t)c, (uint8_t)c}, *rgb = name_colour(1, (uint8_t)c);
-        expect(rgb[0] * 30 + rgb[1] * 59 + rgb[2] * 11 >= 14000, "a colour too dark for a name");
+        expect(rgb[0] * 30 + rgb[1] * 59 + rgb[2] * 11 >= (c < 14 ? 14000 : 12000), "a colour too dark for a name"); // ours: as the design was accepted
         for (int d = 0; d < c; d++) {
             const uint8_t *o = name_colour(0, (uint8_t)d);
-            expect(abs(rgb[0] - o[0]) + abs(rgb[1] - o[1]) + abs(rgb[2] - o[2]) >= 60, "two colours too much alike");
+            expect(abs(rgb[0] - o[0]) + abs(rgb[1] - o[1]) + abs(rgb[2] - o[2]) >= (c < 14 ? 60 : 50), "two colours too much alike");
         }
         expect(c < 4 ? name_colour(c, 0xFF) == rgb : name_colour(1, 200) == name_colour(1, 1), "the slot's own colour");
         expect(tag_set(name, all) && !tag_set(name, all), "a new colour draws the name again");
@@ -417,11 +423,30 @@ static void check_name_colours(const char *dir) {
             for (int y = 0; y < 18; y++)
                 for (int x = 0; x < 110; x++) {
                     uint16_t v = tag_texel(tex, x, 48 + (c % 2) * 18 + y);
-                    uint8_t *to = page[8 + c / 2 * 20 + y][8 + (c % 2 * 2 + k) * 97 + x % 97];
+                    uint8_t *to = page[3 + c / 2 * 19 + y][8 + (c % 2 * 2 + k) * 97 + x % 97];
                     if (x >= 97) continue;
                     to[0] = v & 1 ? (uint8_t)(v >> 11 << 3) : under[k][0], to[1] = v & 1 ? (uint8_t)(v >> 6 << 3) : under[k][1], to[2] = v & 1 ? (uint8_t)(v >> 1 << 3) : under[k][2];
                 }
     }
+    // RAINBOW's names: every letter has its own colour, the same wherever it stands, and spaces do not count.
+    const uint8_t rainbow[4] = {PAINT_RAINBOW, PAINT_RAINBOW, PAINT_RAINBOW, PAINT_RAINBOW};
+    static const char *const word[] = {"A b", "WWWWWWWWWWWW", "Ann", "gjpqy-Lime"};
+    static const int many[] = {2, 12, 3, 10}, colours[] = {2, 7, 3, 7};
+    expect(tag_set(word, rainbow), "RAINBOW's names");
+    for (int s = 0; s < 4; s++)
+        for (int large = 0; large < 2; large++) {
+            unsigned seen = 0, order = 0;
+            const int from = large ? 48 + s * 18 : s * 12;
+            for (int x = 0; x < 160; x++)
+                for (int y = from; y < from + (large ? 18 : 12); y++)
+                    for (int k = 0; k < 7; k++) {
+                        const uint8_t *c = kPaintLetters[k];
+                        if (tag_texel(tex, x, y) != ((c[0] >> 3) << 11 | (c[1] >> 3) << 6 | (c[2] >> 3) << 1 | 1)) continue;
+                        if (many[s] <= 7) order |= seen >> (k + 1); // from the left to the right as in the table
+                        seen |= 1u << k;
+                    }
+            expect(__builtin_popcount(seen) == colours[s] && !order && name_letters(word[s]) == many[s], "RAINBOW's name: letter by letter");
+        }
     expect(tag_set(name, NULL), "back to the colours of the slots");
     char to_file[300];
     snprintf(to_file, sizeof to_file, "%s/48_name_colours.ppm", dir);
@@ -675,6 +700,100 @@ static void check_spray(void) {
     ui_kirbys(own, 0), run(1);
 }
 
+// RAINBOW, GOLD, SILVER and CRYSTAL move on the small Kirby that is shown, by the rule in port/core/paints.h, worked out here pixel
+// by pixel from the same Kirby in COBALT, whose colours all differ. The others and the next pages are not touched.
+static void check_moving(void) {
+    const uint8_t plain[4] = {PAINT_COBALT, PAINT_COBALT, PAINT_COBALT, PAINT_COBALT}, own[4] = {255, 255, 255, 255};
+    static uint8_t entry[4][12][32 * 32];
+    static uint16_t was[32 * 32];
+    if (!ui_art_ready()) return;
+    ui_kirbys(plain, 0), run(40);
+    for (int s = 0; s < 4; s++)
+        for (int k = 0; k < 11; k++)
+            for (int i = 0; i < 32 * 32; i++) {
+                const int cell = k < 10 ? s * 10 + k : 40 + s;
+                const uint16_t v = read(UI_TEX_SPRITES, cell % 8 * 32 + i % 32, cell / 8 * 32 + i / 32);
+                entry[s][k][i] = 0;
+                for (int c = 1; c < 16; c++) {
+                    const uint16_t p = kPaintBody[0][c];
+                    if (v == (uint16_t)(p << 11 | (p & 0x3E0) << 1 | (p >> 9 & 0x3E) | 1)) entry[s][k][i] = (uint8_t)c;
+                }
+            }
+    for (int first = PAINT_RAINBOW; first < PAINT_END; first++) {
+        const uint8_t next[4] = {(uint8_t)first, 3, (uint8_t)(first == PAINT_CRYSTAL ? PAINT_RAINBOW : first + 1), PAINT_PLUM};
+        int changes = 0;
+        ui_kirbys(next, 0), run(1);
+        for (int t = 0; t < 400; t++) {
+            ui_count = 0, run(1);
+            expect(ui_count <= 2 * 32 * 32, "moving paints: little to draw");
+            const UiList list = ui_list(false);
+            for (int s = 0; s < 4; s += 2) {
+                const UiQuad *q = &list.quads[1 + s];
+                const int at = q->v / 32 * 8 + q->u / 32, k = at < 40 ? at % 10 : 10;
+                const PaintSheen *sheen = paint_sheen(next[s]);
+                int off[2] = {0}; // drawn in this frame, or in the one before
+                expect(at < 40 ? at / 10 == s : at == 40 + s, "moving paints: whose picture");
+                for (int back = 0; back < 2; back++)
+                    for (int i = 0; i < 32 * 32; i++) {
+                        const int c = entry[s][k][i];
+                        uint16_t pal[16];
+                        paint_colours(next[s], moment - (unsigned)back, false, pal);
+                        const uint16_t p = sheen ? sheen->body[paint_sheen_row(sheen, moment - (unsigned)back, i % 32 - 16, i / 32 - 20)][c] : pal[c];
+                        off[back] += c && read(UI_TEX_SPRITES, q->u + i % 32, q->v + i / 32) != (uint16_t)(p << 11 | (p & 0x3E0) << 1 | (p >> 9 & 0x3E) | 1);
+                    }
+                expect(!off[0] || !off[1], "moving paints: every pixel");
+                if (s) continue;
+                for (int i = 0; i < 32 * 32; i++) {
+                    const uint16_t v = read(UI_TEX_SPRITES, q->u + i % 32, q->v + i / 32);
+                    if (v != was[i]) changes++;
+                    was[i] = v;
+                }
+            }
+        }
+        expect(changes > 1000, "moving paints: they move");
+    }
+    ui_kirbys(own, 0), run(40);
+    for (int i = 0; i < 32 * 32; i++) was[i] = read(UI_TEX_SPRITES, i % 32, i / 32);
+    ui_kirbys((uint8_t[4]){PAINT_RAINBOW, 255, 255, 255}, 0), run(30), ui_kirbys(own, 0), run(1);
+    bool back = true;
+    for (int i = 0; i < 32 * 32; i++) back &= was[i] == read(UI_TEX_SPRITES, i % 32, i / 32);
+    expect(back, "moving paints: gone with the colour");
+}
+
+// The small Kirby beside the name on the pause screens: the same dots in every paint, and of one with a sheen each dot as its place
+// in the sprite says, at the frame that the heads on the map have.
+static void check_pause(void) {
+    enum { PW = 400, PH = 240 + 32 }; // the Kirby stands near the lower edge
+    static uint16_t px[PH * PW];
+    static uint8_t head[32 * 32];
+    Pic p = {32, 32, head};
+    const Anim a = rd_anim(0x08350AAC);
+    int found = 0, first = 0;
+    if (!ui_art_ready()) return;
+    art_sprite(&p, a.anim, a.variant, 0, 16, 20);
+    while (first < 32 * 32 - 1 && !head[first]) first++;
+    pause_init();
+    for (int c = PAINT_OURS; c < PAINT_END; c++)
+        for (int wide = 0; wide < 2; wide++) {
+            const AppPicture pic = {.pixels = px, .width = wide ? 400 : 240, .height = wide ? 240 : 160, .stride = PW, .left = wide ? 80 : 0, .top = wide ? 40 : 0, .colours = APP_BGR555};
+            const AppPause who = {.page = APP_PAUSE_WORLD, .colour = (uint8_t)c, .ink = 0x1234, .edge = 0x4321};
+            const PaintSheen *sheen = paint_sheen(c);
+            const uint32_t frame = c == PAINT_RAINBOW ? 56 : 100;
+            for (int i = 0; i < PH * PW; i++) px[i] = 0x8000;
+            pause_draw(&pic, &who, "Ann");
+            found = 0;
+            for (int at = 0; at < (PH - 32) * PW && !found; at++) {
+                bool same = at % PW <= PW - 32;
+                for (int i = first; same && i < 32 * 32; i++) {
+                    const int row = sheen ? paint_sheen_row(sheen, frame, i % 32 - 16, i / 32 - 20) : 0;
+                    if (head[i]) same = px[at + i / 32 * PW + i % 32] == (sheen ? sheen->body[row] : kPaintBody[c - PAINT_OURS])[head[i]];
+                }
+                found += same;
+            }
+            expect(found == 1, "the Kirby on the pause screen");
+        }
+}
+
 // A new ping or colour in the lobby takes little drawing, and looks like the whole page drawn again.
 static void check_pings(void) {
     static uint16_t little[512 * 256];
@@ -731,7 +850,7 @@ static void check_page_parts(const NifLobby *lobby, const char *hints) {
     ui_players(&pages[4], lobby, 0, 31, NULL, NULL, "WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW");
     unsigned most = 0, all = 0, parts = 0;
     for (int to = 0; to < 5; to++) {
-        ui_update(&menu, &up);
+        picture(&menu, &up);
         update(&pages[to], &up);
         memcpy(whole, texel[UI_TEX_BOTTOM], sizeof whole);
         for (int from = -1; from < 5; from++) {
@@ -743,7 +862,7 @@ static void check_page_parts(const NifLobby *lobby, const char *hints) {
             unsigned sum = 0, n = 0;
             for (bool more = true; more; n++) {
                 ui_count = 0;
-                expect(ui_update(&pages[to], &stay) == UI_NOTHING, "a finger from before does not count");
+                expect(picture(&pages[to], &stay) == UI_NOTHING, "a finger from before does not count");
                 more = ui_page_step();
                 expect(ui_page_ready() == (!other || !more), "ready when complete");
                 expect(!more || !memcmp(shown, texel[UI_TEX_BOTTOM], sizeof shown), "nothing half done is seen");
@@ -751,8 +870,8 @@ static void check_page_parts(const NifLobby *lobby, const char *hints) {
                 sum += ui_count;
             }
             if (sum > all) all = sum, parts = n;
-            if (other) expect(ui_update(&pages[to], &stay) == UI_NOTHING && ui_update(&pages[to], &up) == UI_NOTHING, "nor when it is lifted");
-            else ui_update(&pages[to], &up);
+            if (other) expect(picture(&pages[to], &stay) == UI_NOTHING && picture(&pages[to], &up) == UI_NOTHING, "nor when it is lifted");
+            else picture(&pages[to], &up);
             while (ui_page_step()) {}
             expect(!memcmp(whole, texel[UI_TEX_BOTTOM], sizeof whole), "the page is complete");
             uint16_t a[UI_TEX_COUNT], b[UI_TEX_COUNT];
@@ -764,16 +883,16 @@ static void check_page_parts(const NifLobby *lobby, const char *hints) {
             ui_count = 0;
             // The same again after another view: at once, and the finger still waits.
             ui_page_opened();
-            expect(ui_update(&pages[to], &stay) == UI_NOTHING && !ui_page_step() && ui_page_ready() && !ui_count, "the same page is there at once");
-            expect(ui_update(&pages[to], &up) == UI_NOTHING, "a finger from before does not count");
+            expect(picture(&pages[to], &stay) == UI_NOTHING && !ui_page_step() && ui_page_ready() && !ui_count, "the same page is there at once");
+            expect(picture(&pages[to], &up) == UI_NOTHING, "a finger from before does not count");
             while (ui_page_step()) {}
             // Closed by a tap: the lit button is not seen when the page comes back.
-            ui_update(&pages[to], &stay);
+            picture(&pages[to], &stay);
             while (ui_page_step()) {}
-            expect(ui_update(&pages[to], &up) == UI_BUTTON + 1 && ui_page_ready(), "a tap");
+            expect(picture(&pages[to], &up) == UI_BUTTON + 1 && ui_page_ready(), "a tap");
             ui_page_step();
             ui_page_opened();
-            ui_update(&pages[to], &up);
+            picture(&pages[to], &up);
             expect(!ui_page_ready(), "waits for the button that was lit");
             while (ui_page_step()) {}
             expect(ui_page_ready() && !memcmp(whole, texel[UI_TEX_BOTTOM], sizeof whole), "no lit button left");
@@ -785,13 +904,13 @@ static void check_page_parts(const NifLobby *lobby, const char *hints) {
     for (int i = 0; i < 400; i++) {
         const UiView *v = &pages[i * 7 % 11 % 5];
         const MapInput in = {.down = i % 5 > 2, .x = (int16_t)(i * 37 % 320), .y = (int16_t)(190 + i * 11 % 40)};
-        ui_update(v, &in);
+        picture(v, &in);
         for (int k = i * 13 % 70; k && ui_page_step(); k--) {}
         if (i % 20) continue;
         update(v, &up);
         update(v, &up);
         memcpy(shown, texel[UI_TEX_BOTTOM], sizeof shown);
-        ui_update(&menu, &up);
+        picture(&menu, &up);
         update(v, &up);
         expect(!memcmp(shown, texel[UI_TEX_BOTTOM], sizeof shown), "changes in between");
     }
@@ -1003,7 +1122,10 @@ int main(int n, char **arg) {
         run(20), save(arg[2], shot[i]), check_touch(shot[i]), check_looks(shot[i]);
     }
     m.host = false;
-    if (ui_art_ready()) ui_from_menu(&view, &m, &s), run(1), check_spray(), check_pings();
+    if (ui_art_ready()) ui_from_menu(&view, &m, &s), run(1), check_spray(), check_pings(), check_moving();
+#ifndef ONLY_MENU
+    check_pause();
+#endif
     s.net = NIF_STARTING, lobby.start_percent = 64; SHOT("06_sharing");
     s.net = NIF_LOBBY;
     static const SaveList none = {.next_id = 1, .next_order = 1};

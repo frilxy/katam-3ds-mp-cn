@@ -21,6 +21,7 @@
 #include "input.h"
 #include "log_draw.h"
 #include "map_draw.h"
+#include "memlog.h"
 #include "menu_music.h"
 #include "old3ds.h"
 #include "platform.h"
@@ -1900,6 +1901,7 @@ static void run(void) {
 }
 
 int main(void) {
+    memlog_begin();
     started_at = step_from = platform_ms();
     bool is_new = platform_is_new3ds();
     old_model = !is_new;
@@ -1930,6 +1932,7 @@ int main(void) {
     link_question_init(&pairing);
     start_step("start: ms for the settings");
     diag_start();
+    memlog_start(version);
     start_step("start: ms for the diagnostics");
     sound_notice = sound_init();
     platform_hooks_init(); // after that: the newest one is called first, and the sound has to fade before it is stopped
@@ -1974,5 +1977,6 @@ int main(void) {
 #ifdef AUTOTEST
     autotest_end();
 #endif
+    memlog_end();
     return 0;
 }

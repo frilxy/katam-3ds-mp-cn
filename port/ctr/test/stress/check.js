@@ -1,6 +1,7 @@
 // Every stored recording (scenes/*.rec, list in scenes.json) against its budget, JOBS at a time. See README.md.
 //   node check.js [name...]      UPDATE=1 writes what was measured into scenes.json as the new budget
-// Fails if a tick got clearly slower, if a pool ran out more often, or if late buttons lead to another game.
+// Fails if a tick got clearly slower, if a pool ran out more often, if late buttons lead to another game, or, for a scene with
+// "states", if the library plays the whole recording differently from the node core that recorded it.
 'use strict';
 const fs = require('fs'), path = require('path'), { spawn } = require('child_process');
 const dir = __dirname, list = path.join(dir, 'scenes.json'), all = JSON.parse(fs.readFileSync(list, 'utf8'));
@@ -32,6 +33,10 @@ async function run(s) {
         if (l.code || !m) wrong.push('late buttons: ' + l.text.trim().split('\n').pop()); else late.push(+m[2]);
     }
     fs.unlinkSync(states);
+    if (s.states) {
+        const w = await model(s, { COUNT: 1, CHECK: 1, FROM: 1e6, TO: 1e6, VIEW: 'wide' }), m = w.text.match(/ ok, (\d+) hashes/);
+        if (w.code || !m || !+m[1]) wrong.push('the whole recording: ' + w.text.trim().split('\n').pop() + '. If the game was changed, record it again, see README.md');
+    }
     const now = { frame: fresh.frame, tick12: fresh.tick12, oldFrame: old.frame, old4: old.tick4, full: fresh.full };
     if (!UPDATE) {
         for (const k of ['frame', 'tick12', 'oldFrame', 'old4']) if (now[k] > s.budget[k] * SLACK) wrong.push(`${k} ${now[k].toFixed(2)} ms, budget ${s.budget[k].toFixed(2)}`);

@@ -23,7 +23,7 @@
 1234 shot game r_small
 1309 hold ZL+ZR+START+SELECT
 1313 hold -
-1329 touch door
+1329 touch 175 225
 1369 touch 95 145
 1379 wait saves
 1389 B

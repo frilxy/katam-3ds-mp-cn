@@ -25,7 +25,7 @@
 1275 shot game p_wide_later
 1325 hold ZL+ZR+START+SELECT
 1329 hold -
-1345 touch door
+1345 touch 175 225
 1385 touch 95 145
 1395 wait saves
 1405 B

@@ -20,11 +20,12 @@ PYTHON     ?= python3
 HOSTCC     ?= clang
 
 TITLE   := Kirby & the Amazing Mirror
-ABOUT   := $(TITLE)\nMultiplayer Port
-AUTHOR  := nyannurs
+ABOUT   := $(TITLE)\nGame Boy Advance
+AUTHOR  :=
 GAME    ?= # 1 = the real game
 AUTO    ?= # 1 = driven by a script
 NAME    := katam$(if $(GAME),-full)
+OBJDIR   = $(OUT)/obj$(if $(GAME),,-menu)# the same source is another object with REAL_GAME
 
 # Only a release has the title ID and name of the app, and the version in
 # meta/version.txt, which must be raised for each one (tools/release.py). The other builds
@@ -58,7 +59,7 @@ GAMELIB := ../build/game3ds/libkatam.a
 ifneq ($(GAME),)
 GAME_SRC  :=
 NET_SRC   ?= source/$(if $(NET),net_real,net_none).c# NET=1: with online play
-EXTRA_OBJ := $(OUT)/obj/map/gbamap.o $(OUT)/obj/map/gbamap_svc.o $(GAMELIB)
+EXTRA_OBJ := $(OBJDIR)/map/gbamap.o $(OBJDIR)/map/gbamap_svc.o $(GAMELIB)
 ID_SRC    := ../probe/gbamap.c ../probe/gbamap.h ../probe/gbamap_svc.s $(OUT)/game.a
 endif
 
@@ -86,8 +87,8 @@ SHARED  := $(COREDIR)/katam_save.c $(filter-out $(STANDINS) source/net_real.c so
 PURE    := $(SHARED) $(GAME_SRC) $(NET_SRC) $(DIAG_SRC) $(LINK_SRC)
 CONSOLE := $(filter-out source/console/gamemem$(if $(GAME),_none).c,$(wildcard source/console/*.c))
 HEADERS := $(COREDIR)/katam_save.h $(wildcard source/*.h source/map/*.h source/ui/*.h source/console/*.h $(NETDIR)/*.h ../port/diag/*.h)
-OBJ     := $(patsubst $(NETDIR)/%.c,$(OUT)/obj/net/%.o,$(NETUSED)) \
-           $(patsubst source/%.c,$(OUT)/obj/%.o,$(patsubst $(DIAGDIR)/%.c,$(OUT)/obj/diag/%.o,$(patsubst $(COREDIR)/%.c,$(OUT)/obj/core/%.o,$(PURE) $(CONSOLE))))
+OBJ     := $(patsubst $(NETDIR)/%.c,$(OBJDIR)/net/%.o,$(NETUSED)) \
+           $(patsubst source/%.c,$(OBJDIR)/%.o,$(patsubst $(DIAGDIR)/%.c,$(OBJDIR)/diag/%.o,$(patsubst $(COREDIR)/%.c,$(OBJDIR)/core/%.o,$(PURE) $(CONSOLE))))
 
 WARN    := -Wall -Wextra -Wshadow
 ARCH    := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
@@ -104,8 +105,8 @@ LIBS    := -L$(CTRULIB)/lib -lcitro2d -lcitro3d -lctru -lm
 
 ifneq ($(AUTO),)
 CFLAGS  += -DAUTOTEST
-OBJ     += $(OUT)/obj/autotest.o
-$(OUT)/obj/autotest.o: test/autotest.c Makefile | $(OUT)/build_id.h
+OBJ     += $(OBJDIR)/autotest.o
+$(OBJDIR)/autotest.o: test/autotest.c Makefile | $(OUT)/build_id.h
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(CFLAGS) -MMD -MP -c $< -o $@
 endif
@@ -141,27 +142,27 @@ $(OUT)/game.a: $(GAMELIB)
 	@$(DEVKITARM)/bin/arm-none-eabi-objcopy -D --strip-debug $< $@
 $(OUT)/build_id.h: $(filter %.a,$(ID_SRC))
 
-$(OUT)/obj/net/%.o: $(NETDIR)/%.c Makefile
+$(OBJDIR)/net/%.o: $(NETDIR)/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(OUT)/obj/diag/%.o: $(DIAGDIR)/%.c Makefile | $(OUT)/build_id.h
+$(OBJDIR)/diag/%.o: $(DIAGDIR)/%.c Makefile | $(OUT)/build_id.h
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(CFLAGS) -Isource -MMD -MP -c $< -o $@
 
-$(OUT)/obj/core/%.o: $(COREDIR)/%.c Makefile
+$(OBJDIR)/core/%.o: $(COREDIR)/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(OUT)/obj/map/%.o: ../probe/%.c Makefile
+$(OBJDIR)/map/%.o: ../probe/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(OUT)/obj/map/%.o: ../probe/%.s Makefile
+$(OBJDIR)/map/%.o: ../probe/%.s Makefile
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(ARCH) -c $< -o $@
 
-$(OUT)/obj/%.o: source/%.c Makefile | $(OUT)/build_id.h
+$(OBJDIR)/%.o: source/%.c Makefile | $(OUT)/build_id.h
 	@mkdir -p $(dir $@)
 	$(CC3DS) $(CFLAGS) -MMD -MP -c $< -o $@
 

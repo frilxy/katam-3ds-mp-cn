@@ -31,6 +31,9 @@ const void *WideTestClassic(void) {
     return sClassic;
 }
 
+const PpuSheens *WideTestSheens(void) { const PpuCapture *c = PpuPortCapture(); return c ? c->sheens : NULL; } // of the frame drawn last
+const uint16_t *WideTestPalette(void) { const PpuCapture *c = PpuPortCapture(); return c ? c->pal : NULL; }
+
 void PpuWideTestGlideClassic(PpuCapture *c);
 // Draws the last frame both ways without background and display, and counts the pixels of the
 // original view that differ. Needs WideTestWorld(1) before the frame.

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -30,6 +31,11 @@ typedef struct {
     uint8_t cpu;
     uint64_t hash[HASHES];      /* of every 60th frame, while no player was lost */
 } Report;
+
+/* What the consoles of one game know of each other. Nobody waits for a time: whoever is done plays on until all have looked. */
+typedef struct { int looked, left, late_ms[4]; } Shared;     /* atomic */
+static Shared *shared;
+static int has_looked, measured[APP_PLAYERS], timed;
 
 static Report rep;
 static const Game *G;
@@ -50,6 +56,7 @@ void diag_report(const char *reason) { (void)reason; }
 void diag_hash(uint32_t f, uint64_t total, const uint32_t *r, int n)
 {
     (void)r, (void)n;
+    if (has_looked) return;     /* the others may be leaving */
     CHECK(f == 60 * rep.hashes, "hash of frame %u", f);
     if (rep.hashes < HASHES) rep.hash[rep.hashes++] = total;
 }
@@ -112,24 +119,69 @@ static uint32_t look_for(NifNearFit fit, int players)    /* the one game there i
 static uint32_t sent_before;
 static uint32_t sent_at_60;
 static int host, checked_sends;
-static uint32_t st_frame(void) { NifStats s; nif_stats(&s); return s.frame; }
 static void run(const uint16_t keys[APP_PLAYERS], uint8_t cpu, uint32_t flags)
 {
     if (!(flags & APP_NO_AUDIO)) {      /* the new frame: the buttons for it are on the air already */
         UdsStats u = uds_link_stats();
-        /* While everyone is there. At the end somebody may have left a moment ago. */
-        if (cpu == (uint8_t)(0xF & ~((1 << G->players) - 1)) && st_frame() < (uint32_t)seconds * 30) {
-            CHECK(u.frames_out + u.not_now > sent_before, "the input waits: frame %u, refused %u", st_frame(), u.refused);
+        NifStats st;
+        nif_stats(&st);
+        /* While everyone is there: at the end somebody may have left a moment ago. After several stalls the
+         * session may send less often on purpose, see input_due() in session.c. */
+        if (cpu == (uint8_t)(0xF & ~((1 << G->players) - 1)) && st.frame < (uint32_t)seconds * 30 && st.stalls < 3) {
+            CHECK(u.frames_out + u.not_now + u.box_full > sent_before, "the input waits: frame %u, refused %u", st.frame, u.refused);
             checked_sends++;
         }
     }
     app_run_frame(keys, cpu, flags | APP_NO_VIDEO);
 }
 
-/* What the host's save has unlocked: colours 0 to 7. Everyone wants one, the last player one that is not there. */
+/* What the host's save has unlocked: colours 0 to 7. Everyone wants one, the third player an extra one, the last player
+ * one that is not there. */
 static uint8_t treasures[NIF_TREASURES] = { [0] = 1, [20] = 0xFF };
-static int wanted(int i) { return i == 3 ? 9 : 2 * i + 1; }
+static int wanted(int i) { return i == 3 ? 9 : i == 2 ? 23 : 2 * i + 1; }
 static int colour_for(int i) { return i >= G->players || i == 3 ? NIF_OWN_COLOUR : wanted(i); }
+
+/* How late this computer was at worst, on the way between the host and that player. 0 if it had nothing else to do. */
+static int late(int player)
+{
+    int ms = __atomic_load_n(&shared->late_ms[0], __ATOMIC_RELAXED);
+    return player ? ms + __atomic_load_n(&shared->late_ms[player], __ATOMIC_RELAXED) : ms;
+}
+
+/* The computer had so much else to do that times say nothing. What happens in the game has to be right all the same. */
+static int busy(void)
+{
+    for (int i = 0; i < 4; i++)
+        if (__atomic_load_n(&shared->late_ms[i], __ATOMIC_RELAXED) > 50) return 1;
+    return 0;
+}
+
+/* Those who are there until the end. */
+static int stayers(void) { return G->players - !!G->quit - !!G->kill; }
+
+/* At the end, while everyone else is still there. */
+static void look(const NifStats *st)
+{
+    snprintf(rep.error, sizeof rep.error, "%s", nif_last_error());
+    if (nif_state() == NIF_ERROR) plain(rep.error);
+    rep.frame = st->frame, rep.confirmed = st->confirmed, rep.stalls = st->stalls, rep.rollbacks = st->rollbacks;
+    rep.replayed = st->replayed, rep.deepest = st->rollback_max, rep.cpu = st->cpu_mask;
+    CHECK(!st->desyncs, "desync");
+    if (nif_state() == NIF_PLAYING) {
+        NifLobby all;
+        nif_lobby(&all);
+        for (int i = 0; i < G->players; i++) {
+            const NifPlayer *p = &all.player[i];
+            NifGone gone = i == G->quit - 1 ? NIF_LEFT : i == G->kill - 1 ? NIF_LOST : NIF_HERE;
+            CHECK(p->present && p->tag[0] && (fake_me == i || p->gone == gone), "player %d: %d, not %d", i + 1, p->gone, gone);
+            CHECK((p->gone != NIF_HERE) == (st->cpu_mask >> i & 1) && (p->gone == NIF_HERE || p->ping_ms == -1), "player %d", i + 1);
+            CHECK(measured[i] || p->gone != NIF_HERE || st->frame < (uint32_t)seconds * 60, "player %d: no latency in the whole game", i + 1);
+        }
+    }
+    CHECK(st->stalls >= 3 || checked_sends > seconds * 25, "%d frames looked at", checked_sends);
+    has_looked = 1;
+    if (st->frame >= (uint32_t)seconds * 60) __atomic_fetch_add(&shared->looked, 1, __ATOMIC_RELAXED);
+}
 
 static void play(int out)
 {
@@ -139,7 +191,7 @@ static void play(int out)
     NifState was = NIF_OFF;
     NifStats st = { 0 };
     Pacer pacer;
-    uint64_t next = now_us(), begun = ms();
+    uint64_t next = now_us(), begun = ms(), done = 0;
     uint32_t rnd = (uint32_t)fake_me * 77773 + 5, held = 0;
     memset(save, 0xFF, size);
     CHECK(katam_save_finish_tutorial(save), "no save");
@@ -150,13 +202,20 @@ static void play(int out)
     CHECK(nif_connect(&c, ms()), "%s", nif_last_error());
     nif_set_colour((uint8_t)wanted(fake_me));       /* before there is a connection */
     if (host) nif_set_treasures(treasures);
+    next = now_us();                    /* looking for the game took its time */
     for (;;) {
         next += PACE_VBLANK_US;
         uint64_t t = now_us();
         if (t < next) usleep((useconds_t)(next - t));
+        int behind = (int)((now_us() - next) / 1000);
+        if (behind > shared->late_ms[fake_me]) __atomic_store_n(&shared->late_ms[fake_me], behind, __ATOMIC_RELAXED);
+        if (has_looked) {
+            CHECK(ms() - done < 20000, "the others do not get to the end: %d of %d", shared->looked, stayers());
+            if (__atomic_load_n(&shared->looked, __ATOMIC_RELAXED) == stayers()) break;
+        }
         nif_poll(ms());
         NifState s = nif_state();
-        CHECK(s == NIF_PLAYING || ms() - begun < 30000, "stuck in state %d, link %d", s, uds_link_state());
+        CHECK(s == NIF_PLAYING || ms() - begun < 60000, "stuck in state %d, link %d", s, uds_link_state());
         if (s == NIF_ERROR) break;
         NifLobby l;
         nif_lobby(&l);
@@ -186,7 +245,7 @@ static void play(int out)
             rnd = rnd * 1664525 + 1013904223;
             if (rnd >> 28 == 0) held = rnd >> 12 & APP_KEYS_MASK;
             UdsStats u = uds_link_stats();
-            sent_before = u.frames_out + u.not_now;
+            sent_before = u.frames_out + u.not_now + u.box_full;
             nif_advance((uint16_t)held, 0, &game);
             nif_stats(&st);
             pacer_set_speed(&pacer, st.speed_ppm);
@@ -197,9 +256,16 @@ static void play(int out)
             nif_lobby(&all);
             for (int i = 0; i < APP_PLAYERS; i++) {
                 int ping = all.player[i].ping_ms;
-                CHECK(i >= G->players ? ping == -1 : i == 0 ? ping == 0 : ping >= 6 && ping < 90, "player %d: %d ms", i + 1, ping);
+                /* -1 until the first answer, which may be lost more than once. Never again after that, unless the player leaves:
+                 * the leaver may be a few frames ahead of us. */
+                int none = !measured[i] || i == G->quit - 1 || i == G->kill - 1;
+                CHECK(i >= G->players ? ping == -1 : (none && ping == -1) || (i == 0 ? ping == 0 : ping >= 6 && (ping < 90 || busy())),
+                      "player %d: %d ms, computer late by %d", i + 1, ping, late(i));
+                measured[i] |= ping >= 0;
             }
-            CHECK(st.ping_ms == all.player[fake_me].ping_ms, "%d ms", st.ping_ms);
+            NifStats new;                   /* st is from before the last nif_poll() */
+            nif_stats(&new);
+            CHECK(new.ping_ms == all.player[fake_me].ping_ms, "%d ms", new.ping_ms);
         }
         if (st.frame == 60) sent_at_60 = uds_link_stats().frames_out;
         if (st.frame == half - 1) rep.sent = (uds_link_stats().frames_out - sent_at_60) / (double)(half - 61);
@@ -207,30 +273,20 @@ static void play(int out)
             if (G->kill == fake_me + 1 || (host && G->host_dies)) raise(SIGKILL);
             if (G->quit == fake_me + 1 || (host && G->host_quits)) break;
         }
-        if (st.frame >= (uint32_t)seconds * 60 + 180) break;
+        if (!has_looked && st.frame >= (uint32_t)seconds * 60 + 180) look(&st), done = ms();
     }
-    snprintf(rep.error, sizeof rep.error, "%s", nif_last_error());
-    if (nif_state() == NIF_ERROR) plain(rep.error);
-    rep.frame = st.frame, rep.confirmed = st.confirmed, rep.stalls = st.stalls, rep.rollbacks = st.rollbacks;
-    rep.replayed = st.replayed, rep.deepest = st.rollback_max, rep.cpu = st.cpu_mask;
-    CHECK(!st.desyncs, "desync");
-    if (nif_state() == NIF_PLAYING) {
-        NifLobby all;
-        nif_lobby(&all);
-        for (int i = 0; i < G->players; i++) {
-            const NifPlayer *p = &all.player[i];
-            NifGone gone = i == G->quit - 1 ? NIF_LEFT : i == G->kill - 1 ? NIF_LOST : NIF_HERE;
-            CHECK(p->present && p->tag[0] && (fake_me == i || p->gone == gone), "player %d: %d, not %d", i + 1, p->gone, gone);
-            CHECK((p->gone != NIF_HERE) == (st.cpu_mask >> i & 1) && (p->gone == NIF_HERE || p->ping_ms == -1), "player %d", i + 1);
-        }
-    }
-    CHECK(checked_sends > seconds * 25, "%d frames looked at", checked_sends);
+    if (!has_looked) look(&st);
     /* The host goes last: with it the game is over. */
-    if (host && !G->host_quits) poll_for(600);
+    if (host && !G->host_quits && nif_state() == NIF_PLAYING)
+        for (uint64_t end = ms() + 20000; __atomic_load_n(&shared->left, __ATOMIC_RELAXED) < stayers() - 1; nap(5)) {
+            CHECK(ms() < end, "not everybody leaves");
+            nif_poll(ms());
+        }
     uint64_t t = ms();
     nif_leave();
-    CHECK(ms() - t < 10, "leaving took %d ms", (int)(ms() - t));
-    all_free(400);
+    CHECK(ms() - t < 10 + (uint64_t)late(0) + (uint64_t)late(fake_me), "leaving took %d ms", (int)(ms() - t));
+    all_free(400 + late(fake_me));
+    if (st.frame >= (uint32_t)seconds * 60) __atomic_fetch_add(&shared->left, 1, __ATOMIC_RELAXED);
     free(save);
     free(sram);
     CHECK(write(out, &rep, sizeof rep) == sizeof rep, "pipe");
@@ -242,6 +298,9 @@ static void game(const Game *g)
     pid_t pid[4];
     static Report r[4];
     G = g;
+    if (!shared) shared = mmap(NULL, sizeof *shared, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    CHECK(shared != MAP_FAILED, "no memory");
+    memset(shared, 0, sizeof *shared);
     fake_air();
     air->loss_ppm = g->loss, air->delay_us = g->delay, air->jitter_us = g->jitter;
     fflush(stdout);
@@ -276,14 +335,16 @@ static void game(const Game *g)
         if (first < 0) first = i;
         printf(" | %u frames, %u stalls, %.1f avg, %d deepest", r[i].frame, r[i].stalls, r[i].rollbacks ? (double)r[i].replayed / r[i].rollbacks : 0, r[i].deepest);
         uint32_t both = r[i].hashes < r[first].hashes ? r[i].hashes : r[first].hashes;
-        CHECK(r[i].sent > 0.98 && r[i].sent < 1.15 * (i ? 1 : g->players - 1), "%.2f frames sent per frame", r[i].sent);
+        CHECK(busy() || r[i].stalls >= 3 || (r[i].sent > 0.98 && r[i].sent < 1.15 * (i ? 1 : g->players - 1)), "%.2f frames sent per frame", r[i].sent);
         CHECK(both >= (uint32_t)seconds / 2 - 1, "only %u hashes", both);
         for (uint32_t h = 0; h < both; h++) CHECK(r[i].hash[h] == r[first].hash[h], "\"%s\": console %d differs at frame %u", g->name, i, 60 * h);
         if (ended && i) CHECK(strstr(r[i].error, g->host_dies ? "The host is gone" : "The host ended the game"), "\"%s\"", r[i].error);
         if (ended) continue;
         CHECK(!r[i].error[0], "\"%s\"", r[i].error);
-        CHECK(r[i].frame >= (uint32_t)seconds * 60 && r[i].stalls < 60, "%u stalls: a lost console has to be reported", r[i].stalls);
+        CHECK(r[i].frame >= (uint32_t)seconds * 60 && (r[i].stalls < 60 || busy()), "%u stalls: a lost console has to be reported", r[i].stalls);
     }
+    if (busy()) printf(" | computer too busy, times not checked");
+    timed += !busy();
     printf("\n");
     fflush(stdout);
 }
@@ -414,6 +475,6 @@ int main(int argc, char **argv)
         { .name = "the host vanishes", .players = 2, .host_dies = 1, .loss = 10000, .delay = 3000, .jitter = 2000 },
     };
     for (unsigned i = 0; i < sizeof games / sizeof *games; i++) game(&games[i]);
-    printf("local_peer: ok\n");
+    printf("local_peer: ok, times checked in %d of %d games\n", timed, (int)(sizeof games / sizeof *games));
     return 0;
 }

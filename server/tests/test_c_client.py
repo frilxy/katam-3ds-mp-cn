@@ -510,7 +510,7 @@ class CClient(unittest.TestCase):
             for c in w.consoles:
                 x = r.random()
                 if r.random() < .04:
-                    c.choose(colour=r.randrange(16))
+                    c.choose(colour=r.randrange(26))
                 if r.random() < .03:
                     c.choose(treasures=r.choice([b"", treasures(*r.sample(range(14), 10))]))
                 if c.state == PLAYING:      # nothing changes in a game, and it is the same for all

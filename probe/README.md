@@ -84,6 +84,9 @@ Define `__ctru_heap_size` or `__ctru_linear_heap_size` to change that.
   Reads past the end of the ROM land in the save area.
 - EWRAM to OAM: Luma's `svcMapProcessMemoryEx` maps heap pages a second time at the GBA address.
   `svcControlMemoryUnsafe` is the fallback.
+- These copies are mapped as shared, not private. The kernel would take private ones off its memory count when the
+  program ends, although it never counted them, and other programs then started with less memory. They are unmapped
+  with `svcControlMemoryUnsafe`, because `svcUnmapProcessMemoryEx` only takes whole blocks of joined copies.
 - Mirrors, because the original game reads them: EWRAM 64 times over 02000000-02FFFFFF, IWRAM 512
   times over 03000000-03FFFFFF, the upper 32 KB of VRAM again at 06018000. The same heap pages are
   mapped again, so this costs no memory of the app. Left out: VRAM above 06020000, and I/O, palette

@@ -56,6 +56,8 @@ void wipe(int tex, Box b); // to see-through
 void blit(int tex, const Pic *p, Box from, int x, int y, const uint16_t *pal);
 void to_tiles(uint8_t *to, const Pic *p);
 void lay_tiles(int tex, Box b, const uint8_t *px, const uint16_t pal[16]);
+// The same with colours for each row, and the row of a pixel by its x + y, counted from the corner, or from the right corner if turned.
+void lay_tiles_rows(int tex, Box b, const uint8_t *px, const uint16_t (*pal)[16], int rows, const uint8_t *row, bool turned);
 void stretch_bar(int tex, const Pic *p, int cap, int end, int x, int y, int w, const uint16_t *pal);
 void stretch_box(int tex, const Pic *p, int side, int top, int bottom, Box to, const uint16_t *pal);
 
@@ -81,5 +83,8 @@ int font_draw_n(int tex, Font f, int x, int y, const char *s, size_t n, uint16_t
 int font_wrap(int tex, Font f, int x, int y, int width, int pitch, int most, bool centred, const char *s, uint16_t ink); // tex -1: only counts
 typedef void PutDot(int x, int y, uint16_t colour);
 int font_draw_to(PutDot *dot, Font f, int x, int y, const char *s, uint16_t ink, int edge); // outside the menu textures
+// A name in the colour that name_colour() gives: RAINBOW's has one for each letter.
+int font_draw_name(int tex, Font f, int x, int y, const char *name, const uint8_t *rgb, int edge);
+int font_draw_name_to(PutDot *dot, Font f, int x, int y, const char *name, const uint8_t *rgb, int edge);
 void font_big(int tex, int x, int y, int scale, const char *s, uint16_t ink, int edge);
 int font_big_width(int scale, const char *s);

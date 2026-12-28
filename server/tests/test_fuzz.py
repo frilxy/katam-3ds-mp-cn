@@ -70,7 +70,7 @@ class Fuzz(unittest.TestCase):
         elif kind == DROP_ACK:
             body = struct.pack("<IB", game, r.randrange(4))
         elif kind == COLOUR:
-            body = colour_body(self.count_up(), r.randrange(18))
+            body = colour_body(self.count_up(), r.randrange(27))
         elif kind == TREASURES:
             body = treasures_body(self.count_up(), r.choice(
                 [None, bytes(r.getrandbits(8) for _ in range(36))]))

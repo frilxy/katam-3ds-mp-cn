@@ -33,6 +33,7 @@ void ppu_capture_memory(PpuCapture *c, const void *vram, const void *pal, const 
     memcpy(c->pal, pal, sizeof c->pal);
     memcpy(c->oam, oam, sizeof c->oam);
     c->vram = vram;
+    c->sheens = NULL;
 }
 
 void ppu_capture_freeze_vram(PpuCapture *c, void *buf) {
@@ -42,6 +43,7 @@ void ppu_capture_freeze_vram(PpuCapture *c, void *buf) {
 
 int ppu_capture_draw(const PpuCapture *c, PpuFrame *f, PpuWork *w, uint32_t fix, uint16_t *out, size_t stride) {
     ppu_begin(f, c->vram, c->pal, c->oam, fix);
+    if (c->sheens) ppu_begin_sheens(f, c->sheens);
     ppu_work_begin(w, f);
     return ppu_lines(w, f, c->line, 0, PPU_H, out, stride);
 }

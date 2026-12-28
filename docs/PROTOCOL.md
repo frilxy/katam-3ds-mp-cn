@@ -107,13 +107,14 @@ spray paint for their own Kirby.
 
 - treasures is `gTreasures` of the game, byte for byte. Bit n of the u32 at byte 20 is spray paint n, 0..13.
   has_treasures is 0 while the leader has not chosen a save; the 36 bytes are 0 then and mean nothing.
-- colour is 0..13, or 0xFF for the slot's own colour. Two players may have the same one.
+- colour is 0..23, or 0xFF for the slot's own colour. 0..13 are the game's spray paints. 14..23 are extra ones that
+  everybody has from the start, whatever the treasures say and also while no save is chosen. Two players may have the same one.
 - A client sends COLOUR and TREASURES the moment its choice changes, and repeats the latest one every 100 ms until
   LOBBY carries its seq in colour_seq[slot] or treasures_seq[slot]. New values also leave no more often than that.
   seq counts from 1 for every new choice of its kind and skips 0, which means none yet. The server takes only a newer
   seq (as a signed 16 bit difference), so copies and late packets do no harm.
 - The server keeps what each player chose. LOBBY shows the treasures of the leader, and of each player the chosen colour
-  if it is 0..13 and those treasures hold that paint, otherwise 0xFF. If the leader or the leader's save changes, so does this,
+  if it is 14..23, or 0..13 and those treasures hold that paint, otherwise 0xFF. If the leader or the leader's save changes, so does this,
   and a colour that is allowed again comes back. Treasures from another player have no effect until that player leads.
   A slot without a player has colour 0xFF, and whoever comes after starts with 0xFF.
 - A new colour, or new treasures of the leader, go out to everybody in a LOBBY at once. One player causes at most one

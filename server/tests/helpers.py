@@ -70,7 +70,9 @@ def treasures(*paints):
 
 
 def has_paint(treasures, colour):
-    return (treasures is not None and colour < 14
+    if colour >= 14:                    # extra ones, for everybody
+        return colour <= 23
+    return (treasures is not None
             and struct.unpack_from("<I", treasures, 20)[0] >> colour & 1 == 1)
 
 
@@ -126,7 +128,7 @@ class Packet:
                 "<IIB3sI8B", b)
             self.limits, self.colours = rest[:4], rest[4:]
             for i, colour in enumerate(self.colours):
-                assert colour == OWN or (self.mask >> i & 1 and colour < 14)
+                assert colour == OWN or (self.mask >> i & 1 and colour < 24)
             assert pad == bytes(3)
         elif t == INPUT:
             v = struct.unpack_from("<II4IbB", b)

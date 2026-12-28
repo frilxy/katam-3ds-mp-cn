@@ -169,7 +169,7 @@ int kn_client_ping_ms(const kn_client *c, int slot);    /* the same for any play
 /* The leader's treasures, NULL while it has chosen no save. Own choices count at once, here and
  * in the colours. */
 const uint8_t *kn_client_treasures(const kn_client *c);
-/* 0..13 or KN_COLOUR_OWN. In the lobby what the treasures allow now, in the game what START said. */
+/* 0..KN_PAINTS - 1 or KN_COLOUR_OWN. In the lobby what the treasures allow now, in the game what START said. */
 uint8_t kn_client_colour(const kn_client *c, int slot);
 /* Goes up by one whenever the player in that slot chooses another colour, not if the treasures
  * change it or somebody else takes the slot. */

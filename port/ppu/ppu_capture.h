@@ -28,6 +28,7 @@ typedef struct {
     uint16_t pal[512], oam[512];
     const uint8_t *vram;
     int same; // PPU_LINES_*: what the lines after the first hold
+    const PpuSheens *sheens; // of paints that move, or NULL
 } PpuCapture;
 
 enum {

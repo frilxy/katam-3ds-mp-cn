@@ -1,13 +1,29 @@
 #include "nametag.h"
 #include "app.h"
 #include <string.h>
+#ifdef REAL_GAME
+#include "../../port/core/paints.h"
+#else
+#include "../../port/core/paints.inc" // else it is part of the game
+#endif
 
 const uint8_t *name_colour(int slot, uint8_t colour) {
     // The first four are what the slots have without a paint. The dark ones (grey, blue, brown) are lighter than the Kirby.
     static const uint8_t rgb[][3] = {
         {255, 150, 190}, {255, 220, 70}, {255, 95, 80}, {110, 220, 110}, {255, 255, 255}, {150, 150, 160}, {130, 210, 255},
         {110, 150, 255}, {195, 145, 255}, {50, 225, 175}, {255, 160, 50}, {215, 150, 115}, {255, 105, 215}, {205, 205, 215}};
+    if (paint_is_ours(colour)) return kPaintName[colour - PAINT_OURS];
     return rgb[colour < sizeof rgb / sizeof *rgb ? colour : slot & 3];
+}
+
+const uint8_t *name_letter(const uint8_t *rgb, int i, int n) {
+    return rgb == kPaintName[PAINT_RAINBOW - PAINT_OURS] ? paint_letter(i, n) : rgb;
+}
+
+int name_letters(const char *tag) {
+    int n = 0;
+    for (; *tag; tag++) n += *tag != ' ';
+    return n;
 }
 
 bool nametag_valid(const char *tag, const char **why) {

@@ -1,0 +1,29 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+300 SELECT
+301 wait room
+360 UP
+370 LEFT
+390 shot room paints_b_crystal
+400 A
+470 shot room paints_b_sprayed
+480 B
+481 wait lobby
+520 shot lobby paints_b_lobby
+521 wait game
+821 shot game paints_b_game
+831 stats
+990 hold L+R+ZL+ZR+START+SELECT
+994 hold -
+1000 wait left 1
+1030 touch 175 225
+1060 touch 95 145
+1070 wait online
+1110 B
+1117 B
+1120 wait main
+1130 START

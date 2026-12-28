@@ -14,7 +14,10 @@ For every scene in `scenes.json` it fails when
   10 % above its budget,
 - effects or tasks are refused, or memory, sprite memory or a collision list of a room runs out, more often than in the budget,
 - the other players' buttons arrive 8 frames late, are guessed, corrected and replayed, and the confirmed states are not those of the
-  same game without any delay.
+  same game without any delay,
+- in a scene with `"states"` (the opening, 7,120 frames of single play), the library plays any part of the whole recording differently
+  from the node core, by the hashes in the recording. After a wanted change of the game or of the hash make both builds and record it
+  again: `node scenes.js scenes/opening.rec opening 0 1`.
 
 `UPDATE=1` takes what was measured as the new budget. Do that only for a wanted change, and look at `scenes.json` in the diff.
 
@@ -54,7 +57,10 @@ Run it after every change to snapshots, to the lean copies or to what a frame wi
 | `sessions.js` | makes the recordings in `sessions/` again after a change of the game; `wide_core.js` lets the node core play as the console does |
 
 The node core and the game library must come from the same sources, otherwise the state hashes in a new recording do not fit
-(`KATAM_CORE` names another core than build/core). The stored recordings do not depend on that: the test compares the library with itself.
+(`KATAM_CORE` names another core than build/core). The other stored recordings do not depend on that: the test compares the library with itself.
+
+In single play the setting of the picture decides which objects live (`port/core/wide_rule.h`), so a recording with mask 0 fits only the wide
+view, in which `record.js` makes it. With `VIEW=classic` its hashes differ from the first room on. A session is the same in both views.
 
 To store a scene: put the recording into `scenes/`, add a line to `scenes.json` with the frames to time, and run with `UPDATE=1`.
 A recording holds buttons, jumps and small writes to memory, never a save or data of the game.

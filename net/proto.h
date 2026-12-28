@@ -25,7 +25,8 @@ enum {
     KN_KEYS_VALID = 0x03FF,
     KN_PING_UNKNOWN = 0xFFFF,   /* in LOBBY: not measured yet, or nobody there */
     KN_TREASURES_SIZE = 36,     /* the game's gTreasures */
-    KN_PAINTS = 14,             /* colours 0..13 */
+    KN_SAVE_PAINTS = 14,        /* colours 0..13: the game's spray paints, found in the save */
+    KN_PAINTS = 24,             /* all colours; 14..23 are there from the start, for everybody */
     KN_COLOUR_OWN = 0xFF        /* the slot's own colour */
 };
 
@@ -91,7 +92,7 @@ typedef struct {
     kn_tag tags[KN_SLOTS];
     uint16_t ping_ms[KN_SLOTS];     /* round trip between each player and the server, for display only */
     uint32_t desync_frame;          /* 0, or the frame of this game's DESYNC, for who missed it */
-    uint8_t colour[KN_SLOTS];       /* what the treasures allow: 0..13 or KN_COLOUR_OWN */
+    uint8_t colour[KN_SLOTS];       /* what the treasures allow: 0..KN_PAINTS - 1 or KN_COLOUR_OWN */
     uint16_t colour_seq[KN_SLOTS], treasures_seq[KN_SLOTS];     /* the last choice of each player that arrived */
     uint8_t has_treasures;          /* 0: the leader has not chosen a save */
     uint8_t treasures[KN_TREASURES_SIZE];
@@ -154,8 +155,8 @@ size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap);
 /* 1 if the nametag is 1..12 allowed characters with no outer spaces. */
 int kn_tag_valid(const char *text, size_t len);
 
-/* 1 if colour is a spray paint that these treasures hold. */
-int kn_has_paint(const uint8_t treasures[KN_TREASURES_SIZE], uint8_t colour);
+/* 1 if colour is a spray paint that everybody has, or one that these treasures hold. NULL: no save chosen. */
+int kn_has_paint(const uint8_t *treasures, uint8_t colour);
 
 /* CRC-32 as in zlib (Python: zlib.crc32). */
 uint32_t kn_crc32(const uint8_t *data, size_t len);

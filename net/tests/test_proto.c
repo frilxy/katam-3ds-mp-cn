@@ -222,7 +222,9 @@ static void golden(void)
     CHECK(kn_decode(&m, treasures, sizeof treasures) == KN_OK && m.u.treasures.seq == 258 && m.u.treasures.present == 1);
     CHECK(kn_encode(&m, buf, sizeof buf) == sizeof treasures && !memcmp(buf, treasures, sizeof treasures));
     for (int i = 0; i < 256; i++)               /* the paints are the u32 at byte 20: here 0 and 13 */
-        CHECK(kn_has_paint(m.u.treasures.data, (uint8_t)i) == (i == 0 || i == 13), "colour %d", i);
+        CHECK(kn_has_paint(m.u.treasures.data, (uint8_t)i) == (i == 0 || (i >= 13 && i <= 23)), "colour %d", i);
+    for (int i = 0; i < 256; i++)               /* no save chosen */
+        CHECK(kn_has_paint(NULL, (uint8_t)i) == (i >= 14 && i <= 23), "colour %d", i);
     CHECK(kn_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926u);
 
     static const size_t total[KN_TREASURES + 1] = { 0, 128, 22, 86, 145, 20, 20, 24, 0, 36, 40, 20, 0, 0, 21, 32, 60, 17, 0, 19, 55 };
@@ -286,8 +288,8 @@ static void rejects(void)
     m = random_msg(KN_LOBBY, data);
     CHECK(patched(&m, 20, 3) && patched(&m, 21, 16) && patched(&m, 22, 4) && patched(&m, 23, 16));
     CHECK(patched(&m, 24, 13) == KN_ERR_FIELD);
-    CHECK(patched(&m, 88, 14) == KN_ERR_FIELD && patched(&m, 91, 0xFE) == KN_ERR_FIELD);
-    CHECK(patched(&m, 91, 13) == KN_OK && patched(&m, 88, 0xFF) == KN_OK && patched(&m, 108, 2) == KN_ERR_FIELD);
+    CHECK(patched(&m, 88, 24) == KN_ERR_FIELD && patched(&m, 91, 0xFE) == KN_ERR_FIELD);
+    CHECK(patched(&m, 91, 13) == KN_OK && patched(&m, 91, 14) == KN_OK && patched(&m, 91, 23) == KN_OK && patched(&m, 88, 0xFF) == KN_OK && patched(&m, 108, 2) == KN_ERR_FIELD);
     m.u.lobby.present_mask = 1;
     m.u.lobby.tags[0].len = 0;
     CHECK(kn_encode(&m, buf, sizeof buf) == 0);
@@ -315,7 +317,7 @@ static void rejects(void)
     m.u.start.player_mask = 5;
     memcpy(m.u.start.max_rollback, "\1\0\30\0", KN_SLOTS);
     memcpy(m.u.start.colour, "\0\377\15\377", KN_SLOTS);
-    CHECK(patched(&m, 36, 14) == KN_ERR_FIELD && patched(&m, 37, 3) == KN_ERR_FIELD && patched(&m, 38, 0xFF) == KN_OK);
+    CHECK(patched(&m, 36, 24) == KN_ERR_FIELD && patched(&m, 36, 23) == KN_OK && patched(&m, 36, 14) == KN_OK && patched(&m, 37, 3) == KN_ERR_FIELD && patched(&m, 38, 0xFF) == KN_OK);
     CHECK(kn_encode(&m, buf, sizeof buf) && patched(&m, 32, 0) == KN_ERR_FIELD);
     CHECK(patched(&m, 33, 1) == KN_ERR_FIELD && patched(&m, 34, KN_MAX_ROLLBACK + 1) == KN_ERR_FIELD);
     CHECK(patched(&m, 24, 0) == KN_ERR_FIELD && patched(&m, 24, 16) == KN_ERR_FIELD);

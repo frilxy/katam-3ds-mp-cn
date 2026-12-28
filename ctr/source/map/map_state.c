@@ -4,6 +4,7 @@
 // Online, the state may be a guess that is corrected a few frames later. A change is therefore
 // shown only once it has lasted longer than a correction can take.
 #include "map_int.h"
+#include "../../../port/core/paints.h"
 #include <string.h>
 
 enum {
@@ -118,7 +119,7 @@ static KirbyView kirby_now(unsigned slot) {
     k.area = area_of(k.room);
     k.index = k.area >= 1 && k.area <= 9 ? (int16_t)room_find(k.room) : -1;
     if (k.ability > 26) k.ability = 0;
-    if (k.color > 13) k.color = (uint8_t)slot;
+    if (k.color >= PAINT_END) k.color = (uint8_t)slot;
     k.ufo = k.ability == 14 && rd16(p + 0xD4) <= 0x37;
     return k;
 }

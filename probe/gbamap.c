@@ -51,6 +51,7 @@ __attribute__((weak)) u32 __ctru_linear_heap_size = 24 * 1024 * 1024;
 #define SMALL_LIMIT (100 * 1024 * 1024)
 #define SMALL_LINEAR (8 * 1024 * 1024)
 static bool sSmall;
+GbamapMemory gbamap_at_start;
 
 // ROM span + low regions + room for memory the services allocate later.
 #define HEAP_RESERVE (GBAMAP_ROM_SPAN + 0x64000u + 0x200000u)
@@ -101,6 +102,7 @@ void __system_allocateHeaps(void) {
     svcGetResourceLimitLimitValues(&limit, rl, &type, 1);
     svcGetResourceLimitCurrentValues(&used, rl, &type, 1);
     svcCloseHandle(rl);
+    gbamap_at_start = (GbamapMemory){limit, used, osGetMemRegionUsed(MEMREGION_APPLICATION)};
 
     sSmall = limit < SMALL_LIMIT;
     if (sSmall && __ctru_linear_heap_size > SMALL_LINEAR) __ctru_linear_heap_size = SMALL_LINEAR;
@@ -221,10 +223,15 @@ static bool is_free(u32 base, u32 size) {
            mi.base_addr + mi.size - base >= size;
 }
 
+// Flags of svcMapProcessMemoryEx. Not 1, "private": when the program ends, the kernel takes the size of all its private
+// memory off what it has counted for programs (RESLIMIT_COMMIT). It never counted these copies, 32 MB in all, and if the
+// sum is larger than the count it takes off nothing. Then this program's code and stack stayed counted after every run.
+#define MAP_SHARED 0
+
 static bool map_again(u32 base, const void *backing, u32 size, bool known_free, Result *rc) {
     *rc = 0;
     if (!known_free && !is_free(base, size)) return false;
-    *rc = lumaMapProcessMemoryEx(CUR_PROCESS_HANDLE, base, CUR_PROCESS_HANDLE, (u32)backing, size, 1 /* private */);
+    *rc = lumaMapProcessMemoryEx(CUR_PROCESS_HANDLE, base, CUR_PROCESS_HANDLE, (u32)backing, size, MAP_SHARED);
     return R_SUCCEEDED(*rc) && is_mapped(base, size);
 }
 
@@ -295,18 +302,35 @@ static void map_extras(GbamapRoute route, bool zero_page) {
     }
 }
 
-// In one call, or one copy after the other if that does not work.
+// Not with svcUnmapProcessMemoryEx on a console. The kernel joins neighbouring copies into one block, up to 32 MB, and
+// that call only takes whole blocks: it leaves them alone and reports success, or it needs an entry for every copy at
+// once, of which the kernel has 601 for all programs: without a free one it stops the console. This call frees exactly what it is told, and
+// no more than 1 MB at a time needs few entries. Emulators do not have it, but there the other one is exact.
+static bool unmap(u32 base, u32 size) {
+    if (gbamap_is_emulator()) {
+        lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, base, size);
+    } else {
+        for (u32 a = base, end = base + size, n, out; a < end; a += n) {
+            n = SECTION - (a & (SECTION - 1));
+            if (n > end - a) n = end - a;
+            lumaControlMemoryUnsafe(&out, a, n, MEMOP_FREE, 0);
+        }
+    }
+    return is_free(base, size);
+}
+
+// All together, or one copy after the other if that does not work.
 static bool unmap_copies(u32 base, u32 size, u32 unit) {
-    if (R_SUCCEEDED(lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, base, size)) && is_free(base, size)) return true;
+    if (unmap(base, size)) return true;
     for (u32 a = base; a < base + size; a += unit)
-        if (!is_free(a, unit)) lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, a, unit);
+        if (!is_free(a, unit)) unmap(a, unit);
     return is_free(base, size);
 }
 
 // Before unmap_low(): it frees the memory behind the mirrors. Memory that is still
 // mapped somewhere must not be given back, so then it is kept for good.
 static void unmap_extras(void) {
-    if (sZeroPage && R_SUCCEEDED(lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, 0, 0x1000))) free(sZeroPage);
+    if (sZeroPage && unmap(0, 0x1000)) free(sZeroPage);
     sZeroPage = NULL;
     for (int i = NUM_MIRRORS - 1; i >= 0; i--)
         for (int k = 1; k >= 0; k--) {
@@ -322,7 +346,7 @@ static void unmap_low(GbamapRoute route, int count) {
         if (route == GBAMAP_UNSAFE) {
             lumaControlMemoryUnsafe(&out, base, size, MEMOP_FREE, 0);
         } else {
-            if (R_SUCCEEDED(lumaUnmapProcessMemoryEx(CUR_PROCESS_HANDLE, base, size))) free(sBacking[i]);
+            if (unmap(base, size)) free(sBacking[i]);
             sBacking[i] = NULL;
         }
     }
@@ -346,7 +370,7 @@ static bool map_low(GbamapRoute route) {
                 return false;
             }
             rc = lumaMapProcessMemoryEx(CUR_PROCESS_HANDLE, r->base, CUR_PROCESS_HANDLE,
-                                        (u32)sBacking[i], size, 1 /* private */);
+                                        (u32)sBacking[i], size, MAP_SHARED);
         }
         if (R_FAILED(rc) || !is_mapped(r->base, size)) {
             const char *call = route == GBAMAP_UNSAFE ? "svcControlMemoryUnsafe" : "svcMapProcessMemoryEx";

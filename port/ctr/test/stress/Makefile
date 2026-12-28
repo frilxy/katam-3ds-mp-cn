@@ -11,7 +11,8 @@ JOBS ?= 3
 HERE := $(R)/port/ctr/test/stress
 include $(R)/port/core/lean.mk
 export TMPDIR := $(B)/tmp
-export NODE_COMPILE_CACHE= PYTHONDONTWRITEBYTECODE=1
+export NODE_COMPILE_CACHE :=
+export PYTHONDONTWRITEBYTECODE := 1
 $(shell mkdir -p $(B)/tmp)
 T := /opt/devkitpro/devkitARM/bin/arm-none-eabi-
 ARCH := -O2 -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -mword-relocations -std=gnu11

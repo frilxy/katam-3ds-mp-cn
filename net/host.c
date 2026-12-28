@@ -109,7 +109,7 @@ static uint8_t colour_of(const kn_host *h, int i)
         return KN_COLOUR_OWN;
     if (h->state == KN_LOBBY_IN_GAME)
         return h->colours[i];
-    return h->has_treasures && kn_has_paint(h->treasures, h->c[i].colour) ? h->c[i].colour : KN_COLOUR_OWN;
+    return kn_has_paint(h->has_treasures ? h->treasures : NULL, h->c[i].colour) ? h->c[i].colour : KN_COLOUR_OWN;
 }
 
 static void send_lobby(kn_host *h, uint32_t now)

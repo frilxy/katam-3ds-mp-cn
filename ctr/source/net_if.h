@@ -8,6 +8,8 @@
 #define NIF_ROLLBACK_MAX 12
 #define NIF_TREASURES 36    // the game's gTreasures, byte for byte
 #define NIF_OWN_COLOUR 0xFF // the slot's own
+#define NIF_SAVE_PAINTS 14  // colours 0..13: the game's spray paints, found in the save
+#define NIF_PAINTS 24       // all colours; 14..23 are there from the start, for everybody, also without a save
 
 typedef enum {
     NIF_OFF,        // no session
@@ -43,7 +45,7 @@ typedef struct {
     char tag[NIF_TAG_MAX + 1];
     int ping_ms; // round trip between this player and the server or hosting console; -1 = not known yet, or a CPU player
     NifGone gone; // while playing: this player's Kirby is a CPU now (as in NifStats.cpu_mask), and why. LOST: not on purpose
-    uint8_t colour;       // 0..13 or NIF_OWN_COLOUR. In the lobby what the treasures allow now, while playing the one from NifStart
+    uint8_t colour;       // 0..NIF_PAINTS - 1 or NIF_OWN_COLOUR. In the lobby what the treasures allow now, while playing the one from NifStart
     uint8_t colour_picks; // goes up by one, round and round, when this player picks another colour. It stays if the treasures change the
                           // colour or somebody joins. Compare with the last value for the same slot, not with 0
 } NifPlayer;
@@ -64,7 +66,7 @@ typedef struct { // valid once NIF_PLAYING
     const uint8_t *save; // the leader's save, valid until nif_leave()
     size_t save_len;
     uint8_t max_rollback[APP_PLAYERS]; // everybody's limit as told to the others, 0 where nobody plays
-    uint8_t colour[APP_PLAYERS]; // 0..13 or NIF_OWN_COLOUR, the same on every console. Only these count for the game
+    uint8_t colour[APP_PLAYERS]; // 0..NIF_PAINTS - 1 or NIF_OWN_COLOUR, the same on every console. Only these count for the game
 } NifStart;
 
 typedef struct {
@@ -105,7 +107,8 @@ void nif_lobby(NifLobby *out);
 // What this console chooses in the lobby, from nif_connect() on; without effect in a game. Both may be called every frame:
 // only a change is sent, at once, and repeated until it has arrived. nif_connect() forgets them.
 void nif_set_treasures(const uint8_t *treasures); // of the save that this console would host with, NULL = none chosen. Counts while it is the host
-void nif_set_colour(uint8_t colour); // 0..13 or NIF_OWN_COLOUR. Remembered as a wish: shown whenever the host's save has that paint
+void nif_set_colour(uint8_t colour); // 0..NIF_PAINTS - 1 or NIF_OWN_COLOUR. Remembered as a wish: shown whenever the host's save has that
+                                     // paint, 14 and up always
 bool nif_request_start(const uint8_t *save, size_t len); // copied
 bool nif_start_info(NifStart *out);
 const char *nif_last_error(void); // one readable sentence, never NULL

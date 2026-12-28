@@ -9,10 +9,11 @@
 
 Air *air;
 int fake_me, fake_on;
+bool fake_beside;
 struct FakeTrouble trouble;
 struct FakeCalls calls;
 FakeCost cost;
-const FakeCost cost_new = {290, 70, 30, 10000, 900}, cost_old = {1280, 520, 180, 10000, 4000};
+const FakeCost cost_new = {.send = 290, .pull = 70, .empty = 30, .rare_ppm = 10000, .rare = 900}, cost_old = {.send = 1280, .pull = 520, .empty = 180, .rare_ppm = 10000, .rare = 4000};
 static int in_slow, in_quick; // atomic: calls that must never meet
 static __thread uint32_t seed;
 
@@ -50,8 +51,26 @@ void fake_like_consoles(void) {
     air->late_ppm = 10000, air->late_us = 16000;
 }
 
-static void takes(uint32_t us) {
-    if (us) usleep(chance(cost.rare_ppm) ? cost.rare : us);
+static __thread uint64_t too_long; // of the last call, us: the busier this computer is, the longer it sleeps. usys_ticks() leaves it out once
+
+static uint32_t takes(uint32_t us, uint32_t *n) { // n: the calls of this kind, atomic
+    if (!us) return 0;
+    if (cost.exact) {
+        const uint32_t i = __atomic_add_fetch(n, 1, __ATOMIC_RELAXED);
+        us = i % cost.worst_each == 0 ? cost.worst : i % cost.rare_each == 0 ? cost.rare : us;
+    } else if (chance(cost.rare_ppm)) us = cost.rare;
+    usleep(us);
+    return us;
+}
+static void took(uint64_t since, uint32_t us) {
+    uint64_t all = now_us() - since;
+    if (cost.exact) too_long = all > us ? all - us : 0;
+}
+
+static struct { pthread_t t; bool there; int done; void (*run)(void); } th[USYS_THREADS];
+static __thread bool in_thread;
+static void right_thread(void) {
+    MUST(in_thread || !(th[USYS_RADIO].there || (fake_beside && th[USYS_MEASURE].there)));
 }
 
 static void tell_all(int net) {
@@ -201,9 +220,12 @@ UsysResult usys_block(bool block) {
 }
 
 UsysResult usys_send(uint16_t to, const void *data, size_t len) {
+    const uint64_t begun = now_us();
     quick_begin();
     MUST(len && len <= 1478 && !((uintptr_t)data & 3));
-    takes(cost.send);
+    static uint32_t sends;
+    right_thread();
+    uint32_t us = takes(cost.send, &sends);
     UsysResult rc = trouble.send;
     take();
     int net = air->con[fake_me].in;
@@ -223,6 +245,7 @@ UsysResult usys_send(uint16_t to, const void *data, size_t len) {
     }
     give();
     quick_end();
+    took(begun, us);
     return rc;
 }
 
@@ -230,8 +253,11 @@ UsysResult usys_send(uint16_t to, const void *data, size_t len) {
 static bool waiting(void) { return air->con[fake_me].w != air->con[fake_me].r && air->con[fake_me].q[air->con[fake_me].r % AIR_FRAMES].due <= now_us(); }
 
 UsysResult usys_pull(void *buf, size_t cap, size_t *len, uint16_t *from) {
+    const uint64_t begun = now_us();
     quick_begin();
+    static uint32_t pulls, empties;
     *len = 0, *from = 0;
+    right_thread();
     MUST(!((uintptr_t)buf & 3));
     take();
     if (!broken() && waiting()) {
@@ -242,8 +268,9 @@ UsysResult usys_pull(void *buf, size_t cap, size_t *len, uint16_t *from) {
         *from = f->from;
     }
     give();
-    takes(*from ? cost.pull : cost.empty);
+    uint32_t us = *from ? takes(cost.pull, &pulls) : takes(cost.empty, &empties);
     quick_end();
+    took(begun, us);
     return broken();
 }
 // Each frame is news once, as on the console: one that is left lying there does not end a second wait.
@@ -293,7 +320,11 @@ int usys_channel(void) { return 6; }
 // --- Clock and threads ------------------------------------------------------------
 
 const double usys_ticks_per_us = 1;
-uint64_t usys_ticks(void) { return now_us(); }
+uint64_t usys_ticks(void) {
+    uint64_t t = now_us() - too_long;
+    too_long = 0;
+    return t;
+}
 uint32_t usys_ms(void) { return (uint32_t)(now_us() / 1000); }
 void usys_sleep_us(uint32_t us) { usleep(us); }
 
@@ -302,10 +333,10 @@ static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 void usys_lock(void) { pthread_mutex_lock(&lock); }
 void usys_unlock(void) { pthread_mutex_unlock(&lock); }
 
-static struct { pthread_t t; bool there; int done; void (*run)(void); } th[USYS_THREADS];
 static bool signalled;
 static void *start(void *arg) {
     int i = (int)(intptr_t)arg;
+    in_thread = true;
     th[i].run();
     if (trouble.hang_join) usleep((useconds_t)trouble.hang_join * 1000);
     __atomic_store_n(&th[i].done, 1, __ATOMIC_RELEASE);

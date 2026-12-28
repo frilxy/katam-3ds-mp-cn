@@ -1,12 +1,13 @@
 // KatamStartRoom(): the collection room alone. It must be the room that the game shows behind its own title screen and file
 // menu: the same buttons give the same pictures, frame by frame. It ends with B, says which colour was chosen, and leaves
 // the save memory alone. In slots 1 to 3 the Kirby without a paint has the colour it will have in the game.
+// The fifth row is ours: port/core/paint_room.inc.
 //   node room.js
 'use strict';
 const crypto = require('crypto');
 const S = require('./save_format.js');
 const { Core, tasks, fn } = require('./core.js');
-const A = 1, B = 2, START = 8, RIGHT = 16, LEFT = 32, UP = 64, DOWN = 128, OWN = 0xFF;
+const A = 1, B = 2, START = 8, RIGHT = 16, LEFT = 32, UP = 64, DOWN = 128, OWN = 0xFF, OURS = 14;
 const TREASURES = 0x2DE, PAINTS = TREASURES + 20, CHOSEN = 0x0203ADE0, ROOM = 0x02020EE0 + 0x60, COLOUR = 0x0203AD1C;
 let bad = 0;
 const say = (ok, text) => { console.log(ok ? 'ok' : 'FAIL', text); bad += !ok; };
@@ -103,6 +104,23 @@ async function same(what, data) {
         }
         say(shown >= 0 && told >= 0 && told <= shown && spray > 25, `a paint is shown in frame ${shown} and told in frame ${told}, the spray takes ${spray}`);
     }
+    { // The fifth row: ours, 14 to 23, there without any treasure. The first and the last row are next to each other.
+        const c = await alone(new Uint8Array(36), 2), got = [], shown = new Set();
+        ready(c);
+        press(c, UP);
+        for (let i = 0; i < 10; i++, press(c, RIGHT)) {
+            press(c, A, 60);
+            got.push(c.m._KatamRoomColour());
+            const box = paint(c, 11), kirby = paint(c, 10);
+            shown.add(box === kirby ? box : 'not the one in the box');
+        }
+        say(got.join() === '14,15,16,17,18,19,20,21,22,23' && shown.size === 10 && c.u16(CHOSEN) === 23, `the fifth row gives colours ${got}, ${shown.size} different ones, each as shown before`);
+        press(c, DOWN); press(c, A, 60);
+        say(c.m._KatamRoomColour() === OWN, 'from there down to the first field again');
+        const back = await alone(new Uint8Array(36), 1, 20), same = await alone(new Uint8Array(36), 1, 6);
+        for (const x of [back, same]) ready(x), press(x, 0, 20);
+        say(paint(back, 10) === [...shown][6] && paint(same, 10) !== paint(back, 10), 'the room begins with the paint that was chosen');
+    }
     { // any treasures, any buttons
         let x = 5, wrong = 0, left = 0;
         const r = (n) => { x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff; return (x >> 8) % n; }, seen = new Set();
@@ -112,7 +130,7 @@ async function same(what, data) {
                 if (wait-- <= 0) key = [A, A, A, B, START, 4, RIGHT, LEFT, UP, DOWN, 0, 512, 256, 15][r(14)], key = key === B && r(6) ? 0 : key, wait = r(10) + 1;
                 frame(c, wait < 1 ? 0 : key);
                 const k = c.m._KatamRoomColour();
-                wrong += k !== OWN && (k > 13 || !(has[20 + (k >> 3)] >> (k & 7) & 1)), seen.add(k);
+                wrong += k !== OWN && (k > 23 || (k < OURS && !(has[20 + (k >> 3)] >> (k & 7) & 1))), seen.add(k);
             }
             left += c.m._KatamSessionOver(), wrong += Buffer.from(c.bytes('sram')).toString('latin1') !== save;
         }
@@ -120,11 +138,11 @@ async function same(what, data) {
     }
     { // and into the game
         const c = await Core.open(S.image([some])), p = c.m._malloc(4);
-        c.m.HEAPU8.set([OWN, 9, 9, 13], p);
+        c.m.HEAPU8.set([OWN, 9, 23, 13], p);
         c.m._KatamStartSession(7, 1, 5, p);
         for (let i = 0; i < 200; i++) frame(c);
         const colours = [0, 1, 2, 3].map((i) => c.u8(COLOUR + i));
-        say(colours.join() === '255,9,9,13' && c.u16(ROOM) !== 0, `a session with the colours ${colours}`);
+        say(colours.join() === '255,9,23,13' && c.u16(ROOM) !== 0, `a session with the colours ${colours}`);
     }
     process.exit(bad ? 1 : 0);
 })();

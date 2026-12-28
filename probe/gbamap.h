@@ -36,6 +36,11 @@ typedef struct {
     const char *name;
 } GbamapRegion;
 
+// What the kernel said before our heaps were allocated, in bytes: the limit for a program, what it counts
+// against it (RESLIMIT_COMMIT), and what is in use in the APPLICATION region.
+typedef struct { s64 limit, commit; u32 region; } GbamapMemory;
+extern GbamapMemory gbamap_at_start;
+
 #define GBAMAP_NUM_REGIONS 8
 extern const GbamapRegion gbamap_regions[GBAMAP_NUM_REGIONS]; // EWRAM..OAM, ROM, save
 

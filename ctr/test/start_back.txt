@@ -39,7 +39,7 @@
 700 shot game played_after_all
 710 hold ZL+ZR+START+SELECT
 714 hold -
-725 touch door
+725 touch 175 225
 755 touch 95 145
 765 wait saves
 775 B

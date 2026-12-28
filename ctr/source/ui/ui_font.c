@@ -2,6 +2,7 @@
 // player's ROM; the tables only say where a letter stands. Letters that the game does not have are drawn
 // here in the same style. Without a ROM there is one typeface, drawn here too.
 #include "ui_int.h"
+#include "../nametag.h"
 #include <string.h>
 
 // Columns from left to right, bit 0 = top row. Capitals fill rows 0-11, rows 12-15 are below the line.
@@ -282,16 +283,21 @@ int font_width_n(Font f, const char *s, size_t n) {
 
 int font_width(Font f, const char *s) { return font_width_n(f, s, strlen(s)); }
 
-static int draw(PutDot *dot, Box area, Font f, int x, int y, const char *s, size_t n, uint16_t ink, int edge) {
+static int draw(PutDot *dot, Box area, Font f, int x, int y, const char *s, size_t n, uint16_t ink, const uint8_t *rgb, int edge) {
     enum { MAX = 420 };
-    uint16_t body[MAX + 2] = {0};
-    int w = 0;
+    uint16_t body[MAX + 2] = {0}, inks[MAX + 2]; // inks: only with rgb
+    int w = 0, at = 0;
+    const int letters = rgb ? name_letters(s) : 0;
     const int gap = gap_of(f);
     for (; n && *s; s++, n--) {
         uint16_t col[14] = {0};
         int k = columns(f, *s, col);
         if (w + k > MAX) break;
         for (int i = 0; i < k; i++) body[1 + w + i] = col[i];
+        if (rgb && *s != ' ') {
+            const uint8_t *c = name_letter(rgb, at++, letters);
+            for (int i = 0; i < k; i++) inks[1 + w + i] = RGB5(c[0] >> 3, c[1] >> 3, c[2] >> 3);
+        }
         w += k + gap;
     }
     const int from = area.x > x - 1 ? area.x - x + 1 : 0, to = area.x + area.w - x + 1 < w + 1 ? area.x + area.w - x + 1 : w + 1;
@@ -299,7 +305,7 @@ static int draw(PutDot *dot, Box area, Font f, int x, int y, const char *s, size
         uint32_t in = (uint32_t)body[i] << 1, near = in | (uint32_t)body[i + 1] << 1 | (i ? (uint32_t)body[i - 1] << 1 : 0u);
         near |= near << 1 | near >> 1;
         for (int k = 0; k < 18; k++) {
-            if (in >> k & 1) dot(x + i - 1, y + k - 1, ink);
+            if (in >> k & 1) dot(x + i - 1, y + k - 1, rgb ? inks[i] : ink);
             else if (edge >= 0 && near >> k & 1) dot(x + i - 1, y + k - 1, (uint16_t)edge);
         }
     }
@@ -309,16 +315,22 @@ static int draw(PutDot *dot, Box area, Font f, int x, int y, const char *s, size
 static int target;
 static void to_target(int x, int y, uint16_t c) { put(target, x, y, c); }
 
-int font_draw_n(int tex, Font f, int x, int y, const char *s, size_t n, uint16_t ink, int edge) {
+static int draw_in(int tex, Font f, int x, int y, const char *s, size_t n, uint16_t ink, const uint8_t *rgb, int edge) {
     enum { ROWS = 18 }; // from one above y on
     const Box area = draw_cut((Box){x - 1, y - 1, 512, ROWS});
     if (!area.w) return font_width_n(f, s, n);
     target = tex;
-    return draw(to_target, area, f, x, y, s, n, ink, edge);
+    return draw(to_target, area, f, x, y, s, n, ink, rgb, edge);
 }
 
+int font_draw_n(int tex, Font f, int x, int y, const char *s, size_t n, uint16_t ink, int edge) { return draw_in(tex, f, x, y, s, n, ink, NULL, edge); }
+int font_draw_name(int tex, Font f, int x, int y, const char *name, const uint8_t *rgb, int edge) { return draw_in(tex, f, x, y, name, strlen(name), 0, rgb, edge); }
+
 int font_draw_to(PutDot *dot, Font f, int x, int y, const char *s, uint16_t ink, int edge) {
-    return draw(dot, (Box){-512, 0, 1536, 0}, f, x, y, s, strlen(s), ink, edge);
+    return draw(dot, (Box){-512, 0, 1536, 0}, f, x, y, s, strlen(s), ink, NULL, edge);
+}
+int font_draw_name_to(PutDot *dot, Font f, int x, int y, const char *name, const uint8_t *rgb, int edge) {
+    return draw(dot, (Box){-512, 0, 1536, 0}, f, x, y, name, strlen(name), 0, rgb, edge);
 }
 
 int font_draw(int tex, Font f, int x, int y, const char *s, uint16_t ink, int edge) {

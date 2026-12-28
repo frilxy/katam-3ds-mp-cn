@@ -39,7 +39,7 @@ typedef struct {
     bool online;
     bool one_file; // offline: sram holds one game, in its first file. Begins behind the page with the files, and is over
                    // (app_session_over) when the game would go back there or to the title screen
-    const uint8_t *colour; // online: of the Kirby in each slot, 0..13 as the game counts them, or APP_OWN_COLOUR. NULL: their own
+    const uint8_t *colour; // online: of the Kirby in each slot, 0..23 as in port/core/paints.h, or APP_OWN_COLOUR. NULL: their own
     const uint8_t *treasures; // offline: only the collection room, with these APP_TREASURES. It is for local_slot, who has
                               // colour[local_slot], and over (app_session_over) when the player leaves it. See app_room_colour()
 } AppInit;

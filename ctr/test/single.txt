@@ -45,7 +45,7 @@
 4325 stats
 4327 hold ZL+ZR+START+SELECT
 4331 hold -
-4337 touch door
+4337 touch 175 225
 4355 shot paused leave
 4365 touch 95 145
 4425 route route2.txt
@@ -60,7 +60,7 @@
 5564 stats
 5574 hold ZL+ZR+START+SELECT
 5578 hold -
-5604 touch door
+5604 touch 175 225
 5644 touch 95 145
 5684 B
 5714 shot main menu3

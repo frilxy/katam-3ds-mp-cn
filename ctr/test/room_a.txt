@@ -17,15 +17,15 @@
 200 DOWN
 215 A
 290 shot room room_a_paint
-300 hold ZL+ZR+START+SELECT
+300 hold L+R+ZL+ZR+START+SELECT
 304 hold -
 340 shot room room_a_log
-350 hold ZL+ZR+START+SELECT
+350 hold L+R+ZL+ZR+START+SELECT
 354 hold -
 480 B
 481 wait lobby
 530 shot lobby room_a_back
-540 hold ZL+ZR+START+SELECT
+540 hold L+R+ZL+ZR+START+SELECT
 544 hold -
 570 SELECT
 571 wait room
@@ -35,9 +35,9 @@
 1710 START
 1720 wait game
 2020 shot game room_a_game
-2030 hold ZL+ZR+START+SELECT
+2030 hold L+R+ZL+ZR+START+SELECT
 2034 hold -
-2050 touch door
+2050 touch 175 225
 2080 touch 95 145
 2090 wait online
 2150 B

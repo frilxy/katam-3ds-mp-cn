@@ -8,6 +8,7 @@ class Recorder {
     constructor(core, mask, seed, sram, slot = 0) {
         Object.assign(this, { c: core, mask, seed, sram, rows: [], steps: [] });
         if (mask) core.start(mask, slot, seed);
+        else core.m.HEAPU8[core.m._gPortWideView] = 1; // as on the console: outside a session objects live by the picture that is set, in one always by the wide one
     }
     warp(slot, d) { const ok = this.c.m._NodeWarp(slot, ...d); if (ok) this.steps.push(Buffer.from([0, slot, d[0] & 255, d[0] >> 8, d[1], d[2]])); return ok; }
     poke(a, v, bytes = 4) {

@@ -10,5 +10,5 @@
   {"name":"mix","what":"chance: rooms, abilities and doors","from":460,"to":510,"late":[[1,8],[0,12]],"budget":{"frame":6.39,"tick12":13.76,"oldFrame":15.51,"old4":14.98,"full":[0,0,0,0,0]}},
   {"name":"crowd","what":"the fullest collision list of a room, 25 of 31","from":316,"to":370,"late":[[1,8]],"budget":{"frame":5.15,"tick12":11.84,"oldFrame":12.07,"old4":15.11,"full":[0,0,0,0,0]}},
   {"name":"effects","what":"many local effects at once, 22 of 32","from":316,"to":370,"late":[[1,8]],"budget":{"frame":4.41,"tick12":9.88,"oldFrame":9.87,"old4":9.77,"full":[0,0,0,0,0]}},
-  {"name":"opening","what":"the opening, one player","from":1780,"to":1830,"late":[],"budget":{"frame":9.13,"tick12":12.22,"oldFrame":22.56,"old4":7.07,"full":[0,0,0,0,0]}}
+  {"name":"opening","what":"the opening, one player","from":1780,"to":1830,"late":[],"states":true,"budget":{"frame":9.13,"tick12":12.22,"oldFrame":22.56,"old4":7.07,"full":[0,0,0,0,0]}}
 ]

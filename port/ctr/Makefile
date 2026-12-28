@@ -67,7 +67,7 @@ PLAT := $(filter-out $(addprefix $(PORT)/platform/,gba_layout_check.c main.c m4a
 CORE := $(addprefix $(R)/port/core/,katam_hash.c katam_frame.c katam_lean.c)
 SESSION := $(R)/port/core/katam_core.c
 PPU  := $(addprefix $(R)/port/ppu/,ppu_fast.c ppu_capture.c ppu_port.c ppu_bench.c ppu_wide.c ppu_wide_game.c ppu_wide_screens.c \
-          ppu_wide_around.c ppu_screen.c)
+          ppu_wide_around.c ppu_screen.c ppu_paints.c)
 CTR  := $(filter-out %/gameloop.c,$(wildcard $(HERE)/*.c))
 CTRS := $(wildcard $(HERE)/*.s)
 

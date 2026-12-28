@@ -14,7 +14,7 @@
 95 wait game
 685 hold ZL+ZR+START+SELECT
 689 hold -
-700 touch door
+700 touch 175 225
 730 touch 95 145
 740 wait online
 820 B

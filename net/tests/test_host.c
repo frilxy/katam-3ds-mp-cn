@@ -22,7 +22,7 @@ static void on_send(void *user, uint64_t addr, const uint8_t *data, size_t len)
             uint8_t c = m.u.lobby.colour[i];
             if (c == KN_COLOUR_OWN) continue;
             colours_out++;
-            CHECK((m.u.lobby.present_mask >> i & 1) && m.u.lobby.has_treasures && kn_has_paint(m.u.lobby.treasures, c));
+            CHECK((m.u.lobby.present_mask >> i & 1) && (c < 14 ? m.u.lobby.has_treasures && (m.u.lobby.treasures[20 + c / 8] >> c % 8 & 1) : c < 24));
         }
     if (m.type == KN_START) {
         static kn_msg first;
@@ -86,7 +86,7 @@ static size_t valid(uint8_t *out, int s)
     case 9:
         m.type = KN_COLOUR;
         m.u.colour.seq = (uint16_t)(H.c[s].colour_seq + rnd_below(&R, 3));
-        m.u.colour.colour = (uint8_t)(rnd_below(&R, 4) ? rnd_below(&R, 16) : rnd(&R));
+        m.u.colour.colour = (uint8_t)(rnd_below(&R, 4) ? rnd_below(&R, 26) : rnd(&R));
         break;
     case 10:
         m.type = KN_TREASURES;

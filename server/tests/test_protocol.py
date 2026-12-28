@@ -69,7 +69,21 @@ class Choices(Case):
             for colour in range(256):
                 self.b.now += .11
                 out = self.colour(self.b1, n * 256 + colour, colour)
-                self.assertEqual(out[0][0].colours, [OWN, colour if colour in held else OWN, OWN, OWN])
+                self.assertEqual(out[0][0].colours, [OWN, colour if colour in held or 14 <= colour <= 23 else OWN, OWN, OWN])
+
+    def test_extra_paints_need_no_save(self):
+        for n, treasures_ in enumerate((None, bytes(36), None, treasures(1)), 1):
+            self.save(self.a, n, treasures_)
+            for colour in (13, 14, 23, 24, 254, 255):
+                self.b.now += .11
+                out = self.colour(self.b1, n * 256 + colour, colour)
+                self.assertEqual(out[0][0].colours, [OWN, colour if colour in (14, 23) else OWN, OWN, OWN])
+        self.colour(self.b1, 2000, 23)
+        self.colour(self.c, 2000, 1)
+        self.assertEqual(self.lobby().colours, [OWN, 23, 1, OWN])
+        self.save(self.a, 9, None)
+        self.assertEqual(self.lobby().colours, [OWN, 23, OWN, OWN])
+        self.assertEqual({tuple(p.colours) for p in self.start()}, {(OWN, 23, OWN, OWN)})
 
     def test_equal_colours_are_allowed(self):
         self.save(self.a, 1, treasures(7))
