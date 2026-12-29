@@ -12,8 +12,7 @@ This software is built by iterating with Claude Code. I did not write a single l
 
 All of the game's logic comes from **[jiangzhengwenjz/katam](https://github.com/jiangzhengwenjz/katam)**, the
 decompilation of *Kirby & The Amazing Mirror* by jiang and its contributors. Without their work this port would
-not exist. Their code is not copied into this repository: the build takes a fixed version of it and applies
-the patches in `port/patches/`.
+not exist. Their repository is part of this one, with its whole history, in [`decomp/`](decomp/).
 
 ## What is Amazing Mirror 3DS?
 
@@ -22,6 +21,10 @@ for 2 to 4 players. It is not an emulator. Every console runs the whole game, an
 over the network.
 
 **Work in progress.** Version 0.12.4 runs on real consoles, but there is no download yet.
+
+## Discord
+
+Find people to play with, or leave a suggestion: [discord.gg/RMhdr37mXd](https://discord.gg/RMhdr37mXd)
 
 ## Features
 
@@ -47,11 +50,13 @@ You need a 3DS with Luma3DS and your own dump of the USA version of the game.
 ## Game data
 
 The game is not included. The app reads its graphics, music and sounds from your own copy.
+[`decomp/`](decomp/) is the decompilation as its authors publish it.
 
 ## For developers
 
 | Folder | Contents |
 |---|---|
+| [`decomp/`](decomp/README.md) | the katam decompilation, with its history |
 | [`ctr/`](ctr/README.md) | the 3DS app: menus, lobby, touch map, video, sound, saves |
 | [`port/`](port/ctr/README.md) | the game on the 3DS: core, renderer, wide view, diagnostics |
 | [`net/`](net/README.md) | client, session and rollback code |
