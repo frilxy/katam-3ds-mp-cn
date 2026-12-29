@@ -23,7 +23,7 @@ A native port of *Kirby & The Amazing Mirror* (Game Boy Advance, USA) for the Ni
 for 2 to 4 players. It is not an emulator. Every console runs the whole game, and only button presses travel
 over the network.
 
-**Work in progress.** Version 0.12.4 runs on real consoles, but there is no download yet.
+**Work in progress.** Download the [latest release](https://github.com/nyannurs/katam-3ds-mp/releases/latest).
 
 **Discord:** find people to play with, or leave a suggestion, at [discord.gg/RMhdr37mXd](https://discord.gg/RMhdr37mXd).
 
@@ -48,8 +48,9 @@ You need a 3DS with Luma3DS and your own dump of the **USA** version of the game
 
 1. Check your dump. Its SHA-1 is `274b102b6d940f46861a92b4e65f89a51815c12c`.
 2. Copy it to the SD card as `/3ds/katam/katam.gba`.
-3. Install the `.cia` with FBI and start it from the HOME Menu. If the ROM is missing or a different one, the
-   app says so.
+3. Install the `.cia` from the [latest release](https://github.com/nyannurs/katam-3ds-mp/releases/latest) with FBI:
+   scan the QR code there with **Remote Install**, or copy the file to the SD card.
+4. Start it from the HOME Menu. If the ROM is missing or a different one, the app says so.
 
 Sound, menus, buttons and multiplayer: [ctr/README.md](ctr/README.md).
 
