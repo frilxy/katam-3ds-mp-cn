@@ -16,3 +16,11 @@ logs/
 *.cgfx
 *.bnr
 *.cwav
+CLAUDE.md
+.claude/
+port/core/STATUS.md
+port/core/NEXT.md
+/*.png
+*.mp4
+*.wav
+*.kdg
