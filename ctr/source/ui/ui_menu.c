@@ -135,8 +135,9 @@ static void save_edit(UiView *v, const Menu *m) {
     row(v, "COPY", "");
     row(v, "DELETE", "");
     row(v, "BACK", "");
-    v->row[0].dim = v->row[1].dim = !e || e->damaged;
-    save_text(v, e, false);
+    v->row[1].dim = !e || e->damaged;
+    v->row[0].dim = v->row[1].dim || m->saves_for == SAVES_LOBBY; // no keyboard while a session is open
+    save_text(v, e, true);
     if (!m->ask_delete || !e) return;
     char line[sizeof v->question.line];
     if (e->damaged) snprintf(line, sizeof line, "%s", e->name);

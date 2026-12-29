@@ -303,6 +303,8 @@ static unsigned choose(Menu *m, Config *cfg) {
             m->ask_delete = true, m->ask_cursor = 1;
         } else if (!menu_save_by(m, m->save_edit) || menu_save_by(m, m->save_edit)->damaged) {
             return 0; // greyed out
+        } else if (row == 0 && m->saves_for == SAVES_LOBBY) {
+            return 0; // greyed out: the keyboard is a program of its own, and the console leaves the session for it
         } else {
             return row == 0 ? ACT_ASK_NAME : save_do(m, SAVE_COPY);
         }
