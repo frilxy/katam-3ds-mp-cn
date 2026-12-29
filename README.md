@@ -25,9 +25,7 @@ over the network.
 
 **Work in progress.** Version 0.12.4 runs on real consoles, but there is no download yet.
 
-## Discord
-
-Find people to play with, or leave a suggestion: [discord.gg/RMhdr37mXd](https://discord.gg/RMhdr37mXd)
+**Discord:** find people to play with, or leave a suggestion, at [discord.gg/RMhdr37mXd](https://discord.gg/RMhdr37mXd).
 
 ## Features
 
