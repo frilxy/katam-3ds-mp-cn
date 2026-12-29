@@ -532,10 +532,10 @@ static void draw_signs(void) {
         Box c = cell_label(i);
         sprite_draw(rd_anim(labels + 4u * (unsigned)i), pal[0], c, c.x + 24, c.y + 4);
     }
-    for (int a = 1; a <= 9; a++) { // the number at the end of the label, closed on the left
+    for (int a = 1; a <= 9; a++) { // the start of the label and the number at its end, in the middle
         Box from = cell_label(a + 1), to = cell_badge(a);
         for (int y = 0; y < 8; y++)
-            for (int x = 0; x < 11; x++) *texel(to.x + x, to.y + y) = *texel(from.x + (x < 2 ? x + 4 : x + 33), from.y + y);
+            for (int x = 0; x < 11; x++) *texel(to.x + x, to.y + y) = *texel(from.x + x + (x < 3 ? 4 : x < 8 ? 32 : 33), from.y + y);
     }
     for (int fresh = 0; fresh < 2; fresh++) {
         for (int d = 0; d < 8; d++) {

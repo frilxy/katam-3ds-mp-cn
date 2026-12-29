@@ -139,6 +139,22 @@ static int differs(const uint8_t *file, bool world) {
     return bad;
 }
 
+// The number of an area stands in the middle of its badge, with the shadow on its right.
+static void test_badges(void) {
+    use(0);
+    for (int a = 1; a <= 9; a++) {
+        Box c = cell_badge(a);
+        int from = c.w, to = -1;
+        for (int y = 0; y < c.h; y++)
+            for (int x = 0; x < c.w; x++) {
+                if (view_texel(MAP_TEX_ATLAS, c.x + x, c.y + y) != 0xFFFF) continue;
+                if (x < from) from = x;
+                if (x > to) to = x;
+            }
+        CHECK(to >= from && from + to >= c.w - 2 && from + to <= c.w - 1);
+    }
+}
+
 static void test_original(void) {
     int maps_seen = 0, exact = 0, no_map = 0, worlds = 0, tiles = 0;
     for (int s = 0; s < states; s++) {
@@ -1185,6 +1201,7 @@ int main(int argc, char **argv) {
     }
 #ifndef COST_ONLY
     test_original();
+    test_badges();
     test_rooms();
     test_door();
     test_cpu();
