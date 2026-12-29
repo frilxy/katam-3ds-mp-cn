@@ -288,8 +288,9 @@ static void text_box(int t, Box in, const char *s, int most, uint16_t field) {
     font_wrap(t, FONT_TEXT, b.x + PAD, b.y + PAD, b.w - 2 * PAD, LINE, set.lines, true, s, WHITE_);
 }
 
-// Up to four lines in up to three parts, with half a line between two parts, in a window that always has this height.
-enum { PARTS_H = 3 * LINE + INK + 2 * (LINE / 2) + 2 * PAD };
+// Up to four lines in up to three parts, with a gap between two parts, in a window that always has this height:
+// with the bar under it, it is as high as the stage.
+enum { PART_GAP = GAP, PARTS_H = 3 * LINE + INK + 2 * PART_GAP + 2 * PAD };
 static void parts_box(Box b, const char *s) {
     char part[sizeof now.text];
     for (int draw = 0, y = 0; draw < 2; draw++) {
@@ -298,9 +299,9 @@ static void parts_box(Box b, const char *s) {
             snprintf(part, sizeof part, "%.*s", (int)strcspn(p, "\f"), p);
             int h = set_text(part, b.w, PAD, 2).lines * LINE;
             if (draw) font_wrap(TOP, FONT_TEXT, b.x + PAD, y + all, b.w - 2 * PAD, LINE, 2, true, part, WHITE_);
-            all += h + LINE / 2;
+            all += h + PART_GAP;
         }
-        all -= LINE / 2 + LINE - INK;
+        all -= PART_GAP + LINE - INK;
         if (draw) break;
         must_fit(all <= b.h - 2 * PAD, s);
         stretch_box(TOP, &art.box, 10, 14, 6, b, art.box_pal);
