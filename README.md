@@ -14,6 +14,9 @@ All of the game's logic comes from **[jiangzhengwenjz/katam](https://github.com/
 decompilation of *Kirby & The Amazing Mirror* by jiang and its contributors. Without their work this port would
 not exist. Their repository is part of this one, with its whole history, in [`decomp/`](decomp/).
 
+It started from **[katam-port](https://github.com/sh1ftmaker/katam-port)** by sh1ftmaker, which runs the
+decompilation on a PC and in a browser. It is in [`katam-port/`](katam-port/), also with its history.
+
 ## What is Amazing Mirror 3DS?
 
 A native port of *Kirby & The Amazing Mirror* (Game Boy Advance, USA) for the Nintendo 3DS, with online co-op
@@ -50,13 +53,14 @@ You need a 3DS with Luma3DS and your own dump of the USA version of the game.
 ## Game data
 
 The game is not included. The app reads its graphics, music and sounds from your own copy.
-[`decomp/`](decomp/) is the decompilation as its authors publish it.
+[`decomp/`](decomp/) and [`katam-port/`](katam-port/) are those projects as their authors publish them.
 
 ## For developers
 
 | Folder | Contents |
 |---|---|
 | [`decomp/`](decomp/README.md) | the katam decompilation, with its history |
+| [`katam-port/`](katam-port/README.md) | katam-port, with its history and this port's changes |
 | [`ctr/`](ctr/README.md) | the 3DS app: menus, lobby, touch map, video, sound, saves |
 | [`port/`](port/ctr/README.md) | the game on the 3DS: core, renderer, wide view, diagnostics |
 | [`net/`](net/README.md) | client, session and rollback code |
@@ -68,7 +72,7 @@ The game is not included. The app reads its graphics, music and sounds from your
 
 - [katam](https://github.com/jiangzhengwenjz/katam) by jiangzhengwenjz and contributors: the decompilation this
   port is built on.
-- [katam-port](https://github.com/sh1ftmaker/katam-port) by sh1ftmaker: the PC and web port of the
+- [katam-port](https://github.com/sh1ftmaker/katam-port) by sh1ftmaker: the PC and browser port of the
   decompilation that this one started from.
 - [devkitPro](https://devkitpro.org/) and libctru, [makerom](https://github.com/3DSGuy/Project_CTR),
   [bannertool](https://github.com/carstene1ns/3ds-bannertool) and [Azahar](https://github.com/azahar-emu/azahar)
