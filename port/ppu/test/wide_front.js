@@ -14,16 +14,20 @@ const NAMES = ['none', 'Fire', 'Ice', 'Burning', 'Wheel', 'Parasol', 'Cutter', '
 const [mode = 'rooms', ...args] = process.argv.slice(2);
 const total = { frames: 0, over: 0, front: 0, behind: 0, wrong: 0, notWhole: 0 }, bad = [], rooms = new Set();
 
+const SPRITE = 20; // sizeof(PpuWideSprite)
+
 class Watch {
     constructor(c) {
         this.c = c;
         this.info = c.m._malloc(16);
         this.size = c.m._WideTestSceneSize() - 0x6000; // the arena is at the end
-        this.at = this.size - 4 - 256 * 16 - 4;        // sprites, sprite[256], arena_used
+        this.at = this.size - 4 - 256 * SPRITE - 4;        // sprites, sprite[256], arena_used
     }
     sprites() {
         const p = c8(this.c, this.c.m._WideTestScene() + this.at, this.size - this.at);
-        return Buffer.from(p.subarray(0, 4 + 16 * p.readUInt32LE(0)));
+        const n = p.readUInt32LE(0);
+        if (n > 256) throw Error(`${n} sprites: PpuWideSprite is not ${SPRITE} bytes long`);
+        return Buffer.from(p.subarray(0, 4 + SPRITE * n));
     }
     look(what) {
         const { c, info } = this, m = c.m;

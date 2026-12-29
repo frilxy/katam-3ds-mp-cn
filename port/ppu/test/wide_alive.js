@@ -21,11 +21,13 @@ const [mode, ...args] = process.argv.slice(2);
 const KIRBY = 0x02020EE0, LEVEL = 0x02023530, STRIDE = 0x668, W = 400, H = 240, SPEED = 2.5, EDGE = 8, DARK = 8, DEFEATED = 0x8000, LOWEST = 208; // below, the display is left out, and things come out from under it
 const SIZE = [[8, 8], [16, 16], [32, 32], [64, 64], [16, 8], [32, 8], [32, 16], [64, 32], [8, 16], [8, 32], [16, 32], [32, 64]];
 
+const SPRITE = 20; // sizeof(PpuWideSprite)
+
 class Watch {
     constructor(c) {
         this.c = c;
         this.info = c.m._malloc(32);
-        this.at = c.m._WideTestSceneSize() - 0x6000 - 4 - 256 * 16; // scene.sprite
+        this.at = c.m._WideTestSceneSize() - 0x6000 - 4 - 256 * SPRITE; // scene.sprite
         this.ref = new Map(); this.runs = []; this.steps = []; this.ends = []; this.lists = []; this.hides = new Map(); this.hid = []; // hides: the longest of each kind inside
         this.pairs = new Set(); this.frames = 0; this.seen = [0, 0, 0]; // sprites: inside, outside by the game, outside by the wide view
         this.break();
@@ -61,8 +63,9 @@ class Watch {
         const scene = m._WideTestScene(), n = u32[scene + this.at - 4 >> 2], list = [], vram = u32[scene >> 2] + 0x10000;
         m._WideTestDrawn(this.info);
         const vx = m.HEAP32[this.info + 4 >> 2], vy = m.HEAP32[this.info + 8 >> 2];
+        if (n > 256) throw Error(`${n} sprites: PpuWideSprite is not ${SPRITE} bytes long`);
         let g = null, next = 0;
-        for (let i = 0, a = scene + this.at; i < n; i++, a += 16) {
+        for (let i = 0, a = scene + this.at; i < n; i++, a += SPRITE) {
             const x = s16(a), y = s16(a + 2), a0 = u16[a + 4 >> 1], a1 = u16[a + 6 >> 1], a2 = u16[a + 8 >> 1], tiles = u32[a + 12 >> 2];
             const [w, h] = SIZE[(a0 >> 14) * 4 + (a1 >> 14)] || [8, 8], tile = a2 & 0x3FF, size = w * h / 64, pal = a2 >> 12, k = tiles + ':' + (a2 >> 10);
             if (!g || g.k !== k || (tile !== next && !(tile >= g.lo && tile < g.hi)) || x > g.x1 + 8 || x + w < g.x0 - 8 || y > g.y1 + 8 || y + h < g.y0 - 8) {
@@ -349,6 +352,7 @@ const NAMED = {
     'slides NODDY 554': 'two next to each other show the same picture', 'slides BANG_BANG 325': 'stands and counts down, only this test moves it when the picture shakes',
     'slides WADDLE_DOO 212': 'beaten, drifts for a fixed time', 'slides FLAMER 408': 'the same', 'slides SOARAR 525': 'glides on at its own speed',
     'slides HALEY 421': 'several of them, this test goes from one to the next with the same picture',
+    'appears GOAL_GAME_BONUS 982': 'falls in right beside the display and counts as a part of it until then; wide_presents.js looks at all of them',
     'jumps 1UP': 'thrown in, next to the one before',
     'jumps COOKIN 204': 'trembles', 'jumps GLUNK_BULLET': 'a new shot next to the one before or the flash of it, each moves 6 pixels a frame', 'jumps HOT_HEAD': 'flames while it is defeated',
     'slides SHOOTY 220': 'its shots', 'slides SMALL_BUTTON 209': 'stands, only this test moves it when the picture shakes', 'slides BIG_CHEST 209': 'the same', 'slides BRONTO_BURT 503': 'dives',
