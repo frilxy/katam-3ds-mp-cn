@@ -16,6 +16,8 @@
 bool32 PpuWideAround(const struct LevelInfo *level, const u16 *map, int w, int h);
 // The map entry of a tile that is not in the room, 0 where nothing is known.
 u16 PpuWideAroundCell(int x, int y);
+// n of them next to each other, from x on: what PpuWideAroundCell() gives for each.
+void PpuWideAroundCells(int x, int y, int n, u16 *out);
 #ifdef PPU_WIDE_TEST
 // For the tests only. TRUE: what is there is ground or rock. Beside and above the room, and in the room's own outermost
 // tile, which the original never shows; FALSE anywhere else, for plants, water and clouds, and in rooms that the table

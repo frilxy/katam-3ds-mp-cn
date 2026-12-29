@@ -176,6 +176,36 @@ u16 PpuWideAroundCell(int x, int y)
     return at != NULL ? *at : 0;
 }
 
+void PpuWideAroundCells(int x, int y, int n, u16 *out)
+{
+    int i = 0, end;
+
+    if (y < -PPU_AROUND || y >= sKept.h) {
+        memset(out, 0, 2 * n);
+        return;
+    }
+    if (y < OWN) { // one row for all columns
+        const u16 *row = sKept.above[y + PPU_AROUND] + PPU_AROUND;
+
+        for (; i < n && x + i < -PPU_AROUND; i++)
+            out[i] = 0;
+        end = sKept.w + PPU_AROUND - x < n ? sKept.w + PPU_AROUND - x : n;
+        if (end > i) {
+            memcpy(out + i, row + x + i, 2 * (end - i));
+            i = end;
+        }
+        for (; i < n; i++)
+            out[i] = 0;
+        return;
+    }
+    for (; i < n; i++) {
+        int at = x + i;
+
+        out[i] = at < -PPU_AROUND || at >= sKept.w + PPU_AROUND ? 0 : at < OWN ? sKept.beside[0][y][at + PPU_AROUND]
+            : at >= sKept.w - OWN ? sKept.beside[1][y][at - (sKept.w - OWN)] : 0;
+    }
+}
+
 #ifdef PPU_WIDE_TEST
 // A bit for each block, the lowest first: the rows down to the room's row 0, then both ends of the other rows.
 #define EDGE (PPU_AROUND / 2)

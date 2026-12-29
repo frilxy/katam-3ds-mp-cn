@@ -1209,17 +1209,23 @@ static int BuildRoom(const struct View *v)
                 if (cell[col] != PpuWideAroundOwn(sx + col, y, cell[col]))
                     return TROUBLE_ROOM;
 #endif
-            for (col = 0; col < PPU_WIDE_COLS; col++) {
-                int x = sx + col;
+            {
+                // What is beside the room comes a row at a time; only the room's own outermost tiles are asked for one by one.
+                int in0 = y < 0 ? PPU_WIDE_COLS : a > PPU_WIDE_COLS ? PPU_WIDE_COLS : a, in1 = y < 0 || b < in0 ? in0 : b;
 
-                if (col == from && to > from) {
-                    col = to - 1;
-                    continue;
-                }
-                if (y < 0 || x < 0 || x >= w)
-                    cell[col] = PpuWideAroundCell(x, y);
-                else
+                if (in0 > 0)
+                    PpuWideAroundCells(sx, y, in0, cell);
+                if (in1 < PPU_WIDE_COLS)
+                    PpuWideAroundCells(sx + in1, y, PPU_WIDE_COLS - in1, cell + in1);
+                for (col = in0; col < in1; col++) {
+                    int x = sx + col;
+
+                    if (col == from && to > from) {
+                        col = to - 1;
+                        continue;
+                    }
                     cell[col] = gWideTestWorldOnly ? map[y * w + x] : PpuWideAroundOwn(x, y, map[y * w + x]);
+                }
             }
             sScene.room.first[row] = 0;
             sScene.room.end[row] = PPU_WIDE_COLS;
@@ -1506,6 +1512,7 @@ static void BuildFront(const struct View *v)
     const u32 *blank = (const u32 *)(v->c->vram + (cnt >> 2 & 3) * 0x4000 + 0x184 * 32);
     PpuWideTiles *t = &sScene.front;
     int row, col, i, right = (v->w - SCREEN_W + 8) / 16 + ((screen[CHOICES_AT] & 0x3FF) >= CHOICES ? 2 : 0);
+    const int down[2] = { (v->h - SCREEN_H) / 8, (v->h - SCREEN_H) / 16 }, side = (v->w - SCREEN_W) / 8 - 1; // once, not for every cell
     bool32 skip = TRUE;
 
     for (i = 0; i < 8; i++)
@@ -1518,8 +1525,8 @@ static void BuildFront(const struct View *v)
         for (col = 0; col < SCREEN_W / 8; col++) {
             u16 e = screen[row * ROW_CELLS + col];
             bool32 middle = row < 14 || (e & 0x3FF) >= CHOICES;
-            int to = !middle ? col < 19 ? col + 1 : col + (v->w - SCREEN_W) / 8 - 1 : row < 2 ? col : col + right;
-            int at = row + (row < 2 ? 1 : (v->h - SCREEN_H) / (middle ? 16 : 8));
+            int to = !middle ? col < 19 ? col + 1 : col + side : row < 2 ? col : col + right;
+            int at = row + (row < 2 ? 1 : down[middle]);
 
             if (skip && (e & 0x3FF) == 0x184)
                 continue;

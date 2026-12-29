@@ -6,7 +6,8 @@ INLINE void copy_words(Word *o, const uint16_t *from, int n) {
         const Word *s = (const Word *)(const void *)from;
 #ifdef __arm__
         for (; n >= 8; n -= 8)
-            __asm__ volatile("ldmia %0!, {r3, r4, r5, r6, r8, r9, r10, r12}\n\tstmia %1!, {r3, r4, r5, r6, r8, r9, r10, r12}"
+            // The line after next is asked for in time: the Old 3DS has no second cache that would have it.
+            __asm__ volatile("pld [%0, #64]\n\tldmia %0!, {r3, r4, r5, r6, r8, r9, r10, r12}\n\tstmia %1!, {r3, r4, r5, r6, r8, r9, r10, r12}"
                              : "+r"(s), "+r"(o) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
 #endif
         for (; n >= 8; n -= 8, o += 8, s += 8) {

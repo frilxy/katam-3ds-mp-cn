@@ -61,7 +61,7 @@ typedef struct {
 
 // Two pixels at once: for a byte of a tile both colours, for tiles without a transparent pixel. A table
 // is made for a palette that many tiles use, and only for this picture.
-enum { PAIR_SETS = 4, PAIR_TABLES = 12, PAIR_WORTH = 48 };
+enum { PAIR_SETS = 4, PAIR_TABLES = 24, PAIR_WORTH = 48 };
 typedef struct {
     const uint16_t *pal;        // of the layer: as it is, faded or marked
     const uint32_t *table[16];
