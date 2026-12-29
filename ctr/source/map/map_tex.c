@@ -613,6 +613,24 @@ static void draw_door(void) {
                 if (door[y][x] == ink[i].c) atlas_put(b.x + (b.w - wide) / 2 + x, b.y + (b.h - high) / 2 + y, ink[i].bgr);
 }
 
+// A triangle to tap, towards its side of the screen: the blue of the buttons with their white edge. The game's own L and
+// R signs would ask for the shoulder buttons, which do nothing here.
+static void draw_side(bool right) {
+    enum { ROWS = 14, WIDE = 13 }; // the blue: two pixels wider with each row towards the middle
+    const Box c = cell_side(right);
+    clear(c);
+    for (int y = -1; y <= ROWS; y++)
+        for (int x = -1; x <= WIDE; x++) {
+            bool blue = false, near = false;
+            for (int k = 0; k < 9; k++) {
+                const int px = x + k % 3 - 1, py = y + k / 3 - 1, in = py < ROWS - 1 - py ? py : ROWS - 1 - py;
+                const bool on = py >= 0 && py < ROWS && px < WIDE && px >= WIDE - 1 - 2 * in;
+                near |= on, blue |= on && k == 4;
+            }
+            if (near) atlas_put(right ? c.x + c.w - 2 - x : c.x + 1 + x, c.y + 1 + y, blue ? rd16(UI_COLOURS + 6) : 0x7FFF);
+        }
+}
+
 static void draw_signs(void) {
     static const char bend[6][7] = {"######", "#oooo#", "#o####", "#o#   ", "#o#   ", "###   "};
     uint32_t signs = SIGNS + 56u * (rd16(LANGUAGE) % 6u), labels = LABELS + 44u * (rd16(LANGUAGE) % 6u);
@@ -690,8 +708,7 @@ bool tex_init(uint16_t *back_texels, uint16_t *atlas_texels) {
     draw_button(BTN_LEAVE, ""), draw_door();
     draw_treasures();
     clear((Box){0, 176, 96, 16});
-    ui_tiles(cell_side(false), UI_AREA_MAP, 0, 0, UI_TILES, 0x80);
-    ui_tiles(cell_side(true), UI_AREA_MAP, 26, 0, UI_TILES, 0x80);
+    draw_side(false), draw_side(true);
     ui_tiles(cell_title(true), UI_WORLD_MAP, 7, 0, UI_TILES, 0x80);
     title_box[1] = visible(cell_title(true));
     draw_signs();

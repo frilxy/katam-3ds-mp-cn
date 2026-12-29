@@ -111,7 +111,7 @@ Box cell_note(int line);
 enum { BTN_WORLD, BTN_AREA, BTN_ZOOM, BTN_FIND, BTN_LEAVE, BTN_COUNT };
 Box cell_button(int b);
 Box cell_title(bool world);
-Box cell_side(bool right); // the L and R signs
+Box cell_side(bool right); // the triangles to the other areas, at the outer end of their cell
 Box cell_corner(bool chosen); // top left corner of a frame
 #define HEAD_X 16 // origin of a head in its cell
 #define HEAD_Y 20

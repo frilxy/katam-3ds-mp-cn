@@ -81,7 +81,7 @@ have been there, orange if not.
 | drag | moves the map |
 | a room | tells you about it |
 | a name, or your Kirby's head | goes back to you; it also does so by itself after a while |
-| L and R signs | other areas |
+| the triangles at the top | other areas |
 | the door | leaves the game, after a question |
 | WORLD, ZOOM | the whole world, or a smaller scale |
 

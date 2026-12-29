@@ -896,8 +896,8 @@ static void draw_all(void) {
         Box title = cell_title(m.shown.kind == VIEW_WORLD), v = tex_title_box(m.shown.kind == VIEW_WORLD);
         cell_part(title, v.x, v.y, v.w, v.h, MID_X - v.w / 2, (WIN_Y - v.h + 1) / 2, 0);
         if (m.shown.kind == VIEW_AREA && areas_known() > 1) {
-            cell(cell_side(false), 4 - (m.press_time && m.pressed == HIT_LEFT), 2);
-            cell(cell_side(true), 284 + (m.press_time && m.pressed == HIT_RIGHT), 2);
+            cell(cell_side(false), 4 - (m.press_time && m.pressed == HIT_LEFT), (WIN_Y - 16) / 2);
+            cell(cell_side(true), 284 + (m.press_time && m.pressed == HIT_RIGHT), (WIN_Y - 16) / 2);
         }
         if (m.chosen >= 0) draw_note();
         else draw_list();
