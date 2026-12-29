@@ -1,0 +1,1171 @@
+--- a/src/ability_objects.c
++++ b/src/ability_objects.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -405,6 +408,7 @@
+     s16 iVar5, iVar5_2;
+     s16 sVar6;
+     struct Kirby* kirby;
++    struct PortView view;
+ 
+     if (gKirbys[gLocalPlayerId].base.roomId == arg0->base.roomId) {
+         if ((--arg0->base.counter <= 0xb) && !(arg0->base.counter & 1)) {
+@@ -412,11 +416,12 @@
+                 arg0->base.counter = 0x1d;
+             }
+             kirby = &gKirbys[gLocalPlayerId];
++            view = PORT_VIEW_OF(&gCurLevelInfo[PortLevel(kirby->base.unk56)]);
+             switch (arg0->objTemplate->subtype1) {
+             case 0:
+                 iVar5 = arg0->objTemplate->unk20 + ((arg0->base.y >> 8) + arg0->objTemplate->unk1C);
+-                if (iVar5 > (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.y >> 8) + 0xa0) {
+-                    iVar5 = (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.y >> 8) + 0xa0;
++                if (iVar5 > view.y + view.h) {
++                    iVar5 = view.y + view.h;
+                 }
+ #ifndef NONMATCHING
+                 /* PORT: asm barrier removed */
+@@ -424,8 +429,8 @@
+                 sVar6 = iVar5 + ((gUnk_0203AD40 + (gRngVal >> 16)) & 0x1f);
+                 sVar3 = (arg0->base.x >> 8) + arg0->objTemplate->unk1A;
+                 if (arg0->unk85 > 0x1d) {
+-                    if (sVar3 < (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.x >> 8)) {
+-                        sVar3 = arg0->objTemplate->unk1E + sVar3 + -0xf0;
++                    if (sVar3 < view.x) {
++                        sVar3 = arg0->objTemplate->unk1E + sVar3 - view.w;
+                     }
+                     uVar4 = 0x1d;
+                 }
+@@ -437,14 +442,14 @@
+                 break;
+             case 1:
+                 iVar5_2 = (arg0->base.x >> 8) + arg0->objTemplate->unk1A;
+-                if (iVar5_2 < (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.x >> 8)) {
+-                    iVar5_2 = (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.x >> 8);
++                if (iVar5_2 < view.x) {
++                    iVar5_2 = view.x;
+                 }
+                 sVar3 = iVar5_2 - ((gUnk_0203AD40 + (gRngVal >> 16)) & 0x1f);
+                 sVar6 = (arg0->base.y >> 8) + arg0->objTemplate->unk1C;
+                 if (arg0->unk85 > 0x13) {
+-                    if (sVar6 < (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.y >> 8)) {
+-                        sVar6 = arg0->objTemplate->unk20 + sVar6 + -0xa0;
++                    if (sVar6 < view.y) {
++                        sVar6 = arg0->objTemplate->unk20 + sVar6 - view.h;
+                     }
+                     uVar4 = 0x13;
+                 }
+@@ -456,14 +461,14 @@
+                 break;
+             case 2:
+                 iVar5 = (arg0->base.y >> 8) + arg0->objTemplate->unk1C;
+-                if (iVar5 < (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.y >> 8)) {
+-                    iVar5 = (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.y >> 8);
++                if (iVar5 < view.y) {
++                    iVar5 = view.y;
+                 }
+                 sVar6 = iVar5 - ((gUnk_0203AD40 + (gRngVal >> 16)) & 0x1f);
+                 sVar3 = (arg0->base.x >> 8) + arg0->objTemplate->unk1A;
+                 if (arg0->unk85 > 0x1d) {
+-                    if (sVar3 < (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.x >> 8)) {
+-                        sVar3 = arg0->objTemplate->unk1E + sVar3 + -0xf0;
++                    if (sVar3 < view.x) {
++                        sVar3 = arg0->objTemplate->unk1E + sVar3 - view.w;
+                     }
+                     uVar4 = 0x1d;
+                 }
+@@ -475,14 +480,14 @@
+                 break;
+             default:
+                 iVar5_2 = ((arg0->base.x >> 8) + arg0->objTemplate->unk1A) + arg0->objTemplate->unk1E;
+-                if (iVar5_2 > (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.x >> 8) + 0xf0) {
+-                    iVar5_2 = (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.x >> 8) + 0xf0;
++                if (iVar5_2 > view.x + view.w) {
++                    iVar5_2 = view.x + view.w;
+                 }
+                 sVar3 = iVar5_2 + ((gUnk_0203AD40 + (gRngVal >> 16)) & 0x1f);
+                 sVar6 = (arg0->base.y >> 8) + arg0->objTemplate->unk1C;
+                 if (arg0->unk85 > 0x13) {
+-                    if (sVar6 < (gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.y >> 8)) {
+-                        sVar6 = arg0->objTemplate->unk20 + sVar6 + -0xa0;
++                    if (sVar6 < view.y) {
++                        sVar6 = arg0->objTemplate->unk20 + sVar6 - view.h;
+                     }
+                     uVar4 = 0x13;
+                 }
+@@ -575,10 +580,11 @@
+                 KirbySomething(obj);
+             }
+             obj->flags |= 4;
+-            if (obj->x >= gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.x - 0x1c00
+-                && obj->x <= gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.x + 0x10c00
+-                && obj->y >= gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.y - 0x1c00
+-                && obj->y <= gCurLevelInfo[PortLevel(kirby->base.unk56)].viewportPosition.y + 0xbc00) {
++            const struct LevelInfo *level = &gCurLevelInfo[PortLevel(kirby->base.unk56)];
++            if (obj->x >= PORT_LEFT(level) - 0x1c00
++                && obj->x <= PORT_LEFT(level) + PORT_MORE_X(level) * 0x1000 + 0x10c00
++                && obj->y >= PORT_TOP(level) - 0x1c00
++                && obj->y <= PORT_TOP(level) + PORT_MORE_Y(level) * 0x1000 + 0xbc00) {
+                 switch (parent->objTemplate->subtype1) {
+                 case 0:
+                     if ((obj->y >> 8) < obj->unk4) {
+--- a/src/bang_bang.c
++++ b/src/bang_bang.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -87,7 +90,7 @@
+                 arg0->base.xspeed = -arg0->base.xspeed;
+             }
+         }
+-        if (--arg0->base.counter == 0) {
++        if ((PortHere(arg0) ? --arg0->base.counter : (arg0->base.counter = 0xc8)) == 0) {
+             sub_080C7174(arg0);
+         }
+     }
+@@ -503,7 +506,7 @@
+ 
+ static void sub_080C7118(struct Object* arg0) {
+     arg0->base.flags |= 4;
+-    if (--arg0->base.counter == 0) {
++    if ((PortHere(arg0) ? --arg0->base.counter : (arg0->base.counter = 0xc8)) == 0) {
+         sub_080C7174(arg0);
+     }
+ }
+@@ -519,6 +522,7 @@
+ }
+ 
+ static void sub_080C7174(struct Object* arg0) {
++    PortBegin(arg0);
+     ObjectSetFunc(arg0, 2, sub_080C68F8);
+     arg0->kirby3 = FindTargetKirby(&arg0->base);
+     if (arg0->base.x > arg0->kirby3->base.x) {
+--- a/src/bomber.c
++++ b/src/bomber.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -102,6 +105,15 @@
+ static void sub_080C485C(struct Object* arg0) {
+     arg0->base.flags |= 4;
+     if (arg0->objTemplate->subtype1 == 0) {
++        if (!PortHere(arg0)) {
++            arg0->base.xspeed = 0; // stands, as those of subtype 1 do
++            return;
++        }
++        if (PORT_WIDE(&gCurLevelInfo[PortLevel(arg0->base.unk56)]) && arg0->base.xspeed == 0) {
++            arg0->kirby3 = FindTargetKirby(&arg0->base);
++            arg0->base.flags = arg0->base.x > arg0->kirby3->base.x ? arg0->base.flags | 1 : arg0->base.flags & ~1;
++            arg0->base.xspeed = arg0->base.flags & 1 ? -0x4d : 0x4d;
++        }
+         if (arg0->base.unk62 & 1) {
+             arg0->base.flags ^= 1;
+             arg0->base.xspeed = -arg0->base.xspeed;
+@@ -116,6 +128,7 @@
+ }
+ 
+ static void sub_080C48B8(struct Object* arg0) {
++    PortBegin(arg0);
+     ObjectSetFunc(arg0, 1, sub_080C47EC);
+     arg0->base.xspeed = 0;
+     arg0->base.yspeed = 0;
+@@ -128,6 +141,13 @@
+ }
+ 
+ static void sub_080C4900(struct Object* arg0) {
++    if (!PortBegin(arg0)) {
++        arg0->base.yspeed = 0; // hangs where the fall would begin, treading air
++        arg0->unk83 = 0;
++        arg0->base.flags |= 4;
++        return;
++    }
++    arg0->unk83 = 2;
+     if (arg0->base.unk62 & 4) {
+         if (!(arg0->base.flags & 0x1000)) {
+             sub_080C4928(arg0);
+--- a/src/bronto_burt.c
++++ b/src/bronto_burt.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -425,7 +428,8 @@
+         obj->base.x = obj->kirby3->base.x;
+         obj->base.x += (s32)(gUnk_08353A3C[Rand16() & 3]) << 8;
+     }
+-    obj->base.y = gCurLevelInfo[PortLevel(obj->base.unk56)].viewportPosition.y;
++    const struct LevelInfo *level = &gCurLevelInfo[PortLevel(obj->base.unk56)];
++    obj->base.y = PORT_WIDE(level) ? PORT_VIEW(level, level->viewportPosition.x, level->viewportPosition.y).y << 8 : level->viewportPosition.y;
+     obj->base.flags |= 0x140;
+     if (obj->base.x > obj->kirby3->base.x) {
+         obj->base.flags |= 1;
+--- a/src/code_080023A4.c
++++ b/src/code_080023A4.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -5940,16 +5943,17 @@
+ 
+     if (levelInfo->currentRoom != 0xFFFF) {
+         const struct ObjectTemplate *obj = levelInfo->objlistPtr->unk0;
+-
++#define AHEAD(i) PORT_VIEW(&gCurLevelInfo[i], gCurLevelInfo[i].viewportPosition.x + gCurLevelInfo[i].unk1C, gCurLevelInfo[i].viewportPosition.y + gCurLevelInfo[i].unk20)
++        const struct PortView ahead[4] = { AHEAD(0), AHEAD(1), AHEAD(2), AHEAD(3) };
+         s16 stack0[4][2] = {
+-            {((gCurLevelInfo[0].viewportPosition.x  + gCurLevelInfo[0].unk1C) >> 0xC) - 2,
+-             ((gCurLevelInfo[0].viewportPosition.y + gCurLevelInfo[0].unk20) >> 0xC) - 2},
+-            {((gCurLevelInfo[1].viewportPosition.x  + gCurLevelInfo[1].unk1C) >> 0xC) - 2,
+-             ((gCurLevelInfo[1].viewportPosition.y + gCurLevelInfo[1].unk20) >> 0xC) - 2},
+-            {((gCurLevelInfo[2].viewportPosition.x  + gCurLevelInfo[2].unk1C) >> 0xC) - 2,
+-             ((gCurLevelInfo[2].viewportPosition.y + gCurLevelInfo[2].unk20) >> 0xC) - 2},
+-            {((gCurLevelInfo[3].viewportPosition.x  + gCurLevelInfo[3].unk1C) >> 0xC) - 2,
+-             ((gCurLevelInfo[3].viewportPosition.y + gCurLevelInfo[3].unk20) >> 0xC) - 2}
++            {(ahead[0].x >> 4) - 2,
++             (ahead[0].y >> 4) - 2},
++            {(ahead[1].x >> 4) - 2,
++             (ahead[1].y >> 4) - 2},
++            {(ahead[2].x >> 4) - 2,
++             (ahead[2].y >> 4) - 2},
++            {(ahead[3].x >> 4) - 2,
++             (ahead[3].y >> 4) - 2}
+         };
+ 
+         for (; obj->unk1 != 0; obj = (void *) obj + obj->unk1) {
+@@ -5962,12 +5966,12 @@
+ 
+                 unkX = stack0[playerId][0] - 1;
+ 
+-                if (unkX > (obj->x >> 4) || (obj->x >> 4) >= unkX + 0x16)
++                if (unkX > (obj->x >> 4) || (obj->x >> 4) >= unkX + 0x16 + PORT_MORE_X(levelInfo))
+                     continue;
+ 
+                 unkY = stack0[playerId][1] - 1;
+ 
+-                if (unkY > (obj->y >> 4) || (obj->y >> 4) >= unkY + 0x11)
++                if (unkY > (obj->y >> 4) || (obj->y >> 4) >= unkY + 0x11 + PORT_MORE_Y(levelInfo))
+                     continue;
+ 
+                 for (p = 0; p < gNumHumanPlayers; p++) {
+@@ -5980,21 +5984,25 @@
+ 
+                     unkXX = stack0[p][0] + 1;
+ 
+-                    if (unkXX > (obj->x >> 4) || (obj->x >> 4) >= unkXX + 0x11)
++                    if (unkXX > (obj->x >> 4) || (obj->x >> 4) >= unkXX + 0x11 + PORT_MORE_X(&gCurLevelInfo[p]))
+                         continue;
+ 
+                     unkYY = stack0[p][1] + 1;
+ 
+-                    if (unkYY > (obj->y >> 4) || (obj->y >> 4) >= unkYY + 0xC)
++                    if (unkYY > (obj->y >> 4) || (obj->y >> 4) >= unkYY + 0xC + PORT_MORE_Y(&gCurLevelInfo[p]))
+                         continue;
+ 
+                     goto _0800A286;
+                 }
+             }
+ 
++            if (PortHolds(playerId, obj))
++                continue;
+             CreateObject(playerId, obj);
+         _0800A286:;
+         }
++        PortLate(playerId, TRUE);
++        PortMark(playerId, TRUE);
+     }
+ }
+ 
+@@ -6010,7 +6018,7 @@
+     for (; obj->unk1 != 0; obj = (void *) obj + obj->unk1) {
+         if (
+             sub_080027E8(obj->unk2, obj->unk3, levelInfo->unk65E) != 0 ||
+-            arg2[playerId][1] > (obj->y >> 4) || (obj->y >> 4) >= arg2[playerId][1] + 0xE
++            arg2[playerId][1] > (obj->y >> 4) || (obj->y >> 4) >= arg2[playerId][1] + 0xE + PORT_MORE_Y(levelInfo)
+         )
+             continue;
+ 
+@@ -6031,11 +6039,13 @@
+             if (
+                 p != playerId &&
+                 gCurLevelInfo[PortLevel(p)].currentRoom == levelInfo->currentRoom &&
+-                arg2[p][0] + 1 <= (obj->x >> 4) && (obj->x >> 4) < arg2[p][0] + 0x12 &&
+-                arg2[p][1] + 1 <= (obj->y >> 4) && (obj->y >> 4) < arg2[p][1] + 0xD
++                arg2[p][0] + 1 <= (obj->x >> 4) && (obj->x >> 4) < arg2[p][0] + 0x12 + PORT_MORE_X(&gCurLevelInfo[p]) &&
++                arg2[p][1] + 1 <= (obj->y >> 4) && (obj->y >> 4) < arg2[p][1] + 0xD + PORT_MORE_Y(&gCurLevelInfo[p])
+             )
+                 goto _0800A5EA;
+ 
++        if (PortHolds(playerId, obj))
++            continue;
+         var2 = sub_08002958(playerId);
+ 
+         switch (obj->spawnTable) {
+@@ -6070,7 +6080,7 @@
+     for (; obj->unk1 != 0; obj = (void *) obj + obj->unk1) {
+         if (
+             sub_080027E8(obj->unk2, obj->unk3, levelInfo->unk65E) != 0 ||
+-            arg2[playerId][0] > (obj->x >> 4) || (obj->x >> 4) >= arg2[playerId][0] + 0x13
++            arg2[playerId][0] > (obj->x >> 4) || (obj->x >> 4) >= arg2[playerId][0] + 0x13 + PORT_MORE_X(levelInfo)
+         )
+             continue;
+ 
+@@ -6091,11 +6101,13 @@
+             if (
+                 p != playerId &&
+                 gCurLevelInfo[PortLevel(p)].currentRoom == levelInfo->currentRoom &&
+-                arg2[p][0] + 1 <= (obj->x >> 4) && (obj->x >> 4) < arg2[p][0] + 0x12 &&
+-                arg2[p][1] + 1 <= (obj->y >> 4) && (obj->y >> 4) < arg2[p][1] + 0xD
++                arg2[p][0] + 1 <= (obj->x >> 4) && (obj->x >> 4) < arg2[p][0] + 0x12 + PORT_MORE_X(&gCurLevelInfo[p]) &&
++                arg2[p][1] + 1 <= (obj->y >> 4) && (obj->y >> 4) < arg2[p][1] + 0xD + PORT_MORE_Y(&gCurLevelInfo[p])
+             )
+                 goto _0800A5EA;
+ 
++        if (PortHolds(playerId, obj))
++            continue;
+         var2 = sub_08002958(playerId);
+ 
+         switch (obj->spawnTable) {
+@@ -6122,27 +6134,31 @@
+ {
+     struct LevelInfo *levelInfo = gCurLevelInfo + PortLevel(playerId);
+ 
+-    s16 stack0[] = {levelInfo->viewportPosition.x  >> 0xC, levelInfo->viewportPosition.y >> 0xC};
+-    s16 stack4[] = {levelInfo->viewportPositionUnmodified.x >> 0xC, levelInfo->viewportPositionUnmodified.y >> 0xC};
++    const struct PortView now = PORT_VIEW(levelInfo, levelInfo->viewportPosition.x, levelInfo->viewportPosition.y),
++        before = PORT_VIEW(levelInfo, levelInfo->viewportPositionUnmodified.x, levelInfo->viewportPositionUnmodified.y);
++    s16 stack0[] = {now.x >> 4, now.y >> 4};
++    s16 stack4[] = {before.x >> 4, before.y >> 4};
+ 
+     if (stack4[0] < stack0[0])
+-        sub_0800A2B4(playerId, arg1[playerId][0] + 0x13, arg1, 1);
++        sub_0800A2B4(playerId, arg1[playerId][0] + 0x13 + PORT_MORE_X(levelInfo), arg1, 1);
+     else if (stack4[0] > stack0[0])
+         sub_0800A2B4(playerId, arg1[playerId][0], arg1, -1);
+ 
+     if (stack4[1] < stack0[1])
+-        sub_0800A460(playerId, arg1[playerId][1] + 0xE, arg1, 1);
++        sub_0800A460(playerId, arg1[playerId][1] + 0xE + PORT_MORE_Y(levelInfo), arg1, 1);
+     else if (stack4[1] > stack0[1])
+         sub_0800A460(playerId, arg1[playerId][1], arg1, -1);
+ }
+ 
+ void sub_0800A6E8(void)
+ {
++#define NOW(i) PORT_VIEW(&gCurLevelInfo[i], gCurLevelInfo[i].viewportPosition.x, gCurLevelInfo[i].viewportPosition.y)
++    const struct PortView now[4] = { NOW(0), NOW(1), NOW(2), NOW(3) };
+     s16 stack0[][2] = {
+-        {(gCurLevelInfo[0].viewportPosition.x >> 0xc) - 2, (gCurLevelInfo[0].viewportPosition.y >> 0xc) - 2},
+-        {(gCurLevelInfo[1].viewportPosition.x >> 0xc) - 2, (gCurLevelInfo[1].viewportPosition.y >> 0xc) - 2},
+-        {(gCurLevelInfo[2].viewportPosition.x >> 0xc) - 2, (gCurLevelInfo[2].viewportPosition.y >> 0xc) - 2},
+-        {(gCurLevelInfo[3].viewportPosition.x >> 0xc) - 2, (gCurLevelInfo[3].viewportPosition.y >> 0xc) - 2}
++        {(now[0].x >> 4) - 2, (now[0].y >> 4) - 2},
++        {(now[1].x >> 4) - 2, (now[1].y >> 4) - 2},
++        {(now[2].x >> 4) - 2, (now[2].y >> 4) - 2},
++        {(now[3].x >> 4) - 2, (now[3].y >> 4) - 2}
+     };
+ 
+     u8 p;
+@@ -6157,8 +6173,9 @@
+         )
+             CreateLevelObjects(p);
+         else
+-            sub_0800A60C(p, stack0);
++            sub_0800A60C(p, stack0), PortLate(p, FALSE), PortMark(p, FALSE);
+     }
++    PortReturn();
+ }
+ 
+ void sub_0800A820(void)
+--- a/src/code_0806F780.c
++++ b/src/code_0806F780.c
+@@ -1,3 +1,8 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
++struct ObjectBase;
++void PortCollisionAdd(struct ObjectBase *, unsigned room);
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -869,13 +874,7 @@
+             if (a1->unk56 == 0xFF)
+                 temp = 0xFF;
+             if (temp != 0xFF) {
+-                u8 idx;
+-                u32 temp2 = temp * 0x40 + (a1->header.kind - 1) * 0x20;
+-
+-                ++a1; --a1;
+-                idx = gUnk_02022EB0[temp][a1->header.kind - 1]++ + temp2;
+-                gUnk_02022F50[idx] = a1;
+-                gUnk_02022F50[idx + 1] = NULL;
++                PortCollisionAdd(a1, temp);
+             }
+         }
+         sub_0803D9A8(a1);
+@@ -8044,13 +8043,7 @@
+                     u32 temp = objBase->unk56 != 0xFF ? gCurLevelInfo[PortLevel(objBase->unk56)].unk65E : 0xFF;
+ 
+                     if (temp != 0xFF) {
+-                        u8 idx;
+-                        u32 temp2 = temp * 0x40 + (objBase->header.kind - 1) * 0x20;
+-
+-                        ++objBase; --objBase;
+-                        idx = gUnk_02022EB0[temp][objBase->header.kind - 1]++ + temp2;
+-                        gUnk_02022F50[idx] = objBase;
+-                        gUnk_02022F50[idx + 1] = NULL;
++                        PortCollisionAdd(objBase, temp);
+                     }
+                 }
+             }
+@@ -8079,6 +8072,8 @@
+     struct Task *t = TaskCreate(sub_08083B04, sizeof(struct ObjectBase), 0x3500, TASK_USE_IWRAM, NULL);
+     struct ObjectBase *objBase = TaskGetStructPtr(t);
+     s32 v8, v9;
++    const struct LevelInfo *level;
++    struct PortView view;
+ 
+     ClearObjectBase(objBase);
+     objBase->header.kind = 2;
+@@ -8105,13 +8100,15 @@
+     ObjectBaseInitSprite(objBase, &objBase->sprite, (kirby2->base.unk56 << 0xB) + 0x6010400, 0x209, 0, 8);
+     objBase->sprite.palId = kirby2->base.unk56 + 4;
+     objBase->unk74 = &kirby2->base;
++    level = &gCurLevelInfo[PortLevel(objBase->unk56)];
++    view = PORT_VIEW_OF(level);
+     v8 = gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.x;
+     objBase->x = v8 + 0x7800; // dead code
+     v9 = gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.y;
+-    objBase->x = v8 - 0x2C00;
+-    objBase->y = v9 + 0xA000;
+-    objBase->yspeed = 0x3D0;
+-    objBase->xspeed = 0x7D0;
++    objBase->x = PORT_LEFT(level) - 0x2C00;
++    objBase->y = PORT_TOP(level) + view.h * 0x100;
++    objBase->yspeed = 0x3D0 * view.h / 160;
++    objBase->xspeed = 0x7D0 * (view.w + 57) / 297;
+     if (gLocalPlayerId == kirby->base.unk56) {
+         sub_080860A8(objBase, gUnk_08350E1C);
+         RequestScreenShake(1, objBase);
+@@ -8129,6 +8126,9 @@
+         objBase->roomId = 0xFFFF;
+     }
+     if (!ObjectPreUpdate(objBase)) {
++        const struct LevelInfo *level = &gCurLevelInfo[PortLevel(objBase->unk56)];
++        const struct PortView view = PORT_VIEW_OF(level);
++
+         if (objBase->counter == 38) {
+             s32 a, b;
+ 
+@@ -8136,10 +8136,10 @@
+             a = gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.x;
+             objBase->x = a + 0x7800; // dead code
+             b = gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.y;
+-            objBase->x = a + 0x11C00;
+-            objBase->y = b + 0xA000;
+-            objBase->yspeed = 0x3D0;
+-            objBase->xspeed = -0x7D0;
++            objBase->x = PORT_LEFT(level) + view.w * 0x100 + 0x2C00;
++            objBase->y = PORT_TOP(level) + view.h * 0x100;
++            objBase->yspeed = 0x3D0 * view.h / 160;
++            objBase->xspeed = -(0x7D0 * (view.w + 57) / 297);
+             objBase->flags &= ~0x40000;
+             if (gLocalPlayerId == kirby->base.unk56) {
+                 sub_080860A8(objBase, gUnk_08350E1C);
+@@ -8154,10 +8154,10 @@
+             a = gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.x;
+             objBase->x = a + 0x7800; // dead code
+             b = gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.y;
+-            objBase->y = b + 0x5000;
+-            objBase->x = a - 0x2C00;
++            objBase->y = PORT_TOP(level) + view.h * 0x80;
++            objBase->x = PORT_LEFT(level) - 0x2C00;
+             objBase->yspeed = 0;
+-            objBase->xspeed = 0x600;
++            objBase->xspeed = 0x600 * (view.w + 57) / 297;
+             objBase->flags &= ~0x40000;
+             objBase->unk68 |= 0x30002003;
+             objBase->unk63 = 0x16;
+@@ -8171,7 +8171,10 @@
+             return;
+         }
+         ++objBase->counter;
+-        sub_0803E2B0(objBase, -0x28, -((objBase->y - gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.y) >> 8), 0, (gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.y - ({objBase->y - 0xA000;})) >> 8);
++        if (PORT_WIDE(level)) // a side of the box ends at 127
++            sub_0803E2B0(objBase, -0x28, -min((objBase->y >> 8) - view.y, 127), 0, max(min(view.y + view.h - (objBase->y >> 8), 127), 0));
++        else
++            sub_0803E2B0(objBase, -0x28, -((objBase->y - gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.y) >> 8), 0, (gCurLevelInfo[PortLevel(objBase->unk56)].viewportPosition.y - ({objBase->y - 0xA000;})) >> 8);
+         if (!(objBase->flags & 0x800)) {
+             objBase->x += objBase->xspeed;
+             objBase->y -= objBase->yspeed;
+--- a/src/cutscene_trigger.c
++++ b/src/cutscene_trigger.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -916,6 +919,16 @@
+     trigger->unkB8->y += trigger->unkC6;
+     if (trigger->unkB8->y <= -0x4000)
+         trigger->obj.unk78 = sub_08023054;
++}
++
++// The original lets him wait just outside its own view for these 60 frames and then walk in. In the wide picture he waits
++// further out and walks through them, so that he passes the old place when the original starts him.
++static void PortComeIn(struct CutsceneTrigger5 *trigger, s32 step)
++{
++    if (!PORT_WIDE(&gCurLevelInfo[gLocalPlayerId]))
++        return;
++    trigger->unkBC->x += step;
++    trigger->unkC0->x += step;
+ }
+ 
+ static void sub_08022174(struct CutsceneTrigger5 *trigger)
+@@ -948,6 +961,7 @@
+     trigger2->unkC0->x = 0xB800;
+     trigger2->unkC0->y = 0x11C00;
+     trigger2->unkC0->flags ^= 1;
++    PortComeIn(trigger, -60 * 0x200);
+     for (i = 0; i < 4; i++)
+     {
+         struct Kirby *kirby = &gKirbys[i];
+@@ -1450,16 +1464,29 @@
+ {
+     if (++trigger->unkC8 > 9)
+         trigger->obj.unk78 = sub_08022090;
++}
++
++// The original stops him outside its own view. In the wide picture he flies on until he is gone.
++static void PortFlyOn(struct CutsceneTrigger4 *trigger)
++{
++    if (!PORT_WIDE(&gCurLevelInfo[gLocalPlayerId]))
++        return;
++    trigger->unkB4->x += trigger->unkC4;
++    trigger->unkB4->y += trigger->unkC6;
++    trigger->unkB8->x += trigger->unkC4;
++    trigger->unkB8->y += trigger->unkC6;
+ }
+ 
+ static void sub_08023054(struct CutsceneTrigger4 *trigger)
+ {
++    PortFlyOn(trigger);
+     trigger->unkC8 = 0;
+     trigger->obj.unk78 = sub_08023068;
+ }
+ 
+ static void sub_08023068(struct CutsceneTrigger4 *trigger)
+ {
++    PortFlyOn(trigger);
+     if (++trigger->unkC8 > 0x3B)
+     {
+         m4aSongNumStart(gRoomProps[0x323].songIdx);
+@@ -1559,6 +1586,7 @@
+ 
+ static void sub_0802327C(struct CutsceneTrigger5 *trigger)
+ {
++    PortComeIn(trigger, 0x200);
+     if (++trigger->unkB4 > 0x3B)
+         trigger->obj.unk78 = sub_080232A0;
+ }
+--- a/src/foley.c
++++ b/src/foley.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -77,7 +80,9 @@
+ 
+ static void sub_080C066C(struct Object *r4) {
+     r4->base.flags |= 4;
+-    if (r4->objTemplate->subtype1 > 1) {
++    if (r4->objTemplate->subtype1 > 1 && !PortBegin(r4))
++        r4->base.xspeed = r4->base.yspeed = 0;
++    else if (r4->objTemplate->subtype1 > 1) {
+         if (!r4->unk9E) {
+             ++r4->unk9F;
+             if (!gUnk_08354EEC[r4->unk9F].unk8)
+@@ -156,6 +161,11 @@
+                 r4->base.xspeed = -r4->base.xspeed;
+         }
+     }
++    if (!PortHere(r4)) {
++        r4->base.counter = 0; // looks for its Kirby as if it began now
++        r4->kirby3 = FindTargetKirby(&r4->base);
++        return;
++    }
+     if ((r4->base.counter & 0xF) == 0xF)
+         r4->kirby3 = sub_0803D5CC(&r4->base);
+     if (abs(r4->kirby3->base.x - r4->base.x) < 0x2800)
+--- a/src/gobbler.c
++++ b/src/gobbler.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -495,18 +498,18 @@
+         }
+         if (gobbler->obj.base.flags & 1)
+         {
+-            if (gobbler->obj.base.x <= -0x2800)
+-            {
+-                gobbler->obj.base.x = -0x2800;
++            if (gobbler->obj.base.x <= PORT_SIDE(gobbler, 0, -0x2800))
++            {
++                gobbler->obj.base.x = PORT_SIDE(gobbler, 0, -0x2800);
+                 gobbler->obj.base.y = 0x10000;
+                 sub_080E7BCC(gobbler);
+             }
+         }
+         else
+         {
+-            if (gobbler->obj.base.x >= 0x12800)
+-            {
+-                gobbler->obj.base.x = 0x12800;
++            if (gobbler->obj.base.x >= PORT_SIDE(gobbler, 1, 0x12800))
++            {
++                gobbler->obj.base.x = PORT_SIDE(gobbler, 1, 0x12800);
+                 gobbler->obj.base.y = 0x10000;
+                 sub_080E7BCC(gobbler);
+             }
+@@ -539,18 +542,18 @@
+         }
+         if (gobbler->obj.base.flags & 1)
+         {
+-            if (gobbler->obj.base.x <= -0x2800)
+-            {
+-                gobbler->obj.base.x = -0x2800;
++            if (gobbler->obj.base.x <= PORT_SIDE(gobbler, 0, -0x2800))
++            {
++                gobbler->obj.base.x = PORT_SIDE(gobbler, 0, -0x2800);
+                 gobbler->obj.base.y = 0x10000;
+                 sub_080E498C(gobbler);
+             }
+         }
+         else
+         {
+-            if (gobbler->obj.base.x >= 0x12800)
+-            {
+-                gobbler->obj.base.x = 0x12800;
++            if (gobbler->obj.base.x >= PORT_SIDE(gobbler, 1, 0x12800))
++            {
++                gobbler->obj.base.x = PORT_SIDE(gobbler, 1, 0x12800);
+                 gobbler->obj.base.y = 0x10000;
+                 sub_080E498C(gobbler);
+             }
+@@ -585,7 +588,7 @@
+     gobbler->obj.base.flags &= ~2;
+     gobbler->obj.base.flags ^= 1;
+     gobbler->obj.base.y = (Rand16() & 0x1F) + 0xF000;
+-    gobbler->obj.unk9F = 0x12;
++    gobbler->obj.unk9F = PORT_WIDE(&gCurLevelInfo[PortLevel(gobbler->obj.base.unk56)]) ? 1 : 0x12;
+     PlaySfx(&gobbler->obj.base, SE_WATER_SPLASH);
+ }
+ 
+@@ -2537,7 +2540,7 @@
+     gobbler->obj.base.yspeed = 0;
+     gobbler->obj.base.flags &= ~2;
+     gobbler->obj.base.flags ^= 1;
+-    gobbler->obj.unk9F = 0x12;
++    gobbler->obj.unk9F = PORT_WIDE(&gCurLevelInfo[PortLevel(gobbler->obj.base.unk56)]) ? 1 : 0x12;
+ }
+ 
+ static void sub_080E7C00(struct Gobbler *gobbler)
+--- a/src/hud.c
++++ b/src/hud.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -1053,8 +1056,8 @@
+     }
+     // The clearing block is written out in both arms, as in the original (the copies are cross-jumped).
+     if (ObjType38To52(tracked)) {
+-        if (abs(gCurLevelInfo[gLocalPlayerId].viewportPosition.x + 0x7800 - tracked->base.x) > 0xF000
+-            || abs(gCurLevelInfo[gLocalPlayerId].viewportPosition.y + 0x5000 - tracked->base.y) > 0xC800) {
++        if (abs(PORT_MIDDLE(x, w) - tracked->base.x) > 0xF000 + PORT_MORE_X(&gCurLevelInfo[gLocalPlayerId]) * 0x800
++            || abs(PORT_MIDDLE(y, h) - tracked->base.y) > 0xC800 + PORT_MORE_Y(&gCurLevelInfo[gLocalPlayerId]) * 0x800) {
+             CpuFill16(0, BG_CHAR_ADDR(1) + TILE_OFFSET_4BPP(0x1BD), TILE_SIZE_4BPP * 8);
+             hud->unk9 = 0;
+             hud->unkA = 0;
+@@ -1062,8 +1065,8 @@
+             hud->unk1C = NULL;
+         }
+     } else {
+-        if (abs(gCurLevelInfo[gLocalPlayerId].viewportPosition.x + 0x7800 - tracked->base.x) > 0xA800
+-            || abs(gCurLevelInfo[gLocalPlayerId].viewportPosition.y + 0x5000 - tracked->base.y) > 0x8000) {
++        if (abs(PORT_MIDDLE(x, w) - tracked->base.x) > 0xA800 + PORT_MORE_X(&gCurLevelInfo[gLocalPlayerId]) * 0x800
++            || abs(PORT_MIDDLE(y, h) - tracked->base.y) > 0x8000 + PORT_MORE_Y(&gCurLevelInfo[gLocalPlayerId]) * 0x800) {
+             CpuFill16(0, BG_CHAR_ADDR(1) + TILE_OFFSET_4BPP(0x1BD), TILE_SIZE_4BPP * 8);
+             hud->unk9 = 0;
+             hud->unkA = 0;
+--- a/src/kirby.c
++++ b/src/kirby.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -5731,6 +5734,7 @@
+ {
+     u16 i = 0;
+     s16 sb, r8;
++    bool8 out = FALSE;
+     struct LevelInfo *li;
+     struct ObjectTemplate *r2;
+ 
+@@ -5744,39 +5748,46 @@
+         || ip->base.x <= gCurLevelInfo[PortLevel(ip->base.unk56)].levelMinPosition.x - 0x4000
+         || ip->base.y >= gCurLevelInfo[PortLevel(ip->base.unk56)].levelMaxPosition.y + 0x4000
+         || ip->base.y <= gCurLevelInfo[PortLevel(ip->base.unk56)].levelMinPosition.y - 0x4000)
+-        return TRUE;
++    {
++        // What falls out of a room ends where it always did.
++        if (!PORT_WIDE(&gCurLevelInfo[PortLevel(ip->base.unk56)])
++            || ip->base.y >= gCurLevelInfo[PortLevel(ip->base.unk56)].levelMaxPosition.y + 0x4000)
++            return TRUE;
++        out = TRUE;
++    }
+     for (; i < gNumKirbys; ++i)
+     {
+         li = &gCurLevelInfo[i];
+         if (ip->base.roomId == li->currentRoom)
+         {
++            const struct PortView view = PORT_VIEW(li, li->viewportPosition.x, li->viewportPosition.y);
+             s32 a, b, c, d, e, f;
+ 
+-            c = sb - 120;
+-            d = li->viewportPosition.x >> 8;
++            c = sb - view.w / 2;
++            d = view.x;
+             a = abs(c - d);
+-            if (a <= 168)
++            if (a <= view.w / 2 + 48)
+             {
+-                e = r8 - 80;
+-                f = li->viewportPosition.y >> 8;
++                e = r8 - view.h / 2;
++                f = view.y;
+                 b = abs(e - f);
+-                if (b <= 128)
++                if (b <= view.h / 2 + 48)
+                     return FALSE;
+             }
+-            if (ip->base.unkC & 0x100)
++            if (ip->base.unkC & 0x100 && !out)
+             {
+                 s32 a, b, c, d, e, f;
+ 
+                 r2 = ip->objTemplate;
+-                c = r2->x - 120;
+-                d = li->viewportPosition.x >> 8;
++                c = r2->x - view.w / 2;
++                d = view.x;
+                 a = abs(c - d);
+-                if (a <= 168)
++                if (a <= view.w / 2 + 48)
+                 {
+-                    e = r2->y - 80;
+-                    f = li->viewportPosition.y >> 8;
++                    e = r2->y - view.h / 2;
++                    f = view.y;
+                     b = abs(e - f);
+-                    if (b <= 128)
++                    if (b <= view.h / 2 + 48)
+                         return FALSE;
+                 }
+             }
+@@ -5801,16 +5812,17 @@
+         li = &gCurLevelInfo[i];
+         if (r1->roomId == li->currentRoom)
+         {
++            const struct PortView view = PORT_VIEW(li, li->viewportPosition.x, li->viewportPosition.y);
+             s32 a, b, c, d, e, f;
+ 
+-            c = r5 - 120;
+-            d = li->viewportPosition.x >> 8;
++            c = r5 - view.w / 2;
++            d = view.x;
+             a = abs(c - d);
+-            if (a > 168) continue;
+-            e = r3 - 80;
+-            f = li->viewportPosition.y >> 8;
++            if (a > view.w / 2 + 48) continue;
++            e = r3 - view.h / 2;
++            f = view.y;
+             b = abs(e - f);
+-            if (b > 128) continue;
++            if (b > view.h / 2 + 48) continue;
+             return FALSE;
+         }
+     }
+@@ -5832,16 +5844,17 @@
+         li = &gCurLevelInfo[i];
+         if (r1->roomId == li->currentRoom)
+         {
++            const struct PortView view = PORT_VIEW(li, li->viewportPosition.x, li->viewportPosition.y);
+             s32 a, b, c, d, e, f;
+ 
+-            c = r5 - 120;
+-            d = li->viewportPosition.x >> 8;
++            c = r5 - view.w / 2;
++            d = view.x;
+             a = abs(c - d);
+-            if (a > 168) continue;
+-            e = r3 - 80;
+-            f = li->viewportPosition.y >> 8;
++            if (a > view.w / 2 + 48) continue;
++            e = r3 - view.h / 2;
++            f = view.y;
+             b = abs(e - f);
+-            if (b > 128) continue;
++            if (b > view.h / 2 + 48) continue;
+             return FALSE;
+         }
+     }
+--- a/src/level.c
++++ b/src/level.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -177,6 +180,8 @@
+         else
+             CpuFill16(0xFFFF, levelInfo->unk180 + 2, sizeof(struct RoomTiledBG));
+ 
++        PORT_WIDE(levelInfo) = gPortSession || gPortWideView;
++        PORT_HELD(levelInfo) = 0;
+         levelInfo->roomWidth = levelInfo->unk180[0].width * 8;
+         levelInfo->roomHeight = levelInfo->unk180[0].height * 8;
+         levelInfo->levelMinPosition.x = 0x800;
+--- a/src/mirra.c
++++ b/src/mirra.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -61,7 +64,7 @@
+ 
+ static void sub_080B10A8(struct Object* arg0) {
+     arg0->base.flags |= 4;
+-    if (sub_08070504(&arg0->base)) {
++    if (PortHere(arg0) && sub_08070504(&arg0->base)) {
+         sub_080B1218(arg0);
+     }
+     else {
+--- a/src/object.c
++++ b/src/object.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -246,6 +249,21 @@
+                     SetPointerSomething(&obj->base);
+                     sub_0809D7C8(obj);
+                     return;
++                }
++                // Some begin only when the original would have created them.
++                {
++                    bool32 waits = PortWaits(obj);
++                    s16 xspeed = obj->base.xspeed, yspeed = obj->base.yspeed;
++
++                    if (waits) {
++                        obj->base.flags |= 4;
++                        obj->base.xspeed = obj->base.yspeed = 0;
++                        SetPointerSomething(&obj->base);
++                        sub_0809A7A4();
++                        obj->base.xspeed = xspeed;
++                        obj->base.yspeed = yspeed;
++                        return;
++                    }
+                 }
+                 if (!(obj->base.flags & 0x40)) {
+                     sub_0809A990();
+--- a/src/object_collision.c
++++ b/src/object_collision.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -627,7 +630,7 @@
+                         goto endObjectLoop;
+ 
+                     while (1) {
+-                        if (listedObject->flags & mask)
++                        if (listedObject->flags & mask || PortApart(*slot, other))
+                             goto nextObject;
+                         if (listedObject->flags & 1)
+                             bx = (listedObject->x >> 8) + (-listedObject->unk38 - listedObject->unk3A * 2);
+@@ -635,8 +638,8 @@
+                             bx = (listedObject->x >> 8) + listedObject->unk38;
+                         by = (other->y >> 8) + other->unk39;
+                         if (((*slot)->unk3A != 0 && (*slot)->unk3B != 0
+-                                && COLLISION_AXIS_OVERLAP(ax, (*slot)->unk3A * 2, bx, other->unk3A * 2)
+-                                && COLLISION_AXIS_OVERLAP(ay, (*slot)->unk3B * 2, by, other->unk3B * 2))
++                                && PortReach(*slot, other, COLLISION_AXIS_OVERLAP(ax, (*slot)->unk3A * 2, bx, other->unk3A * 2)
++                                    && COLLISION_AXIS_OVERLAP(ay, (*slot)->unk3B * 2, by, other->unk3B * 2)))
+                             || ((*slot)->sprite.unk20[0].unk0 == 0
+                                 && COLLISION_AXIS_OVERLAP(((*slot)->x >> 8) + (*slot)->sprite.unk20[0].unk4,
+                                     (*slot)->sprite.unk20[0].unk6 - (*slot)->sprite.unk20[0].unk4, bx, other->unk3A * 2)
+--- a/src/parasol.c
++++ b/src/parasol.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -200,7 +203,7 @@
+     if (!(ip->unk62 & 4)) {
+         if (r3->unk85) {
+             if (r5->unk83 < gUnk_08351648[r5->type].unk0) {
+-                ip->yspeed = -0x80;
++                ip->yspeed = PortBegin(r5) ? -0x80 : 0;
+                 ip->xspeed = gUnk_08355478[r3->base.counter >> 3];
+                 if (ip->flags & 1)
+                     ip->xspeed = -ip->xspeed;
+--- a/src/port_asm.c
++++ b/src/port_asm.c
+@@ -3973,6 +3973,7 @@
+ _080A2166: ;
+     { u32 a = r1, b = 0xffu, r; r = a - b; C = a >= b; V = ((a ^ b) & (a ^ r)) >> 31; N = r >> 31; Z = r == 0;  }
+     if (Z) goto _080A219E;
++    { extern void PortCollisionAdd(void *, unsigned); PortCollisionAdd((void *)r5, r1); goto _080A219E; }
+     C = (r1 >> 26) & 1; r3 = r1 << 6; N = r3 >> 31; Z = r3 == 0;
+     r0 = *(u8 *)(r5);
+     { u32 a = r0, b = 1u, r; r = a - b; C = a >= b; V = ((a ^ b) & (a ^ r)) >> 31; N = r >> 31; Z = r == 0; r0 = r; }
+--- a/src/scarfy.c
++++ b/src/scarfy.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -484,27 +487,29 @@
+ }
+ 
+ static void sub_080A7F64(struct Object* arg0) {
++    const struct LevelInfo *level = &gCurLevelInfo[PortLevel(arg0->base.unk56)];
++
+     ObjectSetFunc(arg0, 0, sub_080A8048);
+     switch (arg0->objTemplate->subtype1) {
+     default:
+     case 1:
+         arg0->base.x = arg0->kirby3->base.x - 0x3000;
+-        arg0->base.y = arg0->kirby3->base.y - 0xb000;
++        arg0->base.y = PORT_WIDE(level) ? min(arg0->kirby3->base.y - 0xb000, PORT_TOP(level) - 0x2000) : arg0->kirby3->base.y - 0xb000;
+         arg0->base.yspeed = -0x300;
+         break;
+     case 2:
+         arg0->base.x = arg0->kirby3->base.x + 0x5000;
+-        arg0->base.y = arg0->kirby3->base.y - 0xb000;
++        arg0->base.y = PORT_WIDE(level) ? min(arg0->kirby3->base.y - 0xb000, PORT_TOP(level) - 0x2000) : arg0->kirby3->base.y - 0xb000;
+         arg0->base.yspeed = -0x300;
+         break;
+     case 3:
+         arg0->base.x = arg0->kirby3->base.x - 0x3000;
+-        arg0->base.y = arg0->kirby3->base.y + 0xb000;
++        arg0->base.y = PORT_WIDE(level) ? max(arg0->kirby3->base.y + 0xb000, PORT_TOP(level) + PORT_VIEW_OF(level).h * 0x100 + 0x2000) : arg0->kirby3->base.y + 0xb000;
+         arg0->base.yspeed = 0x300;
+         break;
+     case 4:
+         arg0->base.x = arg0->kirby3->base.x + 0x5000;
+-        arg0->base.y = arg0->kirby3->base.y + 0xb000;
++        arg0->base.y = PORT_WIDE(level) ? max(arg0->kirby3->base.y + 0xb000, PORT_TOP(level) + PORT_VIEW_OF(level).h * 0x100 + 0x2000) : arg0->kirby3->base.y + 0xb000;
+         arg0->base.yspeed = 0x300;
+         break;
+     }
+--- a/src/soarar.c
++++ b/src/soarar.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+--- a/include/object.h
++++ b/include/object.h
+@@ -64,17 +64,17 @@
+     } \
+ })
+ 
++void PortCollisionAdd(struct ObjectBase *, unsigned room);
++void PortSolidAdd(struct Object *, unsigned room);
+ #define Macro_080A4728(object) ({ \
+-    u8 _idx, _idx2; \
++    u8 _idx; \
+  \
+     if ((object)->base.unk56 != 0xff) \
+         _idx = gCurLevelInfo[PortLevel((object)->base.unk56)].unk65E; \
+     else \
+         _idx = 0xff; \
+     if (_idx != 0xff) { \
+-        _idx2 = _idx * 8 + gUnk_02022F40[_idx]++; \
+-        gUnk_02022EC0[0][_idx2] = (object); \
+-        gUnk_02022EC0[0][_idx2 + 1] = NULL; \
++        PortSolidAdd((struct Object *)(object), _idx); \
+     } \
+ })
+ 
+@@ -87,13 +87,7 @@
+         _temp = (objBase)->unk56 != 0xFF ? gCurLevelInfo[PortLevel((objBase)->unk56)].unk65E : 0xFF; \
+         if (_temp != 0xFF) \
+         { \
+-            u8 _idx; \
+-            u32 _temp2 = _temp * 64 + ((objBase)->header.kind - 1) * 32; \
+- \
+-            /* PORT: asm barrier removed */ \
+-            _idx = gUnk_02022EB0[_temp][(objBase)->header.kind - 1]++ + _temp2; \
+-            gUnk_02022F50[_idx] = (objBase); \
+-            gUnk_02022F50[_idx + 1] = NULL; \
++            PortCollisionAdd((struct ObjectBase *)(objBase), _temp); \
+         } \
+     } \
+ })
+@@ -106,12 +100,7 @@
+         _temp = (objBase)->unk56 != 0xFF ? gCurLevelInfo[PortLevel((objBase)->unk56)].unk65E : 0xFF; \
+         if (_temp != 0xFF) \
+         { \
+-            u8 _idx; \
+-            u32 _temp2 = _temp * 64 + ((objBase)->header.kind - 1) * 32; \
+- \
+-            _idx = gUnk_02022EB0[_temp][(objBase)->header.kind - 1]++ + _temp2; \
+-            gUnk_02022F50[_idx] = (objBase); \
+-            gUnk_02022F50[_idx + 1] = NULL; \
++            PortCollisionAdd((struct ObjectBase *)(objBase), _temp); \
+         } \
+     } \
+ })
+--- /dev/null
++++ b/src/wide_lists.c
+@@ -0,0 +1 @@
++#include "core/wide_lists.inc"
+--- a/src/goal_game_bonus.c
++++ b/src/goal_game_bonus.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -162,6 +165,37 @@
+ _Static_assert(sizeof(PortRom_082DE4F8) == 176, "size on the GBA");
+ #undef gUnk_082DE4F8
+ #define gUnk_082DE4F8 (*(__typeof__(PortRom_082DE4F8) *)0x082DE4F8u)
++
++// Created some frames before the original does it. It waits above the wide picture and falls so that it is at the original's
++// place in the original's frame, and does from then on what it does there. Nobody can catch it before.
++static void PortFalling(struct GoalGameBonus *bonus) {
++    const s16 *speed = gUnk_082DE4F8[bonus->unkB4];
++
++    if (bonus->unkC2 == 0) {
++        bonus->obj.base.xspeed = speed[0];
++        bonus->obj.base.yspeed = -speed[2];
++        bonus->unkC4 = 0;
++        bonus->obj.unk78 = gUnk_082DE4A0[bonus->unkB4];
++        gUnk_082DE4A0[bonus->unkB4](bonus);
++        return;
++    }
++    bonus->obj.base.xspeed = 0;
++    bonus->obj.base.yspeed = bonus->unkC2 <= bonus->unkC4 ? -speed[2] : 0;
++    --bonus->unkC2;
++}
++
++void PortFalls(void *object, int frames) {
++    struct GoalGameBonus *bonus = object;
++    // From 16 pixels above the original view to the edge of the wide picture, with its lower half.
++    int speed = gUnk_082DE4F8[bonus->unkB4][2], way = ((PORT_VIEW_H - 160) / 2 - 16 + gUnk_082DE41C[bonus->unkB4][3] + PORT_FALLS_MORE) << 8;
++
++    if (frames <= 0 || speed <= 0)
++        return;
++    bonus->unkC2 = frames;
++    bonus->unkC4 = min(frames, (way + speed - 1) / speed);
++    bonus->obj.base.y -= bonus->unkC4 * speed;
++    bonus->obj.unk78 = PortFalling;
++}
+ 
+ void sub_0801ABFC(struct GoalGameBonus *arg0) {
+     struct Object *obj = &arg0->obj;
+--- a/src/warp_star.c
++++ b/src/warp_star.c
+@@ -1,3 +1,6 @@
++#include "global.h"
++#include "data.h"
++#include "core/wide_rule.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -2269,11 +2272,12 @@
+ static void sub_0800CDE8(struct GoalStar *gs)
+ {
+     struct GoalStar *gsAlias = gs;
++    int ahead = PORT_WIDE(&gCurLevelInfo[PortLevel(gsAlias->unk0.obj.base.unk56)]) && gNumTasks < PORT_TASK_LIMIT ? PORT_FALLS_AHEAD : 0;
+ 
+     sub_0800C4D0(gs);
+     if (gsAlias->unkD4[gsAlias->unkD8].unk0 != 0xFFFF)
+     {
+-        for (; gsAlias->unkD4[gsAlias->unkD8].unk0 == gsAlias->unkDA; ++gsAlias->unkD8)
++        for (; gsAlias->unkD4[gsAlias->unkD8].unk0 <= gsAlias->unkDA + ahead; ++gsAlias->unkD8)
+         {
+             const struct GoalStar_D4 *gsD4 = gsAlias->unkD4 + gsAlias->unkD8;
+             u16 r = Rand16() & 0xFF;
+@@ -2299,9 +2303,9 @@
+             }
+             if (i < 0x14 && j < 8)
+             {
+-                CreateObjTemplateAndObj(gsAlias->unk0.obj.base.unk56, 1, 0x24,
++                PortFalls(CreateObjTemplateAndObj(gsAlias->unk0.obj.base.unk56, 1, 0x24,
+                     gUnk_082DE40C[j], (gCurLevelInfo[PortLevel(gsAlias->unk0.obj.base.unk56)].viewportPosition.y >> 8) - 0x10,
+-                    0, 0x1F, 0, 0, OBJ_GOAL_GAME_BONUS, i, 0, gsAlias->unkDC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
++                    0, 0x1F, 0, 0, OBJ_GOAL_GAME_BONUS, i, 0, gsAlias->unkDC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), gsD4->unk0 - gsAlias->unkDA);
+             }
+         }
+     }

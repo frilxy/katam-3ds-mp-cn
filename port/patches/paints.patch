@@ -1,0 +1,410 @@
+--- a/src/code_0802B4A8.c
++++ b/src/code_0802B4A8.c
+@@ -15,6 +15,7 @@
+ #include "task.h"
+ #include "trig.h"
+ #include "constants/languages.h"
++#include "core/paints.h"
+ 
+ #include <limits.h>
+ 
+@@ -509,7 +510,8 @@
+         arg0->unk218[i][1] = gUnk_082EB4EC[i][1];
+         arg0->unk254[i] = gUnk_082EB5B4[i];
+         if (i < 4) {
+-            SpriteInitNoPointer2(sprite, sprite->tilesVram, 0x100, gUnk_082EB4B4[gKirbys[i].color][0], gUnk_082EB4B4[gKirbys[i].color][1], 0, 0xFF, 0x10, i, 0, 0, 0x81000);
++            SpriteInitNoPointer2(sprite, sprite->tilesVram, 0x100, gUnk_082EB4B4[paint_in_rom(gKirbys[i].color)][0], gUnk_082EB4B4[paint_in_rom(gKirbys[i].color)][1], 0, 0xFF, 0x10, i, 0, 0, 0x81000);
++            PortPaintLoad(i, gKirbys[i].color, FALSE);
+         } else {
+             SpriteInitNoPointer2(sprite, sprite->tilesVram, 0x100, gUnk_082EB4A0[i][0], gUnk_082EB4A0[i][1], 0, 0xFF, 0x10, i, 0, 0, 0x81000);
+         }
+@@ -781,7 +783,8 @@
+         arg0->unk240[i][1] = -0x80;
+         arg0->unk25E[i] = 0;
+         arg0->unk268[i] = 0;
+-        SpriteInitNoPointer2(sprite, sprite->tilesVram, 0x100, gUnk_082EB4B4[gKirbys[i].color][0], gUnk_082EB4B4[gKirbys[i].color][1], 0, 0xFF, 0x10, i, 0, 0, 0x81000);
++        SpriteInitNoPointer2(sprite, sprite->tilesVram, 0x100, gUnk_082EB4B4[paint_in_rom(gKirbys[i].color)][0], gUnk_082EB4B4[paint_in_rom(gKirbys[i].color)][1], 0, 0xFF, 0x10, i, 0, 0, 0x81000);
++            PortPaintLoad(i, gKirbys[i].color, FALSE);
+         SpriteInitNoPointer2(sprite, sprite->tilesVram, 0x100, 0x2D, 0, 0, 0xFF, 0x10, i, arg0->unk218[i][0] >> 8, arg0->unk218[i][1] >> 8, 0x41000);
+     }
+     sprite2 = &arg0->unkCC;
+--- a/src/collection_room.c
++++ b/src/collection_room.c
+@@ -12,6 +12,7 @@
+ #include "palette.h"
+ #include "trig.h"
+ #include "constants/languages.h"
++#include "core/paints.h"
+ 
+ static void sub_08143664(struct Task *);
+ static void sub_08143730(struct Unk_081434F8 *);
+@@ -731,13 +732,15 @@
+ #undef gUnk_083871B8
+ #define gUnk_083871B8 (*(__typeof__(PortRom_083871B8) *)0x083871B8u)
+ 
++#include "core/paint_room.inc"
++
+ void sub_081434F8(void) {
+-    struct Task *t = TaskCreate(sub_08145620, sizeof(struct Unk_081434F8), 0x1000, TASK_USE_IWRAM, sub_08143664);
++    struct Task *t = TaskCreate(sub_08145620, sizeof(struct PaintRoom), 0x1000, TASK_USE_IWRAM, sub_08143664);
+     struct Unk_081434F8 *tmp = TaskGetStructPtr(t), *var = tmp;
+     u16 i;
+     u8 j;
+ 
+-    DmaFill16(3, 0, var, sizeof(struct Unk_081434F8));
++    DmaFill16(3, 0, var, sizeof(struct PaintRoom));
+     var->unk38 = sub_08143DA8;
+     var->unk2D = TRUE;
+     var->unk30 = -1;
+@@ -780,6 +783,8 @@
+             sprite->tilesVram = 0;
+         }
+     }
++    if (((struct PaintRoom *)var)->tiles)
++        VramFree(((struct PaintRoom *)var)->tiles);
+     for (i = 0; i < 0xA; ++i) {
+         gKeysContinuedRepeatIntervals[i] = 8;
+         gKeysFirstRepeatIntervals[i] = 0x14;
+@@ -887,6 +892,7 @@
+     else {
+         sprite->x = 0x16 * (a1->unk2A % 0xA) + 0x15;
+         sprite->y = 0x15 * (a1->unk2A / 0xA) + 0x23;
++        PaintCursor(a1);
+         return TRUE;
+     }
+ }
+@@ -966,9 +972,10 @@
+     }
+ #ifdef NONMATCHING
+     SpriteInitNoPointer2(&sp00, 0, 0x7C0,
+-        a1->unk1 == -1 ? gUnk_08386AF0[0].animId : gUnk_08386AF0[a1->unk1].animId,
+-        a1->unk1 == -1 ? gUnk_08386AF0[0].variant : gUnk_08386AF0[a1->unk1].variant,
++        a1->unk1 == -1 ? gUnk_08386AF0[0].animId : gUnk_08386AF0[paint_in_rom(a1->unk1)].animId,
++        a1->unk1 == -1 ? gUnk_08386AF0[0].variant : gUnk_08386AF0[paint_in_rom(a1->unk1)].variant,
+         0, 0xFF, 0x10, 0xA, -0x40, -0x40, 0);
++    PortPaintLoad(0xA, a1->unk1, FALSE);
+ #else
+     SpriteInitNoPointer2(&sp00, 0, 0x7C0,
+         a1->unk1 == -1 ? gUnk_08386AF0_aligned[0].animId : gUnk_08386AF0_aligned[a1->unk1].animId,
+@@ -1018,6 +1025,8 @@
+     LZ77UnCompVram(tileset, dst);
+     for (i = 0; i < height; ++i)
+         DmaCopy16(3, tilemap + i * 0x1E, vram + i * 0x20, 0x20 * sizeof(u16));
++    PaintGrid();
++    PaintLetters((struct PaintRoom *)a1);
+     a1->unk38 = sub_08143EF4;
+ }
+ 
+@@ -1044,7 +1053,9 @@
+     a1->unk38 = sub_08145718;
+ }
+ 
++// PORT: only for the cursor, right before it is displayed. Before that come the pictures of the fields.
+ static inline struct Sprite *GetSpriteFromArray(struct Unk_081434F8 *a1, u8 idx) {
++    PaintDisplay(a1);
+     return &a1->unk40[idx];
+ }
+ 
+@@ -1151,10 +1162,10 @@
+ 
+     if (gRepeatedKeys & DPAD_UP) {
+         if (--tens < 0)
+-            tens = 3;
++            tens = 4;
+     }
+     if (gRepeatedKeys & DPAD_DOWN) {
+-        if (++tens > 3)
++        if (++tens > 4)
+             tens = 0;
+     }
+     if (gRepeatedKeys & DPAD_LEFT) {
+@@ -1177,7 +1188,7 @@
+ 
+ static void sub_08144304(struct Unk_081434F8 *a1) {
+     if (a1->unk2B != a1->unk2A) {
+-        if (a1->unk2[a1->unk2A]) {
++        if (Unlocked(a1, a1->unk2A)) {
+             const struct TiledBg_082D7850 *ptr;
+             const u16 *tilemap;
+             u16 height;
+@@ -1186,7 +1197,7 @@
+             u16 idx;
+             u16 i;
+ 
+-            idx = gUnk_08386664[gLanguage][gUnk_08386A50[a1->unk2A].unk3];
++            idx = gUnk_08386664[a1->unk2A >= OUR_FIELD ? LANGUAGE_ENGLISH : gLanguage][Field(a1->unk2A).unk3];
+             ptr = gUnk_082D7850[idx];
+             tileset = ptr->tileset;
+             tilemap = ptr->tilemap;
+@@ -1197,6 +1208,8 @@
+             LZ77UnCompVram(tileset, (u16 *)0x6004000);
+             for (i = 0; i < height; ++i)
+                 DmaCopy16(3, tilemap + i * 0x1E, vram + i * 0x20, 0x20 * sizeof(u16));
++            if (a1->unk2A >= OUR_FIELD)
++                PaintName((struct PaintRoom *)a1, a1->unk2A - OUR_FIELD);
+         } else {
+             DmaFill16(3, 0, (u16 *)0x6004000, 0x4000);
+         }
+@@ -1204,8 +1217,8 @@
+ }
+ 
+ static bool32 sub_081443D8(struct Unk_081434F8 *a1) {
+-    u32 r2 = gUnk_08386A50[a1->unk2A].unk0;
+-    u32 r0 = gUnk_08386A50[a1->unk2B].unk0;
++    u32 r2 = Field(a1->unk2A).unk0;
++    u32 r0 = Field(a1->unk2B).unk0;
+     struct Sprite *sprite;
+ 
+     r2 >>= 8;
+@@ -1235,17 +1248,18 @@
+ 
+     memset(&sprite, 0, sizeof(struct Sprite));
+     unk2A = a1->unk2A;
+-    unk0 = gUnk_08386A50[unk2A].unk0;
++    unk0 = Field(unk2A).unk0;
+     r3 = unk0 - 1;
+-    if (a1->unk2[unk2A] == 0
++    if (!Unlocked(a1, unk2A)
+         || (unk0 >> 8) != 1
+         || unk2A == a1->unk2B
+         || r3 < 0)
+         return FALSE;
+     SpriteInitNoPointer2(&sprite, 0, 0x7C0,
+-        r3 == -1 ? gUnk_08386AF0[0].animId : gUnk_08386AF0[r3].animId,
+-        r3 == -1 ? gUnk_08386AF0[0].variant : gUnk_08386AF0[r3].variant,
++        r3 == -1 ? gUnk_08386AF0[0].animId : gUnk_08386AF0[paint_in_rom(r3)].animId,
++        r3 == -1 ? gUnk_08386AF0[0].variant : gUnk_08386AF0[paint_in_rom(r3)].variant,
+         0, 0xFF, 0x10, 0xB, -0x40, -0x40, 0);
++    PortPaintLoad(0xB, r3, FALSE);
+     return TRUE;
+ }
+ #else
+@@ -1260,9 +1274,9 @@
+     r0 = a1->unk2A;
+     /* PORT: asm barrier removed */
+     unk2A = r0;
+-    unk0 = gUnk_08386A50[unk2A].unk0;
++    unk0 = Field(unk2A).unk0;
+     r3 = unk0 - 1;
+-    if (a1->unk2[unk2A] == 0
++    if (!Unlocked(a1, unk2A)
+         || (unk0 >> 8) != 1
+         || unk2A == a1->unk2B
+         || r3 < 0)
+@@ -1283,14 +1297,15 @@
+ 
+     memset(&sprite, 0, sizeof(struct Sprite));
+     unk2A = a1->unk2A;
+-    unk0 = gUnk_08386A50[unk2A].unk0;
++    unk0 = Field(unk2A).unk0;
+     r3 = unk0 - 1;
+     a1->unk1 = r3;
+ #ifdef NONMATCHING
+     SpriteInitNoPointer2(&sprite, 0, 0x7C0,
+-        r3 == -1 ? gUnk_08386AF0[0].animId : gUnk_08386AF0[r3].animId,
+-        r3 == -1 ? gUnk_08386AF0[0].variant : gUnk_08386AF0[r3].variant,
++        r3 == -1 ? gUnk_08386AF0[0].animId : gUnk_08386AF0[paint_in_rom(r3)].animId,
++        r3 == -1 ? gUnk_08386AF0[0].variant : gUnk_08386AF0[paint_in_rom(r3)].variant,
+         0, 0xFF, 0x10, 0xA, -0x40, -0x40, 0);
++    PortPaintLoad(0xA, r3, FALSE);
+ #else
+     SpriteInitNoPointer2(&sprite, 0, 0x7C0,
+         r3 == -1 ? gUnk_08386AF0_aligned[0].animId : gUnk_08386AF0_aligned[r3].animId,
+@@ -1301,14 +1316,14 @@
+ }
+ 
+ static bool32 sub_081445BC(struct Unk_081434F8 *a1) {
+-    u32 r1 = gUnk_08386A50[a1->unk2A].unk0 >> 8;
++    u32 r1 = Field(a1->unk2A).unk0 >> 8;
+     struct Sprite *sprite;
+     bool8 v3;
+ 
+     if (r1 != 1 && r1 != 0x10) {
+         return FALSE;
+     } else {
+-        if (gUnk_08386A50[a1->unk2A].unk0 >> 8 != gUnk_08386A50[a1->unk2B].unk0 >> 8) {
++        if (Field(a1->unk2A).unk0 >> 8 != Field(a1->unk2B).unk0 >> 8) {
+             a1->unk2C = 0;
+             a1->unk2D = TRUE;
+             sprite = &a1->unk40[0x29];
+@@ -1351,9 +1366,9 @@
+ static bool32 sub_081447E0(struct Unk_081434F8 *a1) {
+     u32 unk0;
+ 
+-    if (!(gPressedKeys & A_BUTTON) || !a1->unk2[a1->unk2A])
++    if (!(gPressedKeys & A_BUTTON) || !Unlocked(a1, a1->unk2A))
+         return FALSE;
+-    do unk0 = gUnk_08386A50[a1->unk2A].unk0; while (0);
++    do unk0 = Field(a1->unk2A).unk0; while (0);
+     switch (unk0 >> 8) {
+     case 1:
+         if ((s8)unk0 - 1 == a1->unk1) {
+@@ -1856,6 +1871,7 @@
+         sub_0814389C(a1, i);
+     sub_08143AF8(a1);
+     sub_081439D8(a1);
++    PaintCans((struct PaintRoom *)a1);
+     a1->unk38 = sub_08145774;
+ }
+ 
+@@ -1935,12 +1951,12 @@
+ }
+ 
+ static void sub_08145974(struct Unk_081434F8 *a1) {
+-    if (a1->unk2[a1->unk2A]) {
+-        switch (gUnk_08386A50[a1->unk2A].unk0 >> 8) {
++    if (Unlocked(a1, a1->unk2A)) {
++        switch (Field(a1->unk2A).unk0 >> 8) {
+         case 1:
+             DisplaySprite(&a1->unk40[0x2A]);
+             DisplaySprite(&a1->unk40[0x29]);
+-            if (gUnk_08386A50[a1->unk2A].unk0 & 0xFF)
++            if (Field(a1->unk2A).unk0 & 0xFF)
+                 DisplaySprite(&a1->unk40[0x2B]);
+             break;
+         case 0x10:
+--- a/src/hud.c
++++ b/src/hud.c
+@@ -1,6 +1,7 @@
+ #include "global.h"
+ #include "data.h"
+ #include "core/wide_rule.h"
++#include "core/paints.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -105,7 +106,7 @@
+ {
+     u8 color = gKirbys[gLocalPlayerId].color;
+     void *tiles = BG_CHAR_ADDR(1) + TILE_OFFSET_4BPP(0x185);
+-    LoadBgPaletteAndPaletteEffectSource(sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
++    LoadBgPaletteAndPaletteEffectSource(paint_is_ours(color) ? kPaintHud[color - PAINT_OURS] : sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
+     CpuCopy16(gUnk_082EC7A0, tiles, TILE_SIZE_4BPP * 0x38);
+     tiles += TILE_OFFSET_4BPP(0x38);
+     CpuCopy16(sHudEnemyAndAreaNameGraphics[gLanguage], tiles, TILE_SIZE_4BPP * 8);
+@@ -148,7 +149,7 @@
+     u8 color = gKirbys[gLocalPlayerId].color;
+     u16 *tiles = BG_SCREEN_ADDR(28) + 0x198;
+     u8 i;
+-    LoadBgPaletteAndPaletteEffectSource(sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
++    LoadBgPaletteAndPaletteEffectSource(paint_is_ours(color) ? kPaintHud[color - PAINT_OURS] : sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
+     CpuCopy16(sHudGameOverAndDemoGraphics[gLanguage], BG_CHAR_ADDR(1) + TILE_OFFSET_4BPP(0x185), TILE_SIZE_4BPP * 0x40);
+     for (i = 0; i < 6; i++)
+         *tiles++ = (i + 0x1B5) | 0xF000;
+@@ -1141,7 +1142,7 @@
+         DrawDemoHudInline();
+         return;
+     }
+-    LoadBgPaletteAndPaletteEffectSource(sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
++    LoadBgPaletteAndPaletteEffectSource(paint_is_ours(color) ? kPaintHud[color - PAINT_OURS] : sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
+     if (gGameplayHudTask->main == UpdateGameOverHudIndicators) {
+         DrawGameOverMessageInline();
+         return;
+@@ -1288,7 +1289,7 @@
+ {
+     u8 color = gKirbys[gLocalPlayerId].color;
+     void *tiles = BG_CHAR_ADDR(1) + TILE_OFFSET_4BPP(0x185);
+-    LoadBgPaletteAndPaletteEffectSource(sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
++    LoadBgPaletteAndPaletteEffectSource(paint_is_ours(color) ? kPaintHud[color - PAINT_OURS] : sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
+     CpuCopy16(gUnk_082EC7A0, tiles, TILE_SIZE_4BPP * 0x38);
+     tiles += TILE_OFFSET_4BPP(0x38);
+     CpuCopy16(sHudEnemyAndAreaNameGraphics[gLanguage], tiles, TILE_SIZE_4BPP * 8);
+@@ -1331,7 +1332,7 @@
+     u8 color = gKirbys[gLocalPlayerId].color;
+     u16 *tiles = BG_SCREEN_ADDR(28) + 0x198;
+     u8 i;
+-    LoadBgPaletteAndPaletteEffectSource(sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
++    LoadBgPaletteAndPaletteEffectSource(paint_is_ours(color) ? kPaintHud[color - PAINT_OURS] : sHudPalettes[color], 0xF0, ARRAY_COUNT(sHudPalettes[color]));
+     CpuCopy16(sHudGameOverAndDemoGraphics[gLanguage], BG_CHAR_ADDR(1) + TILE_OFFSET_4BPP(0x185), TILE_SIZE_4BPP * 0x40);
+     for (i = 0; i < 6; i++)
+         *tiles++ = (i + 0x1B5) | 0xF000;
+--- a/src/kirby.c
++++ b/src/kirby.c
+@@ -1,6 +1,7 @@
+ #include "global.h"
+ #include "data.h"
+ #include "core/wide_rule.h"
++#include "core/paints.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -6274,8 +6275,9 @@
+         if (gKirbys[r8].ability == KIRBY_ABILITY_UFO && gKirbys[r8].animationIndex <= 0x37)
+         {
+             sprite.animId = gUnk_08350A3C[gKirbys[r8].ability].animId;
+-            sprite.variant = gUnk_08350A3C[gKirbys[r8].ability].variant + gKirbys[r8].color;
++            sprite.variant = gUnk_08350A3C[gKirbys[r8].ability].variant + paint_in_rom(gKirbys[r8].color);
+             sub_08155128(&sprite);
++            PortPaintLoad(r8, gKirbys[r8].color, TRUE);
+             SaveObjPaletteColors(0x10 * sprite.palId, 0x10);
+             return;
+         }
+@@ -6283,16 +6285,18 @@
+     else
+     {
+         sprite.animId = 0x15;
+-        sprite.variant = gKirbys[r8].color;
++        sprite.variant = paint_in_rom(gKirbys[r8].color);
+         sub_08155128(&sprite);
++        PortPaintLoad(r8, gKirbys[r8].color, FALSE);
+         SaveObjPaletteColors(0x10 * sprite.palId, 0x10);
+         return;
+     }
+     sub_08155128(&sprite);
+     CpuCopy16(&gObjPalette[0x10 * r8 + 0xC], colors, sizeof(colors));
+     sprite.animId = 0x15;
+-    sprite.variant = gKirbys[r8].color;
++    sprite.variant = paint_in_rom(gKirbys[r8].color);
+     sub_08155128(&sprite);
++    PortPaintLoad(r8, gKirbys[r8].color, FALSE);
+     CpuCopy16(colors, &gObjPalette[0x10 * r8 + 0xC], sizeof(colors));
+     SaveObjPaletteColors(0x10 * sprite.palId, 0x10);
+     gKirbys[r8].base.unkC &= ~0x200;
+@@ -6315,8 +6319,9 @@
+     if (!r1)
+     {
+         sprite.animId = 0x15;
+-        sprite.variant = gKirbys[r6].color;
++        sprite.variant = paint_in_rom(gKirbys[r6].color);
+         sub_08155128(&sprite);
++        PortPaintLoad(r6, gKirbys[r6].color, FALSE);
+         SaveObjPaletteColors(0x10 * sprite.palId, 0x10);
+     }
+     else
+@@ -6326,8 +6331,9 @@
+         sub_08155128(&sprite);
+         CpuCopy16(&gObjPalette[0x10 * r6 + 0xC], colors, sizeof(colors));
+         sprite.animId = 0x15;
+-        sprite.variant = gKirbys[r6].color;
++        sprite.variant = paint_in_rom(gKirbys[r6].color);
+         sub_08155128(&sprite);
++        PortPaintLoad(r6, gKirbys[r6].color, FALSE);
+         CpuCopy16(colors, &gObjPalette[0x10 * r6 + 0xC], sizeof(colors));
+         SaveObjPaletteColors(0x10 * sprite.palId, 0x10);
+     }
+@@ -6351,8 +6357,9 @@
+     if (!r1)
+     {
+         sprite.animId = 0x15;
+-        sprite.variant = gKirbys[r8].color;
++        sprite.variant = paint_in_rom(gKirbys[r8].color);
+         sub_08155128(&sprite);
++        PortPaintLoad(r8, gKirbys[r8].color, FALSE);
+         SaveObjPaletteColors(0x10 * sprite.palId, 0x10);
+     }
+     else
+@@ -6363,8 +6370,9 @@
+         CpuCopy16(&gObjPalette[0x10 * r8 + 0xA], colors, sizeof(colors));
+         CpuCopy16(&gObjPalette[0x10 * r8 + 0x1], &colorBuf, sizeof(colorBuf));
+         sprite.animId = 0x15;
+-        sprite.variant = gKirbys[r8].color;
++        sprite.variant = paint_in_rom(gKirbys[r8].color);
+         sub_08155128(&sprite);
++        PortPaintLoad(r8, gKirbys[r8].color, FALSE);
+         CpuCopy16(colors, &gObjPalette[0x10 * r8 + 0xA], sizeof(colors));
+         CpuCopy16(&colorBuf, &gObjPalette[0x10 * r8 + 0x1], sizeof(colorBuf));
+         SaveObjPaletteColors(0x10 * sprite.palId, 0x10);
+--- /dev/null
++++ b/src/paints.c
+@@ -0,0 +1 @@
++#include "core/paint_load.inc"
