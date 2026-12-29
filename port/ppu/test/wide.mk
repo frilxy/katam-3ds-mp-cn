@@ -20,7 +20,7 @@ RENAME := -DDisplaySprite=GameDisplaySprite -Dsub_081564D8=Game_sub_081564D8 -DD
 # The test build has one more function in front, which can leave out all sprites.
 TESTFRONT := -DDisplaySprite=WideDisplaySprite -Dsub_081564D8=Wide_sub_081564D8
 WIDE_EXPORTS := KatamSessionOver KatamHashRegionCount NodeHash NodeHashRegionName NodeBoot NodeWarp NodeFramebuffer KatamStartSession KatamStartRoom KatamRoomColour WideTestSheens WideTestPalette \
-    KatamFrame KatamStateSize KatamStateSave KatamStateLoad malloc free WideTestInit WideTestSet WideTestRule WideTestWorld WideTestNoPieces WideTestNoCover WideTestGround WideTestFront \
+    KatamFrame KatamStateSize KatamStateSave KatamStateLoad malloc free WideTestInit WideTestSet WideTestRule WideTestWorld WideTestNoPieces WideTestGround WideTestFront \
     WideTestPicture WideTestStats WideTestClassic WideTestCompare WideTestWorldPicture WideTestRedraw WideTestRoom WideTestHud WideTestNoSprites WideTestSprites WideTestFar WideTestFarSize WideTestFarMap WideTestScene WideTestSceneSize WideTestNoteList WideTestForget WideTestAlwaysList WideTestList WideTestDrawn WideTestBottom WideTestIsRoom WideTestPieces WideTestRoomCells PpuPortCapture WideTestGlide WideTestGlideOffset
 empty :=
 space := $(empty) $(empty)

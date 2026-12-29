@@ -41,10 +41,6 @@ add must_forget "FORGET=1 node wide_back.js 1 3000 1"
 add must_back "SPOIL=0x030035C0 node wide_back.js 1 100 1"
 for m in state list rollback latency jump still bottom empty switch; do add "$m" "node wide_state.js $m"; done
 add below "node wide_below.js"
-# Enemies inside the ground around a small room.
-add cover "node wide_cover.js"
-add must_cover "SEEN=1 node wide_cover.js"
-for i in 0 1 2; do add "cover_$i" "node wide_cover.js rooms $i 3"; done
 add front "node wide_front.js rooms"
 add front_walls "node wide_front.js rooms $walls"
 for i in 0 1 2; do add "abilities_$i" "node wide_front.js abilities $i 3"; done

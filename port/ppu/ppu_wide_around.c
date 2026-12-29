@@ -6,7 +6,7 @@
 struct AroundRoom {
     u16 room, w, h;      // w, h: tiles
     u16 source, sources; // the rooms that its pieces come from: kAroundSource
-    u16 solid;           // in kAroundSolid
+    u16 solid;           // in kAroundSolid, which only the tests read
 };
 struct AroundSource {
     u16 room, pieces;
@@ -37,7 +37,9 @@ static const u8 kAroundSolid[1];
 static struct {
     u16 room, w, h;
     bool8 any, known;
+#ifdef PPU_WIDE_TEST
     const u8 *solid; // see PpuWideAroundSolid()
+#endif
     // The outermost tile of the room is included.
     u16 above[PPU_AROUND + OWN][PPU_AROUND + MOST_W + PPU_AROUND];
     u16 beside[2][MOST_H][PPU_AROUND + OWN];
@@ -130,7 +132,9 @@ static bool32 Enter(const u16 *map)
 
     if (r == NULL || r->w != sKept.w || r->h != sKept.h || r->w > MOST_W || r->h > MOST_H)
         return FALSE;
+#ifdef PPU_WIDE_TEST
     sKept.solid = &kAroundSolid[r->solid];
+#endif
     memset(sKept.above, 0, sizeof sKept.above);
     memset(sKept.beside, 0, sizeof sKept.beside);
     for (i = r->source; i < r->source + r->sources; i++) {
@@ -202,6 +206,7 @@ void PpuWideAroundCells(int x, int y, int n, u16 *out)
     }
 }
 
+#ifdef PPU_WIDE_TEST
 // A bit for each block, the lowest first: the rows down to the room's row 0, then both ends of the other rows.
 #define EDGE (PPU_AROUND / 2)
 bool32 PpuWideAroundSolid(int x, int y)
@@ -219,6 +224,7 @@ bool32 PpuWideAroundSolid(int x, int y)
         at = (EDGE + 1) * (w + 2 * EDGE) + (y - 1) * 2 * (EDGE + 1) + (x < 1 ? x + EDGE : x - (w - 1) + EDGE + 1);
     return sKept.solid[at >> 3] >> (at & 7) & 1;
 }
+#endif
 
 u16 PpuWideAroundOwn(int x, int y, u16 cell)
 {

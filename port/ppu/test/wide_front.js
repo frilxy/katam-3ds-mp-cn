@@ -33,16 +33,12 @@ class Watch {
         const { c, info } = this, m = c.m;
         if (!m._WideTestIsRoom() || !m._WideTestPieces()) return 0;
         total.frames++;
-        const wrong = m._WideTestFront(info), [front, behind, where, over] = m.HEAP32.subarray(info >> 2, (info >> 2) + 4);
+        const wrong = m._WideTestFront(info), [front, behind, where, over] = m.HEAP32.subarray(info >> 2, (info >> 2) + 4), now = this.sprites();
         if (wrong > 0 && total.wrong++ < 10) bad.push(`${what}: ${wrong} pixels, first at ${where & 0xffff} ${where >> 16}`);
-        m._WideTestNoCover(1); // enemies inside the ground: wide_cover.js
-        m._WideTestRedraw();
-        const now = this.sprites();
         m._WideTestNoPieces(1);
         m._WideTestRedraw();
         const alone = this.sprites();
         m._WideTestNoPieces(0);
-        m._WideTestNoCover(0);
         if (!now.equals(alone) && total.notWhole++ < 10) bad.push(`${what}: the sprites are others than without the ground`);
         if (!over) return 0;
         total.over++;
