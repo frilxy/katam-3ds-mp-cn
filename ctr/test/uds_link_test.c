@@ -180,7 +180,7 @@ static void alone(void) {
     free_again();
     trouble.init = -2;
     CHECK(uds_link_scan() && wait_for(UDS_ERROR, 1000) == UDS_ERROR);
-    wrong("wireless switched on? (FFFFFFFE)");
+    wrong("Is it switched on? (FFFFFFFE)");
     trouble.init = 0; // switched on, and once more without a stop in between
     CHECK(uds_link_scan() && wait_for(UDS_SCANNING, 1000) == UDS_SCANNING);
     calls.inits--;
