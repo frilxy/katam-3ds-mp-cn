@@ -1,27 +1,74 @@
-# katam-3ds-mp
+# Amazing Mirror 3DS
 
-A native New Nintendo 3DS port of *Kirby & The Amazing Mirror* with online co-op for up to 4 players,
-using rollback netcode and a small relay server.
+## Gameplay
 
-**Work in progress.** There is no playable build yet.
+<!-- TRAILER: drag build/katam-3ds-short-music-github.mp4 into GitHub's editor here and keep the link it inserts on a line of its own. -->
 
-| Folder | Contents |
-|---|---|
-| `server/` | Relay server: one Python 3 file for macOS and Linux, no dependencies |
-| `docs/` | Network protocol, diagnostics, third-party sources |
-| `ctr/` | 3DS app: menus, lobby, video, sound, saves |
-| `port/` | Game port and diagnostics |
-| `tools/` | Build and debugging tools |
+## AI Disclaimer
 
-To host a game, see [server/README.md](server/README.md).
+This software is built by iterating with Claude Code. I did not write a single line of code.
+
+## Built on the katam decompilation
+
+All of the game's logic comes from **[jiangzhengwenjz/katam](https://github.com/jiangzhengwenjz/katam)**, the
+decompilation of *Kirby & The Amazing Mirror* by jiang and its contributors. Without their work this port would
+not exist. Their code is not copied into this repository: the build takes a fixed version of it and applies
+the patches in `port/patches/`.
+
+## What is Amazing Mirror 3DS?
+
+A native port of *Kirby & The Amazing Mirror* (Game Boy Advance, USA) for the Nintendo 3DS, with online co-op
+for 2 to 4 players. It is not an emulator. Every console runs the whole game, and only button presses travel
+over the network.
+
+**Work in progress.** Version 0.12.4 runs on real consoles, but there is no download yet.
+
+## Features
+
+- **Online co-op**: 2 to 4 players over the internet, through a small server that one of you runs.
+- **Local play**: consoles in the same room play by local wireless, without a server or internet.
+- **Rollback netcode**: your own Kirby reacts as fast as offline, however far away the others are.
+- **Wide view**: 400x240 at the original pixel size instead of 240x160, so you see more of every room. The
+  classic picture is a setting.
+- **Live map** on the touch screen that shows where everybody is.
+- **Nametags and spray paints**: every Kirby carries its player's name, in the colour picked in the Collection Room.
+- **Saves**: every console has a list of saves. The host picks one and everyone plays in it.
+- **60 frames per second**, also where the original slows down. Apart from that it plays like the original,
+  and is tested against it frame by frame.
+- **Old and New 3DS** play together. A New 3DS has the smoother picture online.
+
+## Play
+
+You need a 3DS with Luma3DS and your own dump of the USA version of the game.
+
+- Install, menus and buttons: [ctr/README.md](ctr/README.md)
+- Hosting a game over the internet: [server/README.md](server/README.md)
 
 ## Game data
 
-No ROM, graphics, music or saves are included. You need your own copy of the USA version.
+The game is not included. The app reads its graphics, music and sounds from your own copy.
 
-## Contributors
+## For developers
 
-- [nyannurs](https://github.com/nyannurs)
-- [Claude](https://claude.com/claude-code) (Anthropic)
+| Folder | Contents |
+|---|---|
+| [`ctr/`](ctr/README.md) | the 3DS app: menus, lobby, touch map, video, sound, saves |
+| [`port/`](port/ctr/README.md) | the game on the 3DS: core, renderer, wide view, diagnostics |
+| [`net/`](net/README.md) | client, session and rollback code |
+| [`server/`](server/README.md) | relay server in Python 3, no dependencies |
+| [`docs/`](docs/) | network protocol, diagnostics, third-party sources |
+| `probe/`, `tools/` | hardware tests, build and debugging tools |
+
+## Credits
+
+- [katam](https://github.com/jiangzhengwenjz/katam) by jiangzhengwenjz and contributors: the decompilation this
+  port is built on.
+- [katam-port](https://github.com/sh1ftmaker/katam-port) by sh1ftmaker: the PC and web port of the
+  decompilation that this one started from.
+- [devkitPro](https://devkitpro.org/) and libctru, [makerom](https://github.com/3DSGuy/Project_CTR),
+  [bannertool](https://github.com/carstene1ns/3ds-bannertool) and [Azahar](https://github.com/azahar-emu/azahar)
+  for building and testing.
+- [pycgfx](https://github.com/skyfloogle/pycgfx) by skyfloogle (MIT): the file format of the HOME Menu banner
+  model follows it.
 
 Unofficial fan project, not affiliated with or endorsed by Nintendo or HAL Laboratory.
