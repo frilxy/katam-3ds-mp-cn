@@ -55,6 +55,7 @@ void nif_set_colour(uint8_t c) { wished = c; }
 void nif_leave(void) { net = NIF_OFF; }
 bool nif_closing(void) { return now < free_at; } // of the wireless hardware
 static bool link_out_of_the_way(u32 ms) { if (ms) link_waits++; return !(network &= ~NET_FOR_LINK); }
+static bool update_out_of_the_way(u32 ms) { (void)ms; return true; } // the check for a newer version: not part of this
 const char *nif_scan_start(const uint8_t r[20], const uint8_t b[16]) { (void)r, (void)b; scans++, scan_at = now; return scan_fails; }
 void nif_scan_stop(void) { scan_stops++; }
 int nif_scan_list(NifNear out[NIF_NEAR_MAX]) { out[0] = (NifNear){7, "Ann", 1, NIF_NEAR_FITS}; return 1; }
