@@ -1,0 +1,17 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+50 wait colour 0 23
+52 shot lobby spray_b_1
+62 shot lobby spray_b_2
+76 shot lobby spray_b_3
+200 shot lobby spray_b_after
+230 B
+260 wait online
+300 B
+307 B
+310 wait main
+320 START

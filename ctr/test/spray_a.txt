@@ -1,0 +1,27 @@
+20 DOWN
+26 A
+33 A
+40 A
+41 wait lobby
+42 wait players 2
+80 A
+81 wait saves
+95 A
+96 wait lobby
+300 SELECT
+301 wait room
+360 UP
+370 LEFT
+400 A
+470 shot room spray_a_room
+480 B
+481 wait lobby
+498 shot lobby spray_a_1
+510 shot lobby spray_a_2
+530 shot lobby spray_a_3
+700 B
+760 wait online
+800 B
+807 B
+810 wait main
+820 START

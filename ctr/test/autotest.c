@@ -281,6 +281,8 @@ static bool reached(void) {
     }
     NifLobby l;
     nif_lobby(&l);
+    int slot, colour;
+    if (sscanf(waited_for, "colour %d %d", &slot, &colour) == 2) return slot >= 0 && slot < APP_PLAYERS && l.player[slot].colour == colour;
     if (sscanf(waited_for, "players %d", &players) != 1) return !strcmp(on, waited_for);
     for (int i = 0; i < APP_PLAYERS; i++) here += l.player[i].present;
     return here >= players;

@@ -1707,30 +1707,32 @@ static void test_dropped(void) {
     CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ann, Ben\nand Cleo are gone."));
 }
 
-// Whose Kirby is sprayed in the lobby, and which colours are shown meanwhile.
+// Whose Kirby is sprayed in the lobby.
 static void test_paints(void) {
     Paints p = {0};
-    NifLobby is = {.player = {{.present = true, .tag = "Ann", .colour = NIF_OWN_COLOUR, .colour_picks = 7}, {.present = true, .tag = "Ben", .colour = 3}}}, l;
-#define LOOK(seen) (l = is, paints_look(&p, &l, seen))
+    NifLobby l = {.local_slot = 2, .player = {{.present = true, .tag = "Ann", .colour = NIF_OWN_COLOUR, .colour_picks = 7}, {.present = true, .tag = "Ben", .colour = 3},
+                                              {.present = true, .tag = "Me", .colour = 1}}};
+#define LOOK(seen) paints_look(&p, &l, seen)
     CHECK(LOOK(false) == 0 && LOOK(true) == 0); // whatever the numbers are at first
-    is.player[0].colour = 5, is.player[0].colour_picks++;
-    CHECK(LOOK(true) == 1 && l.player[0].colour == 5 && LOOK(true) == 0);
-    is.player[1].colour = 9, is.player[1].colour_picks = 255;
-    CHECK(LOOK(false) == 0 && l.player[1].colour == 3); // in the room, or the page is still dark
-    is.player[0].colour = 6, is.player[0].colour_picks += 2;
-    CHECK(LOOK(false) == 0 && l.player[0].colour == 5);
-    CHECK(LOOK(true) == 3 && l.player[0].colour == 6 && l.player[1].colour == 9 && LOOK(true) == 0);
-    is.player[1].colour_picks++; // round the end: 255, 0
-    CHECK(LOOK(true) == 2);
-    is.player[0].colour = NIF_OWN_COLOUR, is.player[1].colour = 0; // the host chose another save
-    CHECK(LOOK(true) == 0 && l.player[0].colour == NIF_OWN_COLOUR && l.player[1].colour == 0);
-    is.player[2] = (NifPlayer){.present = true, .tag = "Cleo", .colour = 8, .colour_picks = 1}; // joins
-    CHECK(LOOK(true) == 0 && l.player[2].colour == 8);
-    is.player[1] = (NifPlayer){.present = true, .tag = "Dan", .colour = 4, .colour_picks = 9}; // in the place of Ben, who left meanwhile
-    CHECK(LOOK(true) == 0 && l.player[1].colour == 4);
-    is.player[2].present = false;
+    l.player[0].colour = 5, l.player[0].colour_picks++;
+    CHECK(LOOK(true) == 1 && LOOK(true) == 0); // at once, and only once
+    l.player[1].colour = 9, l.player[1].colour_picks = 255;
+    CHECK(LOOK(false) == 0 && LOOK(true) == 0); // while this player was in the room, or the page still dark: not afterwards
+    l.player[2].colour = 6, l.player[2].colour_picks++;
+    CHECK(LOOK(false) == 0 && LOOK(true) == 0);
+    l.player[2].colour_picks++; // the own one, seen in the room, not even if the lobby is there already
     CHECK(LOOK(true) == 0);
-    is.player[2].present = true, is.player[2].colour_picks++;
+    l.player[0].colour_picks++, l.player[1].colour_picks++; // round the end: 255, 0
+    CHECK(LOOK(true) == 3);
+    l.player[0].colour = NIF_OWN_COLOUR, l.player[1].colour = 0; // the host chose another save
+    CHECK(LOOK(true) == 0);
+    l.player[3] = (NifPlayer){.present = true, .tag = "Cleo", .colour = 8, .colour_picks = 1}; // joins
+    CHECK(LOOK(true) == 0);
+    l.player[1] = (NifPlayer){.present = true, .tag = "Dan", .colour = 4, .colour_picks = 9}; // in the place of Ben, who left meanwhile
+    CHECK(LOOK(true) == 0);
+    l.player[3].present = false;
+    CHECK(LOOK(true) == 0);
+    l.player[3].present = true, l.player[3].colour_picks++;
     CHECK(LOOK(true) == 0); // again
 #undef LOOK
 }
