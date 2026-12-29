@@ -36,9 +36,10 @@ static void players(UiView *v, const NifLobby *l, uint8_t cpu_mask, int ping_ms,
     }
 }
 
-static void main_menu(UiView *v, const char *version) {
+static void main_menu(UiView *v, const char *version, const char *update) {
     begin(v, UI_TITLE, UI_ICON_GAME, "");
     if (version) SET(title, "%.*s", (int)strcspn(version, ","), version); // without the build
+    if (update) SET(help, "%s", update);
     row(v, "SINGLE PLAYER", "");
     row(v, "MULTIPLAYER", "");
     row(v, "SETTINGS", "");
@@ -204,7 +205,7 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
         return;
     }
     switch (m->screen) {
-    case SCR_MAIN: case SCR_GAME: main_menu(v, s->version); break;
+    case SCR_MAIN: case SCR_GAME: main_menu(v, s->version, s->update); break;
     case SCR_MULTI: multi(v); break;
     case SCR_ONLINE: online(v, s->cfg); break;
     case SCR_LOCAL: local(v); break;

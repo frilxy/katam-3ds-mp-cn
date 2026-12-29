@@ -18,6 +18,7 @@
 #include "../source/waiting.h"
 #include "../source/savetrack.h"
 #include "../source/sha1.h"
+#include "../source/update.h"
 #include "../source/video_conv.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -1229,6 +1230,46 @@ static void some_saves(SaveList *l, int count) { // the one played last has the 
     }
 }
 
+static void test_update(void) {
+    static const char answer[] = "{\"url\":\"https://api.github.com/repos/x/y/releases/1\",\"author\":{\"login\":\"x\",\"id\":1},\"node_id\":\"RE_k\","
+                                 "\"tag_name\":\"v0.13.0\",\"target_commitish\":\"main\",\"name\":\"Amazing Mirror 3DS 0.13.0\",\"body\":\"\\\"tag_name\\\":\\\"v9.9.9\\\"\"}";
+    static const struct { const char *text; bool ok; int v[3]; } version[] = {
+        {"0.12.5", true, {0, 12, 5}}, {"v0.12.5", true, {0, 12, 5}}, {"1.0.0", true, {1, 0, 0}}, {"999.999.999", true, {999, 999, 999}},
+        {"0", false, {0}}, {"", false, {0}}, {"0.12", false, {0}}, {"0.12.5.1", false, {0}}, {"0.12.5-beta", false, {0}}, {"v", false, {0}},
+        {"1000.0.0", false, {0}}, {"0..5", false, {0}}, {"a.b.c", false, {0}}, {"0.12.5 ", false, {0}}, {"vv0.12.5", false, {0}}, {"-1.0.0", false, {0}}};
+    for (size_t i = 0; i < sizeof version / sizeof *version; i++) {
+        int v[3] = {-1, -1, -1};
+        CHECK(update_version(version[i].text, v) == version[i].ok);
+        CHECK(!version[i].ok || !memcmp(v, version[i].v, sizeof v));
+    }
+    static const struct { int own[3], latest[3]; bool newer; } order[] = {
+        {{0, 12, 5}, {0, 12, 6}, true}, {{0, 12, 5}, {0, 13, 0}, true}, {{0, 12, 5}, {1, 0, 0}, true}, {{0, 12, 5}, {0, 12, 5}, false},
+        {{0, 12, 5}, {0, 12, 4}, false}, {{0, 13, 0}, {0, 12, 9}, false}, {{1, 0, 0}, {0, 99, 99}, false}, {{0, 9, 9}, {0, 10, 0}, true}};
+    for (size_t i = 0; i < sizeof order / sizeof *order; i++) CHECK(update_newer(order[i].own, order[i].latest) == order[i].newer);
+    int v[3];
+    char text[72];
+    CHECK(update_latest(answer, v) && v[0] == 0 && v[1] == 13 && v[2] == 0); // the first one, not the one in the notes
+    CHECK(!update_latest("", v) && !update_latest("{\"message\":\"API rate limit exceeded\"}", v) && !update_latest("\"tag_name\":", v));
+    CHECK(!update_latest("\"tag_name\":\"v0.13.0", v) && !update_latest("\"tag_name\":\"nightly\"", v) && !update_latest("\"tag_name\":null", v));
+    CHECK(!update_latest("\"tag_name\":\"v0.13.0000000000000000000000\"", v) && update_latest("\"tag_name\": \"v2.0.1\"", v) && v[0] == 2);
+    update_text("0.12.5", answer, text, sizeof text);
+    CHECK(!strcmp(text, "Update available: 0.13.0"));
+    update_text("0.13.0", answer, text, sizeof text);
+    CHECK(!text[0]); // the same one
+    update_text("0.14.0", answer, text, sizeof text);
+    CHECK(!text[0]); // a newer one than the latest release
+    update_text("0", answer, text, sizeof text);
+    CHECK(!text[0]); // a test build
+    update_text("0.12.5", "<html>Sign in to the hotel's Wi-Fi</html>", text, sizeof text);
+    CHECK(!text[0]);
+    for (unsigned cut = 0; cut < sizeof answer; cut++) { // an answer that was cut off anywhere: the right version or none
+        char part[sizeof answer];
+        memcpy(part, answer, cut), part[cut] = 0;
+        update_text("0.12.5", part, text, sizeof text);
+        CHECK(!text[0] || !strcmp(text, "Update available: 0.13.0"));
+    }
+}
+
 // Screen and row, then the keys, and what is heard.
 static void test_menu_sound(void) {
     static const struct { Screen on; int row; unsigned keys; NifState net; bool can; int heard; } t[] = {
@@ -1775,6 +1816,7 @@ int main(int argc, char **argv) {
     RUN(test_menu)();
     RUN(test_menu_local)();
     RUN(test_menu_sound)();
+    RUN(test_update)();
     test_link_question();
     printf("all passed, %lu checks\n", checks);
     return 0;

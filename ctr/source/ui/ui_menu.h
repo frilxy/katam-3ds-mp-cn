@@ -12,6 +12,7 @@ typedef struct {
     const char *link;    // state of the debug link, one sentence
     const char *version; // whole in the settings, up to the comma on the main menu
     const char *alert;   // NULL or "" = none
+    const char *update;  // a newer version is out: the foot line of the main menu. NULL or "" = none
 } UiState;
 
 void ui_from_menu(UiView *v, const Menu *m, const UiState *s);

@@ -1093,7 +1093,7 @@ int main(int n, char **arg) {
     config_defaults(&cfg);
     strcpy(cfg.tag, "Ann"), strcpy(cfg.server, "203.0.113.5:27885"), cfg.mac_link = true;
     NifLobby lobby = {.player = {{true, "Ann", 17, 0, NIF_OWN_COLOUR, 0}, {true, "Mr. Yellow_9", 124, 0, NIF_OWN_COLOUR, 0}, {false, "", -1, 0, NIF_OWN_COLOUR, 0}, {false, "", -1, 0, NIF_OWN_COLOUR, 0}}, .leader_slot = 0};
-    UiState s = {&cfg, &lobby, NIF_LOBBY, -1, false, "Connected to your computer.", "Version 0.12.0, build 1A2B3C4D", NULL};
+    UiState s = {&cfg, &lobby, NIF_LOBBY, -1, false, "Connected to your computer.", "Version 0.12.0, build 1A2B3C4D", NULL, NULL};
     Menu m;
     menu_init(&m);
     if (only_spray) {
@@ -1107,6 +1107,11 @@ int main(int n, char **arg) {
     run(300);
 #define SHOT(name) ui_from_menu(&view, &m, &s), run(20), save(arg[2], name), check_touch(name), check_looks(name)
     SHOT("01_main");
+    expect(!view.help[0], "nothing to say: stars");
+    s.update = "Update available: 999.999.999"; SHOT("01b_main_update"); // the longest one
+    expect(!strcmp(view.help, s.update), "a newer version is told in the foot line");
+    m.screen = SCR_SETTINGS; ui_from_menu(&view, &m, &s); expect(!strstr(view.help, "Update"), "and only on the main menu");
+    m.screen = SCR_MAIN; s.update = NULL;
     m.screen = SCR_MULTI; SHOT("02_multiplayer");
     m.screen = SCR_ONLINE; SHOT("02a_internet");
     cfg.server[0] = 0; SHOT("02b_no_address"); m.cursor = 1; SHOT("02c_no_address_back"); m.cursor = 0;
@@ -1288,7 +1293,7 @@ int main(int n, char **arg) {
     for (int pic = 0; pic < PICTURE_SIZES; pic++) {
         Menu all;
         Config long_ = cfg;
-        const UiState at = {&long_, &lobby, NIF_LOBBY, -1, false, "The computer doesn't know this console. Forget it here and pair again.", "Version 63.63.15, build 1a2b3c4d", NULL};
+        const UiState at = {&long_, &lobby, NIF_LOBBY, -1, false, "The computer doesn't know this console. Forget it here and pair again.", "Version 63.63.15, build 1a2b3c4d", NULL, NULL};
         static const Screen page_of[] = {SCR_MAIN, SCR_MULTI, SCR_LOCAL, SCR_ONLINE, SCR_SETTINGS, SCR_LINK, SCR_CONNECTING, SCR_FORGET, SCR_CREDITS};
         strcpy(long_.tag, "WWWWWWWWWWWW"), strcpy(long_.server, pic ? "255.255.255.255:65535" : ""), long_.picture = (PictureSize)pic;
         for (size_t i = 0; i < sizeof page_of / sizeof *page_of; i++) {
