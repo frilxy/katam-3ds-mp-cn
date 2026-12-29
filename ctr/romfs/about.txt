@@ -1,4 +1,6 @@
 Unofficial fan project. The game is not included:
 bring your own ROM dump. Not affiliated with
 Nintendo or HAL Laboratory.
+Based on the katam decompilation by jiang and
+contributors, and on katam-port by sh1ftmaker.
 Built with devkitARM, libctru and citro2d.
