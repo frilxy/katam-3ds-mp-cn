@@ -1,0 +1,103 @@
+	.include "asm/macros.inc"
+	.include "constants/constants.inc"
+
+	.section .rodata
+
+gUnk_082DEB98:: @ 082DEB98
+	.incbin "baserom.gba", 0x2DEB98, 0x0000469
+
+gUnk_082DF001:: @ 082DF001
+	.incbin "baserom.gba", 0x2DF001, 0x0000200
+
+gUnk_082DF201:: @ 082DF201
+	.incbin "baserom.gba", 0x2DF201, 0x0000197
+
+gUnk_082DF398:: @ 082DF398
+	.incbin "baserom.gba", 0x2DF398, 0x000037E
+
+gUnk_082DF716:: @ 082DF716
+	.incbin "baserom.gba", 0x2DF716, 0x0000482
+
+gUnk_082DFB98:: @ 082DFB98
+	.incbin "baserom.gba", 0x2DFB98, 0x000046F
+
+gUnk_082E0007:: @ 082E0007
+	.incbin "baserom.gba", 0x2E0007, 0x0000391
+
+gUnk_082E0398:: @ 082E0398
+	.incbin "baserom.gba", 0x2E0398, 0x0000496
+
+gUnk_082E082E:: @ 082E082E
+	.incbin "baserom.gba", 0x2E082E, 0x000036A
+
+gUnk_082E0B98:: @ 082E0B98
+	.incbin "baserom.gba", 0x2E0B98, 0x0000800
+
+gUnk_082E1398:: @ 082E1398
+	.incbin "baserom.gba", 0x2E1398, 0x0000800
+
+gUnk_082E1B98:: @ 082E1B98
+	.incbin "baserom.gba", 0x2E1B98, 0x0000800
+
+gUnk_082E2398:: @ 082E2398
+	.incbin "baserom.gba", 0x2E2398, 0x0000800
+
+gUnk_082E2B98:: @ 082E2B98
+	.incbin "baserom.gba", 0x2E2B98, 0x0000800
+
+gUnk_082E3398:: @ 082E3398
+	.incbin "baserom.gba", 0x2E3398, 0x0000800
+
+gUnk_082E3B98:: @ 082E3B98
+	.incbin "baserom.gba", 0x2E3B98, 0x0000077
+
+gUnk_082E3C0F:: @ 082E3C0F
+	.incbin "baserom.gba", 0x2E3C0F, 0x0000789
+
+gUnk_082E4398:: @ 082E4398
+	.incbin "baserom.gba", 0x2E4398, 0x00003B8
+
+gUnk_082E4750:: @ 082E4750
+	.incbin "baserom.gba", 0x2E4750, 0x0000203
+
+gUnk_082E4953:: @ 082E4953
+	.incbin "baserom.gba", 0x2E4953, 0x0000245
+
+gUnk_082E4B98:: @ 082E4B98
+	.incbin "baserom.gba", 0x2E4B98, 0x0000800
+
+gUnk_082E5398:: @ 082E5398
+	.incbin "baserom.gba", 0x2E5398, 0x0000800
+
+gUnk_082E5B98:: @ 082E5B98
+	.incbin "baserom.gba", 0x2E5B98, 0x0000800
+
+gUnk_082E6398:: @ 082E6398
+	.incbin "baserom.gba", 0x2E6398, 0x0000800
+
+gUnk_082E6B98:: @ 082E6B98
+	.incbin "baserom.gba", 0x2E6B98, 0x0000800
+
+gUnk_082E7398:: @ 082E7398
+	.incbin "baserom.gba", 0x2E7398, 0x0000800
+
+gUnk_082E7B98:: @ 082E7B98
+	.incbin "baserom.gba", 0x2E7B98, 0x0000800
+
+gUnk_082E8398:: @ 082E8398
+	.incbin "baserom.gba", 0x2E8398, 0x0000800
+
+gUnk_082E8B98:: @ 082E8B98
+	.incbin "baserom.gba", 0x2E8B98, 0x0000800
+
+gUnk_082E9398:: @ 082E9398
+	.incbin "baserom.gba", 0x2E9398, 0x0000800
+
+gUnk_082E9B98:: @ 082E9B98
+	.incbin "baserom.gba", 0x2E9B98, 0x0000800
+
+gUnk_082EA398:: @ 082EA398
+	.incbin "baserom.gba", 0x2EA398, 0x0000800
+
+gUnk_082EAB98:: @ 082EAB98
+	.incbin "baserom.gba", 0x2EAB98, 0x00001C8
