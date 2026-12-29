@@ -44,6 +44,11 @@ typedef struct {
     // The check of the page at address 0 that follows every simulated frame. NULL: this build has none.
     void (*zero_check)(void);
     void (*zero_by_hand)(bool);        // true: app_run_frame() leaves the check out
+    // From share_begin() on each wide picture is drawn twice, by one core and by two. shared(): how long that took for the
+    // last one, or false. share_end() is false if one of them did not look the same. NULL: not in this build.
+    bool (*share_begin)(void);
+    bool (*shared)(uint32_t *alone, uint32_t *both);
+    bool (*share_end)(void);
     bool (*renderer)(void);            // times the renderer on the frame drawn last. False: not available. May be NULL
 } SpeedHost;
 
@@ -71,5 +76,5 @@ const char *speedtest_stage(void); // what it is doing, a few words
 int speedtest_line_count(void);
 const char *speedtest_line(int i);
 
-// For SpeedHost.hardware and .renderer: a report line; `shown` puts it among the results too.
+// For SpeedHost.hardware, .share_begin and .renderer: a report line; `shown` puts it among the results too.
 void speedtest_say(bool shown, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

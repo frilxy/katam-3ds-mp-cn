@@ -131,6 +131,10 @@ static void settle(void) { if (f.now < f.chip_done) f.now = f.chip_done; }
 static int kept; static bool keeps;
 static void keep_caches(bool on) { keeps = on, kept += on; }
 static bool renderer(void) { CHECK(!f.was_wide && !f.by_hand); renders++; return true; }
+static bool sharing, spoiled; static int shares;
+static bool share_begin(void) { CHECK(!sharing); return sharing = true; }
+static bool shared(uint32_t *alone, uint32_t *both) { CHECK(sharing); *alone = 5000, *both = 4000; return ++shares % 3; }
+static bool share_end(void) { CHECK(sharing); sharing = false; return !spoiled; }
 static SpeedHost host;
 static int attempts = 4; // before a scene is reached
 static bool scene(int i) {
@@ -147,7 +151,7 @@ static void reset(void) {
     f.frame = 3, f.replay = 0.5, f.save = 0.4, f.load = 0.4, f.save_lean = 0.4, f.load_lean = 0.4, f.size = 1003, f.busy_scene = -1;
     f.wide_scenes = 0x5C, f.wide_extra = 1, f.zero = 7;
     host = (SpeedHost){.ticks = ticks, .ticks_per_ms = 1000, .write = write_log, .hardware = hardware, .scenes = SPEED_SCENES,
-                       .scene = scene, .picture = show_picture, .settle = settle, .keep_caches = keep_caches, .picture_ticks = picture_ticks, .renderer = renderer, .wide_set = wide_set,
+                       .scene = scene, .picture = show_picture, .settle = settle, .keep_caches = keep_caches, .picture_ticks = picture_ticks, .renderer = renderer, .share_begin = share_begin, .shared = shared, .share_end = share_end, .wide_set = wide_set,
                        .get_picture = get_picture, .glide_set = glide_set, .misplace = misplace, .gliding = gliding, .zero_check = zero_check, .zero_by_hand = zero_by_hand};
     game = (SpeedGame){.rom = rom, .rom_size = sizeof rom};
     log_text[0] = 0;
@@ -226,6 +230,7 @@ static void test_numbers(void) {
     CHECK(logged("268x160, drawing       2.90 / 2.90") && logged("400x240, drawing       3.40 / 3.40"));
     CHECK(logged("400x240, conversion    0.03 / 0.03") && logged("268x160, cache flush   0.01 / 0.01"));
     CHECK(logged("Busiest moment, 268x160: scene 3,"));
+    CHECK(logged("Drawing by 1 core      5.00 / 5.00 / 5.00 ms, 40 samples") && logged("Drawing by 2 cores     4.00 / 4.00 / 4.00 ms, 40 samples") && !sharing);
     CHECK(logged("400x240, frame, caches emptied") && logged("400x240, frame, caches kept") && kept > 0 && !keeps);
     CHECK(logged("Restore                0.40 / 0.40 / 0.40 ms, 100 samples"));
     CHECK(logged("Lean snapshot          0.40 / 0.40 / 0.40 ms, 200 samples") && logged("Lean restore           0.40 / 0.40 / 0.40 ms, 100 samples"));
@@ -235,6 +240,17 @@ static void test_numbers(void) {
     CHECK(logged("Covers: rollbacks of 8 and 12 frames as net/rollback.h does them, a snapshot every 3 frames, 14 slots;"));
     CHECK(logged("Rollbacks after which somebody glided, wide: 150 of 150 with 8 frames, 150 of 150 with 12") && logged(" clean-ups in its rollbacks of 8 and 12 frames: "));
     CHECK(!strcmp(speedtest_line(2), "Milliseconds\taverage / 99% / worst"));
+    spoiled = true;
+    char good[sizeof log_text];
+    strcpy(good, log_text);
+    reset(), run_all();
+    CHECK(logged("WRONG: a picture drawn by two cores is not the same.") && !sharing);
+    spoiled = false;
+    reset(), host.share_begin = NULL, run_all();
+    CHECK(logged("by two cores: not tested") && !logged("Drawing by 1") && !logged("WRONG"));
+    shares = 0;
+    reset(), f.middle_scenes = 4, run_all();
+    CHECK(!strcmp(good, log_text));
     CHECK(!strcmp(speedtest_line(99), "") && !strcmp(speedtest_line(-1), ""));
     // With the graphics chip at work after each picture: not one time is different.
     static char before[sizeof log_text];

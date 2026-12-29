@@ -25,6 +25,8 @@ static const int ways_new[] = {WITH_PICTURE, EACH_SAVED}, ways_old[] = {WITH_PIC
 #define PART_ROUNDS 100
 #define SIZE_ROUNDS 60
 #define ZERO_ROUNDS 30
+#define SHARE_ROUNDS 60
+#define SHARE_BUDGET_MS 1300
 #define ZERO_CHAIN 12
 #define HEAVY_ROUNDS 40
 #define ROLL_ROUNDS 150 // a third for the way that is only for comparison
@@ -39,13 +41,13 @@ static const int ways_new[] = {WITH_PICTURE, EACH_SAVED}, ways_old[] = {WITH_PIC
 #define SLICE_MS 11       // work per step while playing, so that the screen stays smooth
 #define REPLAY (APP_NO_VIDEO | APP_NO_AUDIO)
 
-typedef enum { ST_OFF, ST_HARDWARE, ST_BEGIN, ST_PLAY, ST_PARTS, ST_SIZES, ST_ZERO, ST_ROLL, ST_RENDERER, ST_HEAVY, ST_HEAVY_ROLL, ST_FINISH } Stage;
+typedef enum { ST_OFF, ST_HARDWARE, ST_BEGIN, ST_PLAY, ST_PARTS, ST_SIZES, ST_ZERO, ST_ROLL, ST_SHARE, ST_RENDERER, ST_HEAVY, ST_HEAVY_ROLL, ST_FINISH } Stage;
 
 typedef struct { double avg, p99, worst; int n; } Stats;
 typedef struct { uint32_t t[SAMPLES]; int n; } Samples;
 // S_ROLL is used by one kind of rollback at a time, the last five by one picture size.
 enum { S_FRAME, S_FRAME_LAST = S_FRAME + 2, S_REPLAY, S_SAVE, S_LOAD, S_SAVE_LEAN, S_LOAD_LEAN, S_CHECK, S_ZERO, S_ROLL,
-       S_GAME, S_DRAW, S_CONVERT, S_FLUSH, S_SOUND, S_EMPTIED, S_KEPT, S_KINDS };
+       S_GAME, S_DRAW, S_CONVERT, S_FLUSH, S_SOUND, S_EMPTIED, S_KEPT, S_ALONE, S_BOTH, S_KINDS };
 // The picture sizes. The wide view draws the middle one in rooms too small for the large one.
 enum { CLASSIC, MIDDLE, LARGE, SIZES };
 static const char *const size_name[SIZES] = {"classic", "268x160", "400x240"};
@@ -87,6 +89,7 @@ static struct {
     uint64_t original_hash;
     bool judged[VIEWS];
     bool wrong[VIEWS], wrong_heavy;
+    bool sharing, wrong_shared;  // the wide pictures are drawn twice; two of them differed
     int view, nth_way, depth, slot; // of the rollbacks
     int size;                    // whose parts are timed
     int glided[VIEWS][DEPTHS]; // of the rollbacks; those that ended with somebody gliding, as the game does them
@@ -260,7 +263,13 @@ static bool begin_game(void) {
     return true;
 }
 
+static void share_end(void) {
+    if (t.sharing) t.wrong_shared |= !t.host.share_end();
+    t.sharing = false;
+}
+
 static void put_back(void) {
+    share_end();
     if (t.in_game && t.host.wide_set) t.host.wide_set(t.game.wide);
     if (t.in_game && t.host.glide_set) t.host.glide_set(false); // on in online sessions only
     if (t.in_game && t.original && t.game.game_running) {
@@ -520,6 +529,28 @@ static void step_roll(void) {
     if (t.view == WIDE) t.rounds_wide++, t.rolled_wide += size == t.of_view[WIDE];
 }
 
+// The busiest wide frame, for its picture alone: what a second core that draws a part of the lines would save.
+static bool step_share(void) {
+    const Busiest *b = &t.busiest[t.of_view[WIDE]];
+    if (!t.at) {
+        if (!b->found || !t.host.share_begin || !(t.sharing = t.host.share_begin())) {
+            report("A wide picture by two cores: not tested");
+            return false;
+        }
+        set_view(WIDE);
+    }
+    settle();
+    app_state_load(b->state);
+    run(b->frame, APP_NO_AUDIO);
+    uint32_t alone, both;
+    if (t.host.shared(&alone, &both)) add(S_ALONE, alone), add(S_BOTH, both);
+    if (++t.at < SHARE_ROUNDS && spent() < SHARE_BUDGET_MS) return true;
+    share_end();
+    say_stats(true, "Drawing by 1 core", S_ALONE);
+    say_stats(true, "Drawing by 2 cores", S_BOTH);
+    return false;
+}
+
 static void choose_wide(void) { // the busier of its two sizes
     t.of_view[WIDE] = t.busiest[MIDDLE].found && (!t.busiest[LARGE].found || t.busiest[MIDDLE].ticks > t.busiest[LARGE].ticks) ? MIDDLE : LARGE;
 }
@@ -597,6 +628,7 @@ static void finish(void) {
     if (t.wrong[CLASSIC]) speedtest_say(true, "WRONG: a replay ended in another state.");
     if (t.wrong[WIDE]) speedtest_say(true, "WRONG: a replay in the wide view ended in another state.");
     if (t.wrong_heavy) speedtest_say(true, "WRONG: a replay in a heavy room ended in another state.");
+    if (t.wrong_shared) speedtest_say(true, "WRONG: a picture drawn by two cores is not the same.");
     say_heavy_verdict();
     for (int table = 1; table >= 0; table--)
         for (int i = 0; i < n; i++)
@@ -666,7 +698,7 @@ const char *speedtest_start(const SpeedHost *host, const SpeedGame *game) {
     t.depths = game->old ? DEPTHS : (int)(sizeof depths_new / sizeof depths_new[0]);
     t.way_of = game->old ? ways_old : ways_new;
     char s[40];
-    report("Speed test, version 7");
+    report("Speed test, version 8");
     if (game->old)
         report(game->real ? "ON AN OLD 3DS." : "AS AN OLD 3DS: this console, slowed down to 268 MHz without L2 cache. Memory and system are still those of a New 3DS.");
     speedtest_say(false, "Covers: rollbacks of %s frames as net/rollback.h does them, a snapshot every %d frames, %d slots;", list(s, sizeof s, t.depth_of, t.depths),
@@ -775,6 +807,11 @@ bool speedtest_step(void) {
         if (++t.nth_way < WAYS_MEASURED) return true;
         t.nth_way = 0;
         if (++t.view < VIEWS && t.busiest[t.of_view[WIDE]].found) return true;
+        report("Drawing a wide picture with a second core");
+        enter(ST_SHARE);
+        return true;
+    case ST_SHARE:
+        if (step_share()) return true;
         if (t.game.old) {
             enter(ST_HEAVY);
             return true;
@@ -841,13 +878,13 @@ bool speedtest_running(void) { return t.stage != ST_OFF; }
 
 const char *speedtest_stage(void) {
     static const char *const names[] = {"", "Checking the console", "Starting the game", "Playing", "Snapshots", "Picture sizes", "Address 0",
-                                        "Rollbacks", "Renderer", "Heavy rooms", "Heavy rooms", "Finishing"};
+                                        "Rollbacks", "Second core", "Renderer", "Heavy rooms", "Heavy rooms", "Finishing"};
     return names[t.stage];
 }
 
 float speedtest_progress(void) {
     // Share of the whole at which each stage begins.
-    static const float from[] = {0, 0, 0.05f, 0.06f, 0.28f, 0.33f, 0.38f, 0.39f, 0.76f, 0.8f, 0.8f, 1, 1};
+    static const float from[] = {0, 0, 0.05f, 0.06f, 0.28f, 0.33f, 0.38f, 0.39f, 0.75f, 0.77f, 0.8f, 0.8f, 1, 1};
     double f = 0;
     if (t.stage == ST_OFF) return t.lines ? 1 : 0;
     if (t.stage == ST_HARDWARE) f = t.at / 5.0;
@@ -855,6 +892,7 @@ float speedtest_progress(void) {
     if (t.stage == ST_PARTS) f = (double)t.at / PART_ROUNDS;
     if (t.stage == ST_SIZES) f = (t.size + (double)t.at / SIZE_ROUNDS) / SIZES;
     if (t.stage == ST_ZERO) f = (double)t.at / ZERO_ROUNDS;
+    if (t.stage == ST_SHARE) f = (double)t.at / SHARE_ROUNDS;
     if (t.stage == ST_ROLL)
         f = ((t.view * WAYS_MEASURED + t.nth_way) * t.depths + t.depth + (double)t.at / rounds_of(way())) / (t.depths * WAYS_MEASURED) /
             (t.busiest[t.of_view[WIDE]].found ? VIEWS : 1);

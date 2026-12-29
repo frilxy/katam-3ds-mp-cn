@@ -19,7 +19,7 @@ if any(line.startswith("EMULATOR") for line in lines):
 
 BAD = re.compile(r"\bFAIL\b|\bWRONG\b|\bMISSING\b|\bABOVE\b|does not fit|over the limit|will stop the program|^Memory map: (?!good)")
 SHOW = re.compile(r"^(Host|Clock|Cores (?:that run|for threads)|Memory map:|Page at address 0:|Game memory:|Classic view|Wide view|Wide frames|Frame,|Busiest|Replayed frame|"
-                  r"Covers:|Snapshot|Restore|Lean |Rollback \d+|Old way|(classic|268x160|400x240), |Check of|\s*\d+ (replayed frames|frames back))")
+                  r"Covers:|Snapshot|Restore|Lean |Drawing by |Rollback \d+|Old way|(classic|268x160|400x240), |Check of|\s*\d+ (replayed frames|frames back))")
 # Over the target: 16, and more than the 4 frames that an Old 3DS rolls back.
 over = ("16 ", " 8 frames back", "12 frames back") if any(re.match(r"(ON|AS) AN OLD 3DS", line) for line in lines) else ("16 ",)
 bad = [line.strip() for line in lines if BAD.search(line) and not line.startswith(over + ("For comparison",))]

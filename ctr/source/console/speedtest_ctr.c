@@ -4,6 +4,8 @@
 #include "transfer_test.h"
 #include "../../../port/ppu/ppu_bench.h"
 #include "../../../port/ppu/ppu_port.h"
+#include "../../../port/ppu/ppu_wide.h"
+#include "../../../port/ppu/ppu_wide_game.h"
 #include "../../../probe/gbamap.h"
 #include "input.h"
 #include "ui_draw.h"
@@ -32,10 +34,11 @@ extern void CtrCleanZeroPage(void); // port/ctr/app.c
 extern unsigned char gCtrZeroPageByHand;
 #pragma weak CtrCleanZeroPage
 #pragma weak gCtrZeroPageByHand
-extern void PpuGlideSet(bool on);
-extern void PpuGlideOffset(int kirby, int *dx, int *dy);
 #pragma weak PpuGlideSet
 #pragma weak PpuGlideOffset
+#pragma weak PpuWideSetDraw
+#pragma weak ppu_wide_work_begin
+#pragma weak ppu_wide_lines
 extern void ctr_copy32(void *dst, const void *src, u32 bytes); // port/ctr: how snapshots are copied
 #pragma weak ctr_copy32
 extern u8 sub_080551FC(void *kirby, u16 room, u8 x, u8 y); // the game's own warp
@@ -426,6 +429,150 @@ static bool gliding(void) {
     return any;
 }
 
+// --- A wide picture by two cores -----------------------------------------------------
+// This core takes the lines from the top, a thread on core 1 those from the bottom, a few at a time, until they meet. The
+// app itself does not do that: this is to find out what it would be worth, above all on an Old 3DS.
+
+enum { PARTS_OF = 8, WIDE_W = 400, WIDE_H = 240, STRIDE_MAX = 512, HELPER_LIMIT = 30 }; // lines in a part; percent of core 1
+
+static struct {
+    Thread helper;
+    LightEvent work, done;
+    volatile bool quit;
+    void *of_core[2]; // PpuWideWork
+    uint16_t *copy;
+    const struct PpuWideFrame *frame;
+    uint16_t *out;
+    size_t stride;
+    int parts, height;
+    volatile s32 taken[2]; // parts, from the top and from the bottom
+    u32 lock;
+    u32 pictures, wrong, drawn_there;
+    uint32_t alone, both;
+    bool fresh, had_limit;
+    u32 limit;
+} pair;
+
+static int take(int core) {
+    int part = -1;
+    while (__ldrex((s32 *)&pair.lock) || __strex((s32 *)&pair.lock, 1)) {} // held for a few instructions only
+    __dmb();
+    if (pair.taken[0] + pair.taken[1] < pair.parts) {
+        part = core ? pair.parts - 1 - pair.taken[1] : pair.taken[0];
+        pair.taken[core]++;
+    }
+    __dmb();
+    pair.lock = 0;
+    return part;
+}
+
+static void draw_parts(int core) {
+    ppu_wide_work_begin(pair.of_core[core], pair.frame);
+    for (int i; (i = take(core)) >= 0;) {
+        const int from = i * PARTS_OF, to = from + PARTS_OF < pair.height ? from + PARTS_OF : pair.height;
+        ppu_wide_lines(pair.of_core[core], pair.frame, from, to, pair.out, pair.stride);
+    }
+}
+
+static void helper(void *arg) {
+    (void)arg;
+    for (;;) {
+        LightEvent_Wait(&pair.work);
+        if (pair.quit) return;
+        draw_parts(1);
+        __dmb();
+        LightEvent_Signal(&pair.done);
+    }
+}
+
+static void draw_twice(const struct PpuWideFrame *f, uint16_t *out, size_t stride, int lines) {
+    if (lines > WIDE_H || stride > STRIDE_MAX) { // does not fit in the copy, and never is like that
+        ppu_wide_work_begin(pair.of_core[0], f);
+        ppu_wide_lines(pair.of_core[0], f, 0, lines, out, stride);
+        return;
+    }
+    uint16_t *to[2] = {out, pair.copy};
+    const bool turn = pair.pictures++ & 1; // the second one finds more in the caches
+    pair.frame = f, pair.stride = stride, pair.height = lines;
+    for (int i = 0; i < 2; i++) {
+        pair.out = to[i];
+        const u64 a = svcGetSystemTick();
+        if (i == turn) {
+            ppu_wide_work_begin(pair.of_core[0], f);
+            ppu_wide_lines(pair.of_core[0], f, 0, lines, pair.out, stride);
+            pair.alone = (uint32_t)(svcGetSystemTick() - a);
+        } else {
+            pair.parts = (lines + PARTS_OF - 1) / PARTS_OF;
+            pair.taken[0] = pair.taken[1] = 0;
+            __dmb();
+            LightEvent_Signal(&pair.work);
+            draw_parts(0);
+            LightEvent_Wait(&pair.done);
+            pair.both = (uint32_t)(svcGetSystemTick() - a);
+            pair.drawn_there += (u32)pair.taken[1] * 100 / (u32)pair.parts;
+        }
+    }
+    bool same = true;
+    for (int y = 0; y < lines; y++) same &= !memcmp(out + (size_t)y * stride, pair.copy + (size_t)y * stride, WIDE_W * 2);
+    pair.wrong += !same;
+    pair.fresh = true;
+}
+
+static void pair_free(void) {
+    if (pair.had_limit) {
+        u32 now = 0;
+        Result rc = APT_SetAppCpuTimeLimit(pair.limit);
+        APT_GetAppCpuTimeLimit(&now);
+        speedtest_say(false, " core 1 time limit put back to %lu%%: %08lX, now %lu%%", pair.limit, (u32)rc, now);
+    }
+    for (int i = 0; i < 2; i++) free(pair.of_core[i]);
+    free(pair.copy);
+    memset(&pair, 0, sizeof pair);
+}
+
+static bool share_begin(void) {
+    s32 prio = 0x30;
+    if (!PpuWideSetDraw || !ppu_wide_lines || !ppu_wide_work_begin) return false;
+    pair_free();
+    for (int i = 0; i < 2; i++) pair.of_core[i] = memalign(32, PPU_WIDE_WORK_MAX);
+    pair.copy = memalign(32, STRIDE_MAX * WIDE_H * 2);
+    LightEvent_Init(&pair.work, RESET_ONESHOT);
+    LightEvent_Init(&pair.done, RESET_ONESHOT);
+    pair.had_limit = R_SUCCEEDED(APT_GetAppCpuTimeLimit(&pair.limit));
+    if (pair.of_core[0] && pair.of_core[1] && pair.copy) {
+        APT_SetAppCpuTimeLimit(HELPER_LIMIT);
+        svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+        pair.helper = threadCreate(helper, NULL, 0x4000, prio - 1, 1, false);
+    }
+    if (!pair.helper) {
+        speedtest_say(false, " core 1 gave no thread");
+        pair_free();
+        return false;
+    }
+    PpuWideSetDraw(draw_twice);
+    return true;
+}
+
+static bool shared(uint32_t *alone, uint32_t *both) {
+    const bool fresh = pair.fresh;
+    *alone = pair.alone, *both = pair.both;
+    pair.fresh = false;
+    return fresh;
+}
+
+static bool share_end(void) {
+    const bool good = !pair.wrong;
+    PpuWideSetDraw(NULL);
+    pair.quit = true;
+    LightEvent_Signal(&pair.work);
+    threadJoin(pair.helper, U64_MAX);
+    threadFree(pair.helper);
+    speedtest_say(false, " %lu pictures, %lu of them not the same; core 1, limited to %d%%, drew %lu%% of the lines", pair.pictures, pair.wrong, HELPER_LIMIT,
+                  pair.pictures ? pair.drawn_there / pair.pictures : 0);
+    pair_free();
+    return good;
+}
+
 static void bench_line(const char *line) { speedtest_say(false, " %s", line); }
 
 static bool renderer(void) {
@@ -501,6 +648,7 @@ void speedtest_page(const SpeedGame *game) {
     SpeedHost host = {
         .ticks = svcGetSystemTick, .ticks_per_ms = SYSCLOCK_ARM11 / 1000.0, .emulator = emulator && !old3ds_pretend("judge"), .write = write_line,
         .hardware = hardware, .picture = video_upload_picture, .settle = video_wait_chip, .keep_caches = video_keep_caches, .picture_ticks = video_upload_ticks, .renderer = renderer,
+        .share_begin = share_begin, .shared = shared, .share_end = share_end,
         .wide_set = app_wide_set, .get_picture = app_picture,
         .scenes = sub_080551FC ? ROOMS + 1 : 0, .scene = scene, .heavy = sub_080551FC ? SPEED_HEAVY : 0,
     };
