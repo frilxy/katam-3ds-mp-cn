@@ -20,6 +20,9 @@
 #     -s FACTOR    speed limit in percent, 0 = unlimited (default 100)
 #     -v PERCENT   volume (default 0)
 #     -m old       as an Old 3DS (default: new). Memory and cores, not the speed
+#     -D NAME      record the sound without loss to build/azahar/INSTANCE/dump/NAME.mkv, from the start of the emulator on.
+#                  No picture on a Mac: the emulator records it only with OpenGL 4.3. For pictures see "film" in
+#                  ctr/test/autotest.c. Move or delete the file afterwards.
 #
 # Several people and programs share the instances. -d, -p, -g and the run itself all
 # happen while this script has the instance to itself. Whatever is deleted, put or copied
@@ -46,11 +49,11 @@ MAX_MB=4096 # per instance; stop it rather than push the Mac into swap
 
 die() { echo "azahar.sh: $*" >&2; exit 2; }
 
-name= wait=900 limit=60 result= until= script= speed=100 volume=0 model=new puts=() dels=() gets=() out= movie=
-while getopts n:w:t:r:u:p:d:g:o:i:k:s:v:m: o; do
+name= wait=900 limit=60 result= until= script= speed=100 volume=0 model=new puts=() dels=() gets=() out= movie= dump=
+while getopts n:w:t:r:u:p:d:g:o:i:k:s:v:m:D: o; do
     case $o in
         n) name=$OPTARG ;; w) wait=$OPTARG ;; t) limit=$OPTARG ;; r) result=$OPTARG ;; u) until=$OPTARG ;;
-        p) puts+=("$OPTARG") ;; d) dels+=("$OPTARG") ;; g) gets+=("$OPTARG") ;; o) out=$OPTARG ;; i) script=$OPTARG ;; k) movie=$OPTARG ;; s) speed=$OPTARG ;; v) volume=$OPTARG ;; m) model=$OPTARG ;;
+        p) puts+=("$OPTARG") ;; d) dels+=("$OPTARG") ;; g) gets+=("$OPTARG") ;; o) out=$OPTARG ;; i) script=$OPTARG ;; k) movie=$OPTARG ;; s) speed=$OPTARG ;; v) volume=$OPTARG ;; m) model=$OPTARG ;; D) dump=$OPTARG ;;
         *) die "see the top of this file for usage" ;;
     esac
 done
@@ -58,6 +61,7 @@ shift $((OPTIND - 1))
 [ $# -eq 1 ] && [ -f "$1" ] || die "give one .3dsx or .cia file"
 case $model in old|new) ;; *) die "the model must be old or new" ;; esac
 case $name in a|b|"") ;; *) die "the instance must be a or b" ;; esac
+case $dump in *[!A-Za-z0-9_-]*) die "letters, digits, _ and - only in the name of -D" ;; esac
 names=${name:-a b}
 [ "${AZAHAR_PAIR:-1}" = 2 ] && names=$(echo "$names" | tr ab cd) # a second pair beside the first: never more than four, 2 GB each
 file=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
@@ -151,6 +155,8 @@ want = {
     "Miscellaneous": {"check_for_update_on_start": "false", "log_filter": "*:Info"},
     "Renderer": {"frame_limit": speed, "use_vsync": "false"},
     "System": {"is_new_3ds": "true" if model == "new" else "false"},
+    "VideoDumping": {"output_format": "matroska", "format_options": "", "video_encoder": "ffv1", "video_encoder_options": "pixel_format:bgr0",
+                     "video_bitrate": "2500000", "audio_encoder": "flac", "audio_encoder_options": "", "audio_bitrate": "64000"},
     "UI": {"firstStart": "false", "confirmClose": "false", "enable_discord_presence": "false",
            "pauseWhenInBackground": "false", "calloutFlags": "1"},
 }
@@ -202,7 +208,8 @@ fi
 rm -f "$data/log/azahar_log.txt"
 marker=$BASE/$name/started
 touch "$marker"
-start "$BASE/$name/console.log" "$limit" ${movie:+-p "$movie"} "$file"
+[ -z "$dump" ] || { mkdir -p "$BASE/$name/dump" && rm -f "$BASE/$name/dump/$dump.mkv"; }
+start "$BASE/$name/console.log" "$limit" ${movie:+-p "$movie"} ${dump:+-d "$BASE/$name/dump/$dump.mkv"} "$file"
 
 begun=$SECONDS peak=0 why="time limit of ${limit}s reached" status=1
 [ -n "$result" ] || status=0
