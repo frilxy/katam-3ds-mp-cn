@@ -216,6 +216,10 @@ int kn_rb_pop_checksum(kn_rollback *rb, uint32_t *frame, uint64_t *hash);
  * Ignoring negative values is fine: players ahead slow down to meet the rest. */
 int32_t kn_rb_pace_ppm(const kn_rollback *rb);
 
+/* 1 if kn_rb_begin with keys would not advance now: the others' inputs are max_rollback frames
+ * behind, or our own are not acknowledged. Changes nothing, counts nothing. */
+int kn_rb_must_wait(const kn_rollback *rb);
+
 /* Replays done by the last kn_rb_run; 0 if it did not roll back. */
 uint32_t kn_rb_last_depth(const kn_rollback *rb);
 

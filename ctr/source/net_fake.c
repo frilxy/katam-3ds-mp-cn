@@ -274,4 +274,6 @@ int nif_replay_due(void) {
     return n.state == NIF_PLAYING && f / 300 <= n.stats.stalls && f % 40 == 20 && f >= RING ? (int)(f / 40 % NIF_ROLLBACK_MAX) + 1 : 0;
 }
 
+bool nif_must_wait(void) { return false; }
+
 void nif_stats(NifStats *out) { *out = n.stats; }

@@ -293,13 +293,18 @@ static uint32_t first_unacked(const kn_rollback *rb)
     return first;
 }
 
+int kn_rb_must_wait(const kn_rollback *rb)
+{
+    return rb->frame - compute_confirmed(rb) >= rb->cfg.max_rollback ||
+           rb->next[rb->cfg.local_slot] - first_unacked(rb) >= KN_MAX_KEYS;
+}
+
 int kn_rb_begin(kn_rollback *rb, const uint16_t *keys)
 {
     int me = rb->cfg.local_slot;
     rb->will_advance = 0;
     if (keys) {
-        if (rb->frame - compute_confirmed(rb) >= rb->cfg.max_rollback ||
-            rb->next[me] - first_unacked(rb) >= KN_MAX_KEYS) {
+        if (kn_rb_must_wait(rb)) {
             rb->stats.stalls++;
         } else {
             rb->input[me][AT(rb->frame)] = *keys & KN_KEYS_VALID;

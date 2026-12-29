@@ -1195,9 +1195,8 @@ static bool bottom_buttons(void) {
     g.tapped = -1;
     if (b < 0) return false;
     if (!g.asking) {
-        menu_sound_play(MENU_OK);
-        if (b == 0) report();
-        else ask_to_leave();
+        if (b == 0) menu_sound_play(MENU_OK), report();
+        else ask_to_leave(); // plays the sound itself
     } else if (b == 0) {
         menu_sound_play(MENU_OK);
         return true;
@@ -1212,9 +1211,28 @@ static bool bottom_buttons(void) {
     return false;
 }
 
+// The game cannot go on before the others' inputs are here. Rather than give the whole refresh away, look again every
+// millisecond for a while: an Old 3DS starts its work right at the refresh and has most of it still ahead. A New one has
+// slept past LOOK_AGAIN_US already (late start), so nothing changes for it. The netcode is not asked meanwhile and
+// counts one wait as before. The buttons are read afterwards, so they only get fresher. Counts as waiting, not as work.
+#define LOOK_AGAIN_US 6000
+static u64 look_ticks; // ticks of this refresh spent here
+
+static void look_again(void) {
+    if (!nif_must_wait()) return;
+    const u64 begun = svcGetSystemTick();
+    while (nif_must_wait() && ms_since(video_refreshed_at()) * 1000.0f < LOOK_AGAIN_US) {
+        diag_timer_start(DIAG_T_IDLE);
+        svcSleepThread(1000 * 1000);
+        diag_timer_stop(DIAG_T_IDLE);
+        net_poll();
+    }
+    look_ticks += svcGetSystemTick() - begun;
+}
+
 // Runs one game frame with the newest buttons. False if online play has to wait.
 static bool simulate(uint32_t flags) {
-    if (g.online) net_poll(); // remote inputs first, own buttons last
+    if (g.online) net_poll(), look_again(); // remote inputs first, own buttons last
 #ifdef AUTOTEST
     autotest_next(frame_now());
 #endif
@@ -1327,6 +1345,7 @@ static void people_step(void) {
     }
     if (!dropped_news(&g.dropped, &g.lobby, g.net.cpu_mask, said, sizeof said)) return;
     tell(said), notice_dropped = g.dropped.last;
+    menu_sound_play(MENU_BACK); // the notice is on the bottom screen, and the player looks at the top one
     g.header_age = 0; // the log says it at once, too
     diag_event(DIAG_E_NOTE, people_here(&g.lobby, g.net.cpu_mask), (s32)g.net.frame, "a player dropped out: who still plays, frame");
 #ifdef AUTOTEST
@@ -1402,6 +1421,7 @@ static bool play_refresh(void) {
 
     u64 start = svcGetSystemTick();
     bool fresh = false, leave = false;
+    look_ticks = 0;
     leave_out_begin(&g.left_out, refreshes - 1 + !gpu_in_time);
     for (int i = 0; i < n; i++) {
         if (simulate(i + 1 < n ? APP_NO_VIDEO : 0)) {
@@ -1421,7 +1441,7 @@ static bool play_refresh(void) {
     diag_timer_start(DIAG_T_PRESENT);
     video_end();
     diag_timer_stop(DIAG_T_PRESENT);
-    g.cpu_ms = ms_since(start);
+    g.cpu_ms = ms_since(start + look_ticks);
     g.late_ms = (float)wait / 1000.0f;
     const float gpu_ms = shown ? video_gpu_ms() : 0;
     g.work_us = (uint32_t)((g.cpu_ms + gpu_ms) * 1000.0f);

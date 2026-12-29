@@ -120,6 +120,9 @@ const char *nif_notice(void); // something the player should know that ends noth
 bool nif_advance(uint16_t local_keys, uint32_t flags, const NifGame *game);
 // Between nif_poll() and nif_advance(): how many frames that nif_advance() will replay before the new one. Exact.
 int nif_replay_due(void);
+// Between nif_poll() and nif_advance(): nif_advance() would run no frame, because the others' inputs are missing.
+// Asking costs nothing and counts nothing, so a caller may poll and ask again within the same refresh.
+bool nif_must_wait(void);
 void nif_stats(NifStats *out);
 
 // --- Games nearby, over local wireless --------------------------------------

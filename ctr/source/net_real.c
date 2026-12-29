@@ -807,6 +807,7 @@ bool nif_advance(uint16_t local_keys, uint32_t flags, const NifGame *game) {
 }
 
 int nif_replay_due(void) { return n.state == NIF_PLAYING ? (int)kn_rb_pending(&s.rb) : 0; }
+bool nif_must_wait(void) { return n.state == NIF_PLAYING && kn_rb_must_wait(&s.rb); }
 
 void nif_stats(NifStats *out) {
     memset(out, 0, sizeof *out);
