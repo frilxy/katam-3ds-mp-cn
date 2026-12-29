@@ -41,7 +41,8 @@ Find people to play with, or leave a suggestion: [discord.gg/RMhdr37mXd](https:/
 - **Saves**: every console has a list of saves. The host picks one and everyone plays in it.
 - **60 frames per second**, also where the original slows down. Apart from that it plays like the original,
   and is tested against it frame by frame.
-- **Old and New 3DS** play together. A New 3DS has the smoother picture online.
+- **Old and New 3DS** play together, at full speed on every model. Online, an older model sometimes skips a
+  picture; a New 3DS stays smooth.
 
 ## Setup
 
