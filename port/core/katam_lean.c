@@ -21,6 +21,18 @@
 #define MAPS      0x0600B000u
 #define MAPS_END  0x06010000u
 #define MAGIC 0x4B4C4541u
+// Parts between HEAP_END and REST_END that the game writes only at a door, when a tile of a room changes or in the demo: each
+// has a number as video memory has, and a snapshot leaves out those with equal numbers. All borders are multiples of 32, so a
+// part may be a little smaller than its array: what is cut off is copied always.
+#define PARTS 7
+static const struct { u32 from, to; } kPart[PARTS] = {
+    { 0x02024EE0, 0x02026D40 }, // gUnk_02024ED0: what is solid, of 4 rooms
+    { 0x02026D60, 0x02028BE0 }, // gUnk_02026D60: the shape of the 4 rooms
+    { LEVEL, 0x0202CBC0 }, { 0x0202CBC0, 0x020308C0 }, { 0x020308C0, 0x020345A0 }, { 0x020345A0, LEVEL_END }, // the maps, about one room each
+    { 0x020389A0, 0x0203A9A0 }, // gUnk_02038990: the buttons of the demo
+};
+// The numbers live where the blocks of video memory with maps would have theirs: those are copied always and have none.
+#define PART(head) ((head)->vram + BLOCK(MAPS))
 
 struct KatamLean gKatamLean = { MAGIC, GBA_EWRAM_BASE + 32, 0, 1 };
 u32 gKatamLeanMissed;
@@ -39,9 +51,19 @@ void KatamLeanStart(void)
 
 static void Touch(uintptr_t from, uintptr_t to)
 {
+    u32 i;
+
+    if (from >= kPart[PARTS - 1].to || to <= kPart[0].from || from >= to)
+        return;
+    sLevels++;
+    for (i = 0; i < PARTS; i++)
+        if (from < kPart[i].to && to > kPart[i].from)
+            PART(&gKatamLean)[i] = sLevels;
     if (from < LEVEL_END && to > LEVEL)
-        gKatamLean.level = ++sLevels;
+        gKatamLean.level = sLevels;
 }
+
+static void TouchParts(void) { Touch(kPart[0].from, kPart[PARTS - 1].to); }
 
 static void TouchVram(uintptr_t from, uintptr_t to)
 {
@@ -52,14 +74,19 @@ static void TouchVram(uintptr_t from, uintptr_t to)
     i = from < GBA_VRAM_BASE ? 0 : BLOCK(from);
     end = to > VRAM_END ? BLOCKS : BLOCK(to - 1) + 1;
     for (sLevels++; i < end; i++)
-        gKatamLean.vram[i] = sLevels;
+        if (i - BLOCK(MAPS) >= BLOCK(MAPS_END) - BLOCK(MAPS)) // those with maps are copied always, and their numbers are the parts'
+            gKatamLean.vram[i] = sLevels;
 }
 
-// Without a look at the length: the game also passes sources that are not in memory.
-static void TouchPacked(const void *dest)
+// The game also passes sources that are not in memory: only the ROM is asked for the length.
+static void TouchPacked(const u32 *src, const void *dest)
 {
-    if ((uintptr_t)dest >= GBA_EWRAM_BASE)
-        Touch((uintptr_t)dest, LEVEL_END);
+    if ((uintptr_t)dest < GBA_EWRAM_BASE || (uintptr_t)dest >= kPart[PARTS - 1].to)
+        return;
+    if ((uintptr_t)src >= GBA_ROM_BASE && (uintptr_t)src < GBA_ROM_BASE + 0x1000000)
+        Touch((uintptr_t)dest, (uintptr_t)dest + (*src >> 8));
+    else
+        Touch((uintptr_t)dest, kPart[PARTS - 1].to);
 }
 
 static void TouchPackedVram(const void *src, const void *dest)
@@ -142,7 +169,7 @@ u32 __wrap_VramMalloc(u32 tiles)
 void __real_LZ77UnCompWram(const u32 *, void *);
 void __wrap_LZ77UnCompWram(const u32 *src, void *dest)
 {
-    TouchPacked(dest);
+    TouchPacked(src, dest);
     TouchPackedVram(src, dest);
     Unpack(src, dest, __real_LZ77UnCompWram);
 }
@@ -150,7 +177,7 @@ void __wrap_LZ77UnCompWram(const u32 *src, void *dest)
 void __real_LZ77UnCompVram(const u32 *, void *);
 void __wrap_LZ77UnCompVram(const u32 *src, void *dest)
 {
-    TouchPacked(dest);
+    TouchPacked(src, dest);
     TouchPackedVram(src, dest);
     Unpack(src, dest, __real_LZ77UnCompVram);
 }
@@ -158,7 +185,7 @@ void __wrap_LZ77UnCompVram(const u32 *src, void *dest)
 void __real_RLUnCompWram(const u32 *, void *);
 void __wrap_RLUnCompWram(const u32 *src, void *dest)
 {
-    TouchPacked(dest);
+    TouchPacked(src, dest);
     TouchPackedVram(src, dest);
     Unpack(src, dest, __real_RLUnCompWram);
 }
@@ -166,7 +193,7 @@ void __wrap_RLUnCompWram(const u32 *src, void *dest)
 void __real_RLUnCompVram(const u32 *, void *);
 void __wrap_RLUnCompVram(const u32 *src, void *dest)
 {
-    TouchPacked(dest);
+    TouchPacked(src, dest);
     TouchPackedVram(src, dest);
     Unpack(src, dest, __real_RLUnCompVram);
 }
@@ -207,26 +234,62 @@ void __wrap_PortDmaSet(int channel, const void *src, void *dest, u32 control)
     __real_PortDmaSet(channel, src, dest, control);
 }
 
-// The game's only other writer of the maps, and the two functions that call it from its own file.
+// The game's only other writer of the maps: one tile of a room changes, which happens in fights all the time. It stores four
+// entries of the room's map, two in each of two rows, and one of gUnk_02024ED0. Exactly these addresses are noted, computed
+// as there, so the maps of the other rooms stay out of the next snapshots.
 void __real_sub_08001408(u8, union LevelInfo_1E0, void *, u8 *);
 void __wrap_sub_08001408(u8 player, union LevelInfo_1E0 tile, void *old, u8 *oldShape)
 {
-    Touch(LEVEL, LEVEL_END);
+    const struct LevelInfo *level = gCurLevelInfo + player;
+
+    if (player >= 4 || level->unk65E >= 4) // not one of the four rooms
+        TouchParts();
+    else {
+        u32 x = tile.pat1->unk02, y = tile.pat1->unk03, row = level->roomWidth >> 3, at = (y << 1) * row + x * 2;
+        uintptr_t map = (uintptr_t)&gUnk_02028EE0[level->unk65E], solid = (uintptr_t)gUnk_02024ED0[level->unk65E] + y * (row / 2) + x;
+
+        Touch(map + at, map + (at + row + 2) * 2); // from the first byte in a map of bytes to the last in a map of words
+        Touch(solid, solid + 1);
+    }
     __real_sub_08001408(player, tile, old, oldShape);
 }
 
+// The two functions that call it from its own file. Nothing calls them.
 void __real_sub_0800A8C8(u8, u8, u8);
 void __wrap_sub_0800A8C8(u8 player, u8 x, u8 y)
 {
-    Touch(LEVEL, LEVEL_END);
+    TouchParts();
     __real_sub_0800A8C8(player, x, y);
 }
 
 void __real_sub_0800A8F8(u8, u8, u8);
 void __wrap_sub_0800A8F8(u8 player, u8 x, u8 y)
 {
-    Touch(LEVEL, LEVEL_END);
+    TouchParts();
     __real_sub_0800A8F8(player, x, y);
+}
+
+// A mirror door opens or closes: one entry of gUnk_02024ED0, stored directly.
+u8 __real_sub_0800255C(u8, u16, u16, u8);
+u8 __wrap_sub_0800255C(u8 player, u16 x, u16 y, u8 value)
+{
+    Touch(kPart[0].from, kPart[0].to);
+    return __real_sub_0800255C(player, x, y, value);
+}
+
+// The demo's buttons: filled through CpuSet, which is seen above, and these two store into them directly.
+void __real_sub_080204B0(u16, void *, u32);
+void __wrap_sub_080204B0(u16 player, void *src, u32 count)
+{
+    Touch(kPart[PARTS - 1].from, kPart[PARTS - 1].to);
+    __real_sub_080204B0(player, src, count);
+}
+
+u16 __real_sub_0802055C(u16);
+u16 __wrap_sub_0802055C(u16 player)
+{
+    Touch(kPart[PARTS - 1].from, kPart[PARTS - 1].to);
+    return __real_sub_0802055C(player);
 }
 
 // Pictures of sprites in a background, and pieces of a background that are turned over: stored into the map directly, and that
@@ -292,15 +355,26 @@ const u32 *KatamLeanVram(void) { return sCopyAll ? NULL : gKatamLean.vram; }
 
 #define IMAGE(a) (image + ((a) - GBA_EWRAM_BASE))
 
+// From HEAP_END to REST_END without the parts whose numbers are equal, in as few pieces as possible.
+static void CopyRest(u8 *to, const u8 *from, const u32 *a, const u32 *b, bool8 all, KatamCopy *copy)
+{
+    u32 i, start = HEAP_END;
+
+    for (i = 0; i < PARTS; i++)
+        if (a[i] == b[i] && !all) {
+            if (kPart[i].from > start)
+                copy(to + (start - HEAP_END), from + (start - HEAP_END), kPart[i].from - start);
+            start = kPart[i].to;
+        }
+    copy(to + (start - HEAP_END), from + (start - HEAP_END), REST_END - start);
+}
+
 void KatamLeanSave(u8 *image, u8 *vram, struct KatamLean *head, KatamCopy *copy)
 {
     bool8 ours = head->magic == MAGIC;
 
     copy(IMAGE(GBA_EWRAM_BASE), (void *)GBA_EWRAM_BASE, gKatamLean.heap_top - GBA_EWRAM_BASE);
-    copy(IMAGE(HEAP_END), (void *)HEAP_END, LEVEL - HEAP_END);
-    if (!ours || head->level != gKatamLean.level)
-        copy(IMAGE(LEVEL), (void *)LEVEL, LEVEL_END - LEVEL);
-    copy(IMAGE(LEVEL_END), (void *)LEVEL_END, REST_END - LEVEL_END);
+    CopyRest(IMAGE(HEAP_END), (const u8 *)HEAP_END, PART(head), PART(&gKatamLean), !ours, copy);
     if (gKatamLean.end_used)
         copy(IMAGE(REST_END), (void *)REST_END, EWRAM_TOP - REST_END);
     if (ours && !sCopyAll)
@@ -314,10 +388,7 @@ void KatamLeanLoad(const u8 *image, const u8 *vram, const struct KatamLean *head
     copy((void *)GBA_EWRAM_BASE, IMAGE(GBA_EWRAM_BASE), head->heap_top - GBA_EWRAM_BASE);
     if (gKatamLean.heap_top > head->heap_top)
         memset((void *)(uintptr_t)head->heap_top, 0, gKatamLean.heap_top - head->heap_top);
-    copy((void *)HEAP_END, IMAGE(HEAP_END), LEVEL - HEAP_END);
-    if (gKatamLean.level != head->level)
-        copy((void *)LEVEL, IMAGE(LEVEL), LEVEL_END - LEVEL);
-    copy((void *)LEVEL_END, IMAGE(LEVEL_END), REST_END - LEVEL_END);
+    CopyRest((u8 *)HEAP_END, IMAGE(HEAP_END), PART(head), PART(&gKatamLean), FALSE, copy);
     if (head->end_used)
         copy((void *)REST_END, IMAGE(REST_END), EWRAM_TOP - REST_END);
     else if (gKatamLean.end_used)

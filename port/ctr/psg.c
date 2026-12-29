@@ -147,6 +147,8 @@ static void SetDigits(PsgTone *t, const PsgRegs *r)
     t->key = key;
 }
 
+static struct { uint32_t pitch, rate, step; int bits, known; } sStep[3];
+
 static void SetPitches(Psg *p, const PsgRegs *r)
 {
     static const uint8_t mul[3] = { 17, 17, 16 }; // 2^17, 2^17 and 2^16 turns a second / (2048 - n)
@@ -162,15 +164,22 @@ static void SetPitches(Psg *p, const PsgRegs *r)
                 p->pitch = p->pitch_reg = (uint16_t)pitch;
             pitch = p->pitch;
         }
-        step = ((uint64_t)1 << (31 + mul[i])) / ((2048 - pitch) * p->rate);
-        if (i == 2 && p->tone[2].bits == 6)
-            step >>= 1;
-        p->tone[i].step = step >> 31 ? 0 : (uint32_t)step; // above what can be heard: no tone
+        // Called for every step of the envelopes, 9 or 10 times a block, and a pitch seldom changes: the division only for a new one.
+        if (sStep[i].pitch != pitch || sStep[i].rate != p->rate || sStep[i].bits != p->tone[i].bits || !sStep[i].known) {
+            step = ((uint64_t)1 << (31 + mul[i])) / ((2048 - pitch) * p->rate);
+            if (i == 2 && p->tone[2].bits == 6)
+                step >>= 1;
+            sStep[i].step = step >> 31 ? 0 : (uint32_t)step; // above what can be heard: no tone
+            sStep[i].pitch = pitch, sStep[i].rate = p->rate, sStep[i].bits = p->tone[i].bits, sStep[i].known = 1;
+        }
+        p->tone[i].step = sStep[i].step;
     }
 }
 
 // The average of the wave over each sample, not its value at one point: that is what keeps high
 // notes from whistling. 64 times a digit.
+static struct { uint32_t step; int f; int32_t inv; } sInv[8]; // step 0 never comes here, so an empty entry fits nothing
+
 static void Tone(PsgTone *t, int32_t *out, int n)
 {
     uint32_t phase = t->phase, step = t->step;
@@ -184,7 +193,10 @@ static void Tone(PsgTone *t, int32_t *out, int n)
         memset(out, 0, (size_t)n * sizeof *out);
         return;
     }
-    inv = (int32_t)(((uint64_t)1 << (f + 32)) / step);
+    i = (int)((step * 2654435761u) >> 29); // three tones, each with its own step most of the time
+    if (step != sInv[i].step || f != sInv[i].f)
+        sInv[i].step = step, sInv[i].f = f, sInv[i].inv = (int32_t)(((uint64_t)1 << (f + 32)) / step);
+    inv = sInv[i].inv;
     for (i = 0; i < n; i++) {
         uint32_t next = phase + step, j = next >> down;
         int32_t to = t->sum[j] * 16384 + t->digit[j] * (int32_t)((next & (digit - 1)) >> f);
@@ -199,11 +211,18 @@ static void Tone(PsgTone *t, int32_t *out, int n)
 
 static void SetClock(Psg *p, const PsgRegs *r)
 {
+    static struct { uint32_t n, rate, step, inv; int known; } was;
     uint32_t n = r->nr4[3], s = n >> 4, div = n & 7;
-    uint64_t f = (uint64_t)(div ? 524288 : 1048576) * CLOCK / (div ? div : 1); // Hz, before the shift
 
-    p->clock_step = s > 13 ? 0 : (uint32_t)((f >> (s + 1)) / (2 * p->rate));
-    p->clock_inv = p->clock_step ? (32u << 24) / p->clock_step : 0;
+    if (!was.known || was.n != n || was.rate != p->rate) {
+        uint64_t f = (uint64_t)(div ? 524288 : 1048576) * CLOCK / (div ? div : 1); // Hz, before the shift
+
+        was.step = s > 13 ? 0 : (uint32_t)((f >> (s + 1)) / (2 * p->rate));
+        was.inv = was.step ? (32u << 24) / was.step : 0;
+        was.n = n, was.rate = p->rate, was.known = 1;
+    }
+    p->clock_step = was.step;
+    p->clock_inv = was.inv;
 }
 
 static void Noise(Psg *p, const PsgRegs *r, int32_t *out, int n)
@@ -265,6 +284,20 @@ static void AddSide(int32_t *bus, const int32_t *in, int n, int32_t *gain, int32
             bus[i] += (in[i] * g) >> 9;
 }
 
+// While no channel sounds and the filter has run empty, the bus would be all zeros and add nothing: then it is not even made.
+static int sBusMade, sBusSamples;
+
+static void MakeBus(const Psg *p, int n)
+{
+    int side;
+
+    for (side = 0; side < 2; side++) {
+        memcpy(sBus[side], p->past[side], sizeof p->past[side]);
+        memset(sBus[side] + 22, 0, 2 * (size_t)n * sizeof(int32_t));
+    }
+    sBusMade = 1;
+}
+
 static void Segment(Psg *p, const PsgRegs *r, int at, int n)
 {
     int i;
@@ -284,6 +317,8 @@ static void Segment(Psg *p, const PsgRegs *r, int at, int n)
         right = r->nr51 >> i & 1 ? v * ((r->nr50 & 7) + 1) : 0;
         if (!(left | right | c->left | c->right))
             continue;
+        if (!sBusMade)
+            MakeBus(p, sBusSamples);
         if (i == 3)
             Noise(p, r, sOne, n);
         else
@@ -307,10 +342,14 @@ void PsgRender(Psg *p, const PsgRegs *r, int32_t *left, int32_t *right, int n)
 {
     int at = 0, side, busy = 0;
 
-    for (side = 0; side < 2; side++) {
-        memcpy(sBus[side], p->past[side], sizeof p->past[side]);
-        memset(sBus[side] + 22, 0, 2 * (size_t)n * sizeof(int32_t));
-    }
+    for (side = 0; side < 2 && !busy; side++)
+        for (at = 0; at < 22 && !busy; at++)
+            busy = p->past[side][at] != 0;
+    sBusMade = 0;
+    sBusSamples = n;
+    if (busy)
+        MakeBus(p, n);
+    at = busy = 0;
     SetPulse(&p->tone[0], r->nr1[1] >> 6);
     SetPulse(&p->tone[1], r->nr2[1] >> 6);
     SetDigits(&p->tone[2], r);
@@ -331,6 +370,8 @@ void PsgRender(Psg *p, const PsgRegs *r, int32_t *left, int32_t *right, int n)
         }
         p->tick_left -= (uint32_t)k << 16;
     }
+    if (!sBusMade)
+        return; // the filter's past is all zeros and stays so
     for (side = 0; side < 2; side++) {
         for (at = 0; at < 2 * n + 22 && !busy; at++)
             busy = sBus[side][at] != 0;

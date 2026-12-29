@@ -43,7 +43,7 @@ saves:
 lean:
 	@node lean.js stores 1 20000 && node lean.js stores 1 20000 15 full && node lean.js stores 2 8000 0
 	@node lean.js ring 1 20000 && node lean.js ring 2 20000 15 full && node lean.js ring 3 8000 0 && node lean.js rooms 150
-	@for k in heap level end vram; do node lean.js ring 1 4000 15 $$k | grep '^FAIL' || exit 1; done # must fail
+	@for k in heap level end vram solid shape map1 map2 map3 demo; do node lean.js ring 1 4000 15 $$k | grep '^FAIL' || exit 1; done # must fail
 	@node rollback.js 2 8000 15 12 | grep '^ok'
 	@SNAP=lean node over.js | grep '^ok' && SNAP=lean node four.js 1 12000 15 cpu pause
 .PHONY: all saves viewpair lean soak $(TESTS)

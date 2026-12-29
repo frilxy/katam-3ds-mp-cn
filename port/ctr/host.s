@@ -83,3 +83,67 @@ ctr_clear:
     bgt   1b
     bx    lr
     .size ctr_clear, .-ctr_clear
+
+@ void *memcpy(void *dst, const void *src, size_t bytes), for the whole program in place of the C library's, which copies 16
+@ bytes in 12 instructions without a preload, and one byte at a time unless both ends are word aligned.
+@ Whole cache lines with a preload when both ends can be word aligned together,
+@ words for the rest, bytes only for the first and last few and for ends that cannot be aligned together.
+@ Copies upwards, like the C version it replaces. No unaligned access. r0 is never written: it is the result.
+    .section .text.memcpy,"ax",%progbits
+    .align 5
+    .global memcpy
+    .type memcpy,%function
+memcpy:
+    .fnstart
+    .cantunwind
+    mov   ip, r0
+    cmp   r2, #8
+    blo   7f
+    eor   r3, r0, r1
+    tst   r3, #3
+    bne   6f
+0:  tst   ip, #3                @ bytes up to a word border; at least 8 are left
+    ldrneb r3, [r1], #1
+    subne r2, r2, #1
+    strneb r3, [ip], #1
+    bne   0b
+    subs  r2, r2, #32
+    blo   3f
+    push  {r4-r10}
+2:  pld   [r1, #96]
+    ldmia r1!, {r3-r10}
+    subs  r2, r2, #32
+    stmia ip!, {r3-r10}
+    bhs   2b
+    pop   {r4-r10}
+3:  adds  r2, r2, #28           @ r2 = bytes left - 4
+    blo   5f
+4:  ldr   r3, [r1], #4
+    subs  r2, r2, #4
+    str   r3, [ip], #4
+    bhs   4b
+5:  adds  r2, r2, #4            @ 0 to 3 left
+    bxeq  lr
+7:  cmp   r2, #0
+    bxeq  lr
+8:  ldrb  r3, [r1], #1
+    subs  r2, r2, #1
+    strb  r3, [ip], #1
+    bne   8b
+    bx    lr
+6:  tst   r3, #1                @ the ends differ in their low bits: halfwords if both are even or both odd
+    bne   8b
+    tst   ip, #1
+    ldrneb r3, [r1], #1
+    subne r2, r2, #1
+    strneb r3, [ip], #1
+    subs  r2, r2, #2
+61: ldrh  r3, [r1], #2
+    subs  r2, r2, #2
+    strh  r3, [ip], #2
+    bhs   61b
+    adds  r2, r2, #2
+    bne   8b
+    bx    lr
+    .fnend
+    .size memcpy, .-memcpy

@@ -18,8 +18,9 @@ struct KatamLean {
     u32 magic;
     u32 heap_top; // above it the heap has never been written since the start, so it is zero
     u32 end_used; // the game got ewram_end instead of memory and may write there
-    u32 level;    // equal numbers mean equal level maps
-    u32 vram[0x18000 / KATAM_VRAM_BLOCK]; // the same for each block of video memory. Not used for those with maps
+    u32 level;    // new whenever a level map is written. What is copied goes by the numbers of the parts
+    u32 vram[0x18000 / KATAM_VRAM_BLOCK]; // equal numbers mean an equal block of video memory. Those with maps have none:
+                                          // their places hold the numbers of the parts of EWRAM (kPart in katam_lean.c)
 };
 
 typedef void KatamCopy(void *dst, const void *src, u32 bytes); // whole blocks of 32 bytes, both aligned to 4

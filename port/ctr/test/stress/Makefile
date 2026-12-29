@@ -32,7 +32,7 @@ restores restores-control: $(B)/restores $(B)/restores.elf
 $(B)/restores: $(HERE)/restores.c $(HERE)/model.c $(HERE)/cpu.h $(HERE)/thumb.h
 	@clang -O3 -Wall -Wno-unused-function -o $@ $< -lz
 $(B)/restores.elf: $(HERE)/restores_guest.c $(HERE)/guest.c $(B)/game.elf
-	@$(T)gcc $(ARCH) -I$(R)/ctr/source -c $(HERE)/restores_guest.c -o $(B)/restores_guest.o
+	@$(T)gcc $(ARCH) -mno-unaligned-access -I$(R)/ctr/source -c $(HERE)/restores_guest.c -o $(B)/restores_guest.o
 	@$(T)gcc $(ARCH) -nostartfiles -Wl,-Ttext=0x00100000,-e,guest_entry,--gc-sections,--no-enum-size-warning,--no-warnings $(KATAM_LEAN_LINK) \
 	    $(B)/restores_guest.o $(B)/conv.o $(LIB) -lm -o $@
 .PHONY: all tools restores restores-control
