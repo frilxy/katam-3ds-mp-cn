@@ -18,12 +18,10 @@ bool32 PpuWideAround(const struct LevelInfo *level, const u16 *map, int w, int h
 u16 PpuWideAroundCell(int x, int y);
 // n of them next to each other, from x on: what PpuWideAroundCell() gives for each.
 void PpuWideAroundCells(int x, int y, int n, u16 *out);
-#ifdef PPU_WIDE_TEST
-// For the tests only. TRUE: what is there is ground or rock. Beside and above the room, and in the room's own outermost
+// TRUE: what is there is ground or rock. Beside and above the room, and in the room's own outermost
 // tile, which the original never shows; FALSE anywhere else, for plants, water and clouds, and in rooms that the table
 // does not know. For whole blocks: only where the tile has a colour is there ground.
 bool32 PpuWideAroundSolid(int x, int y);
-#endif
 // What to draw for a tile of the room itself, which has the map entry cell now. Only the outermost one on the
 // left, on the right and at the top, and only plain ground, can be another one: the original never shows these 8
 // pixels, and what is there does not always go together with anything. All that the original can show stays the

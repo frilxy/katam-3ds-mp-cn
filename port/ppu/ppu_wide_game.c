@@ -1147,8 +1147,9 @@ static int LoopRow(const struct LevelInfo *l, int y)
 // they are over the room's own tiles. That includes what leaves the room.
 #ifdef PPU_WIDE_TEST
 bool gWideTestNoPieces; // as if the table did not know the room
-static struct { bool8 there; int x, y; } sAroundTest; // the room's tile in the picture's first cell
+bool gWideTestNoCover;  // enemies inside the ground are drawn in front of it
 #endif
+static struct { bool8 there; int x, y, w, h; } sGround; // the ground of the table is there; the room's tile in the picture's first cell, its size
 static int BuildRoom(const struct View *v)
 {
     const struct Background *bg = &v->level->unkC0[1];
@@ -1186,11 +1187,11 @@ static int BuildRoom(const struct View *v)
         if (around || (!v->sky && CameraLeaves(v)))
             BuildAround(v->level, map, w / 2, h / 2, around);
     }
-#ifdef PPU_WIDE_TEST
-    sAroundTest.there = pieces;
-    sAroundTest.x = sx;
-    sAroundTest.y = sy;
-#endif
+    sGround.there = pieces;
+    sGround.x = sx;
+    sGround.y = sy;
+    sGround.w = w;
+    sGround.h = h;
     for (row = 0; row < PPU_WIDE_ROWS; row++) {
         int y = v->sky ? (sy + row + SKY_ROUND) % SKY_ROUND : LoopRow(v->level, sy + row), a = sx < 0 ? -sx : 0, b = w - sx < PPU_WIDE_COLS ? w - sx : PPU_WIDE_COLS;
 
@@ -2044,6 +2045,129 @@ static bool32 BehindTheWall(const struct Note *n)
     return d && DoorWasOut(d, 0) == 1;
 }
 
+// ---- Enemies inside the ground around the room ---------------------------------------------------
+
+// Nothing stops an enemy at the end of a room: one that hops or is hit there can go on, and may stay, and its shots fly on.
+// The original never shows what lies there. The wide picture has ground there, so what is inside it is behind it. Not for the
+// bosses, whose attacks go through the whole picture, and not for what a Kirby does.
+static bool32 IsEnemy(uintptr_t a)
+{
+    const struct Object *o = (const void *)a;
+
+    return GameMemory(a, sizeof *o) && o->base.header.kind == 1 && ObjType0To37(o);
+}
+
+// The enemy or the shot that the sprite belongs to, or NULL.
+static const struct ObjectBase *OfEnemy(const struct Note *n)
+{
+    uintptr_t at = n->object, parent;
+    const struct ObjectBase *o;
+
+    if (GameMemory(at, sizeof(struct EffectObject)) && ((const struct ObjectHeader *)at)->kind == 3)
+        at = (uintptr_t)((const struct EffectObject *)at)->parent;
+    if (IsEnemy(at))
+        return (const void *)at;
+    o = (const void *)at;
+    if (!GameMemory(at, sizeof *o) || o->header.kind != 2)
+        return NULL;
+    // An enemy can be gone before its shot. A Kirby never is.
+    parent = (uintptr_t)o->parent;
+    if (parent >= (uintptr_t)gKirbys && parent < (uintptr_t)&gKirbys[4])
+        return NULL;
+    return GameMemory(parent, sizeof(struct Object)) && ((const struct ObjectHeader *)parent)->kind == 1 && !IsEnemy(parent) ? NULL : o;
+}
+
+// Places in room pixels. Beyond the room's end, not in the room itself.
+static bool32 Beyond(int x, int y) { return x < 0 || x >= sGround.w * 8 || y < 0; }
+static bool32 InGround(int x, int y) { return Beyond(x, y) && PpuWideAroundSolid(x >> 3, y >> 3); }
+
+static bool32 BodyInGround(const struct ObjectBase *o)
+{
+    int x = o->x >> 8, y = o->y >> 8, x1 = x + o->unk3E, y1 = y + o->unk3F, i, k;
+
+    for (k = y + o->unk3D; k < y1; k = (k | 7) + 1)
+        for (i = x + o->unk3C; i < x1; i = (i | 7) + 1)
+            if (InGround(i, k))
+                return TRUE;
+    return FALSE;
+}
+
+// Where the ground has a colour: x, y in the picture.
+static bool32 GroundPixel(int x, int y)
+{
+    u16 cnt = sScene.io[7], e;
+    const u8 *tile = sScene.vram + (cnt >> 2 & 3) * 0x4000;
+
+    x += sScene.room.fine_x;
+    y += sScene.room.fine_y;
+    if (x < 0 || y < 0 || x >> 3 >= PPU_WIDE_COLS || y >> 3 >= PPU_WIDE_ROWS)
+        return FALSE;
+    e = sScene.room.cell[y >> 3][x >> 3];
+    x = e & 0x400 ? 7 - (x & 7) : x & 7;
+    y = e & 0x800 ? 7 - (y & 7) : y & 7;
+    if (cnt & 0x80)
+        return tile[(e & 0x3FF) * 64 + y * 8 + x] != 0;
+    return (tile[(e & 0x3FF) * 32 + y * 4 + x / 2] >> (x & 1) * 4 & 15) != 0;
+}
+
+// The sprites of an enemy from number `first` on: without what the ground covers. What is left of it in the outermost pixels of
+// the room, which the original never shows, does not stay there alone.
+static void CoverEnemy(const struct View *v, int first)
+{
+    int room_x = sGround.x * 8 + sScene.room.fine_x, room_y = sGround.y * 8 + sScene.room.fine_y, i, x, y, to = first;
+    bool32 left = FALSE;
+
+    for (i = first; i < sScene.sprites; i++) {
+        PpuWideSprite *s = &sScene.sprite[i];
+        const u8 *size = kSize[s->a0 >> 14 << 2 | s->a1 >> 14];
+        int w = size[0], h = size[1], deep = s->a0 & 0x2000 ? 2 : 1, line = w * deep / 2, bytes = line * h; // line: of a row of pixels
+        int from = (s->a2 & 0x3FF) * 32;
+        u8 *tiles;
+
+        if (s->a0 & 0x100) { // turned or enlarged: by its middle
+            int half = s->a0 & 0x200 ? 1 : 0;
+
+            x = s->x + (w << half) / 2 + room_x;
+            y = s->y + (h << half) / 2 + room_y;
+            if (!InGround(x, y)) {
+                left = TRUE;
+                sScene.sprite[to++] = *s;
+            }
+            continue;
+        }
+        tiles = ArenaTake(bytes);
+        if (!tiles) {
+            left = TRUE;
+            sScene.sprite[to++] = *s;
+            continue;
+        }
+        memset(tiles, 0, bytes);
+        if (from < s->tile_count * 32)
+            memcpy(tiles, s->tiles + from, min(bytes, s->tile_count * 32 - from));
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                int tx = s->a1 & 0x1000 ? w - 1 - x : x, ty = s->a1 & 0x2000 ? h - 1 - y : y;
+                u8 *p = tiles + (ty >> 3) * line * 8 + (tx >> 3) * 32 * deep + (ty & 7) * 4 * deep + (deep == 2 ? tx & 7 : (tx & 7) >> 1);
+                u8 mask = deep == 2 ? 0xFF : tx & 1 ? 0xF0 : 0x0F;
+                int px = s->x + x, py = s->y + y, rx = px + room_x, ry = py + room_y;
+
+                if (!(*p & mask) || px < 0 || py < 0 || px >= v->w || py >= v->h)
+                    continue;
+                if (px >= v->left && px < v->left + SCREEN_W && py >= v->top && py < v->top + SCREEN_H)
+                    left = TRUE; // the original shows it
+                else if (InGround(rx, ry) && GroundPixel(px, py))
+                    *p &= ~mask;
+                else if (Beyond(rx, ry) || (rx >= EDGE_LEFT && rx < sGround.w * 8 - EDGE_RIGHT && ry >= EDGE_TOP))
+                    left = TRUE;
+            }
+        sScene.sprite[to] = *s;
+        sScene.sprite[to].tiles = tiles;
+        sScene.sprite[to].a2 &= ~0x3FF;
+        sScene.sprite[to++].tile_count = bytes / 32;
+    }
+    sScene.sprites = left ? to : first;
+}
+
 // After the goal game the star flies away with the Kirbys on it, up out of the original view, and waits 32 pixels above it until
 // they jump off. There the wide picture would still show half of it, so on its way it gets further ahead.
 #define GOAL_ROOM 980 // and the next two
@@ -2098,7 +2222,8 @@ static int BuildSprites(const struct View *v)
             struct Placed p;
             const u8 *tiles = NULL;
             u16 count = 0;
-            int kind, slot, dx = v->left, dy = v->top;
+            const struct ObjectBase *enemy;
+            int kind, slot, from, dx = v->left, dy = v->top;
 
             if (!Place(n, &p)) {
                 trouble = TROUBLE_FRAME;
@@ -2171,7 +2296,13 @@ static int BuildSprites(const struct View *v)
             }
             if (OfKirby(n->at, &slot) && n->at == &gKirbys[slot].base.sprite)
                 PpuPaintsPlace(slot, n->sprite.x - n->off_x + dx, n->sprite.y - n->off_y + dy);
+            from = sScene.sprites;
             trouble = AddSprite(n, &p, dx, dy, tiles, count, i < displayed ? &check : NULL);
+#ifdef PPU_WIDE_TEST
+            if (!gWideTestNoCover)
+#endif
+            if (sGround.there && !trouble && !check.display && (enemy = OfEnemy(n)) != NULL && BodyInGround(enemy))
+                CoverEnemy(v, from);
 #ifdef PPU_WIDE_TEST
             if (!check.display) {
                 sDrawn[sDrawnCount].at = n->at;
@@ -2606,7 +2737,7 @@ int PpuWideTestNotes(void) { return sNotes.count; }
 // Whether there is ground beyond the room's end, or in the outermost tile, in the picture at x, y.
 bool PpuWideTestGround(int x, int y)
 {
-    return sAroundTest.there && PpuWideAroundSolid(sAroundTest.x + ((x + sScene.room.fine_x) >> 3), sAroundTest.y + ((y + sScene.room.fine_y) >> 3));
+    return sGround.there && PpuWideAroundSolid(sGround.x + ((x + sScene.room.fine_x) >> 3), sGround.y + ((y + sScene.room.fine_y) >> 3));
 }
 void PpuWideTestNotesBegin(void) { NotesBegin(); }
 // As if a restored state had come without its kept sprites.

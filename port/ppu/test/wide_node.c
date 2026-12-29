@@ -221,6 +221,8 @@ int WideTestSceneSize(void) { return sizeof(PpuWideScene); }
 const void *PpuWideTestNoteList(int *size, int *count, int *kept, uint32_t *frame);
 const void *WideTestNoteList(int *info) { return PpuWideTestNoteList(info, info + 1, info + 2, (uint32_t *)info + 3); }
 extern bool gWideTestNoPieces;
+extern bool gWideTestNoCover;
+void WideTestNoCover(int on) { gWideTestNoCover = on; } // enemies inside that ground are in front of it
 void WideTestNoPieces(int on) { gWideTestNoPieces = on; } // the ground around small rooms is left out
 bool PpuWideTestGround(int x, int y);
 int WideTestGround(int x, int y) { return PpuWideTestGround(x, y); } // is there ground beyond the room's end?
