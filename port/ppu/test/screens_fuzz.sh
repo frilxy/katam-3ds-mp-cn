@@ -4,7 +4,7 @@
 #   sh port/ppu/test/screens_fuzz.sh [pictures]
 set -e
 cd "$(dirname "$0")/.."
-D=../../build/ppu/fuzz OLD=d107c8f
+D=../../build/ppu/fuzz OLD=32124aa0
 O="-std=gnu11 -DPPU_FORMAT=1 -I. -O1 -g -fwrapv -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize=shift -fno-sanitize-recover=all"
 mkdir -p $D
 trap 'rm -r "$D"' EXIT

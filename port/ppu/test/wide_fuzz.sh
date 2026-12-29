@@ -4,7 +4,7 @@
 #   sh port/ppu/test/wide_fuzz.sh [pictures]
 set -e
 cd "$(dirname "$0")/.."
-D=../../build/ppu/fuzz_wide.$$ OLD=d107c8f # a folder for each run, so that two at once do not disturb each other
+D=../../build/ppu/fuzz_wide.$$ OLD=32124aa0 # a folder for each run, so that two at once do not disturb each other
 O="-std=gnu11 -DPPU_FORMAT=1 -I. -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
 mkdir -p $D
 trap 'rm -r "$D"' EXIT
