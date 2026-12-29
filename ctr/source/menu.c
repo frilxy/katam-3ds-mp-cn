@@ -12,7 +12,8 @@ static void go(Menu *m, Screen s) {
 static void go_back(Menu *m) {
     static const struct { Screen to; int row; } from[] = {
         [SCR_MULTI] = {SCR_MAIN, 1}, [SCR_ONLINE] = {SCR_MULTI, 0}, [SCR_LOCAL] = {SCR_MULTI, 1}, [SCR_NEAR] = {SCR_LOCAL, 1},
-        [SCR_SETTINGS] = {SCR_MAIN, 2}, [SCR_LINK] = {SCR_SETTINGS, 2}, [SCR_FORGET] = {SCR_LINK, 1}};
+        [SCR_SETTINGS] = {SCR_MAIN, 2}, [SCR_LINK] = {SCR_SETTINGS, 2}, [SCR_FORGET] = {SCR_LINK, 1},
+        [SCR_CREDITS] = {SCR_SETTINGS, 4}};
     int row = from[m->screen].row;
     go(m, from[m->screen].to);
     m->cursor = row;
@@ -65,7 +66,7 @@ int menu_rows(const Menu *m, const Config *cfg) {
     case SCR_MAIN: case SCR_MULTI: case SCR_LOCAL: return 3;
     case SCR_NEAR: return (m->nears > 0 ? m->nears : 0) + 1;
     case SCR_ONLINE: return cfg->server[0] ? 3 : 2; // nothing to edit without an address
-    case SCR_SETTINGS: return 5;
+    case SCR_SETTINGS: return 6;
     case SCR_LOBBY: return m->host ? 1 : 0;
     case SCR_LINK: return cfg->mac_link ? 4 : 3;
     case SCR_SAVES: return m->list ? 1 + m->list->count : 0;
@@ -106,6 +107,8 @@ void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t 
         snprintf(out, size, "Picture: %s", picture_name[cfg->picture]);
     } else if (row == 3) {
         snprintf(out, size, "Speed test");
+    } else if (row == 4) {
+        snprintf(out, size, "Credits");
     } else {
         snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
     }
@@ -293,7 +296,8 @@ static unsigned choose(Menu *m, Config *cfg) {
             return ACT_SAVE_CONFIG;
         }
         if (row == 3) return ACT_SPEED_TEST;
-        if (last) go_back(m);
+        if (row == 4) go(m, SCR_CREDITS);
+        else if (last) go_back(m);
         else go(m, SCR_LINK);
         return 0;
     case SCR_LINK:
@@ -424,6 +428,10 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
     if (m->screen == SCR_FORGET) {
         if (keys & (MK_A | MK_B)) go_back(m);
         return keys & MK_A && !(keys & MK_B) ? ACT_FORGET : 0;
+    }
+    if (m->screen == SCR_CREDITS) {
+        if (keys & (MK_A | MK_B)) go_back(m);
+        return 0;
     }
     int rows = menu_rows(m, cfg);
     if (!rows) return 0;

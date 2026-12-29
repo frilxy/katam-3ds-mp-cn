@@ -1236,7 +1236,9 @@ static void test_menu_sound(void) {
         {SCR_MAIN, 0, MK_A, NIF_OFF, false, MENU_OK},        {SCR_MAIN, 1, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_MAIN, 2, MK_A, NIF_OFF, false, MENU_OK},        {SCR_MAIN, 0, MK_START, NIF_OFF, false, MENU_BACK},
         {SCR_MAIN, 0, MK_B, NIF_OFF, false, -1},             {SCR_SETTINGS, 1, MK_A, NIF_OFF, false, MENU_OK},
-        {SCR_SETTINGS, 4, MK_A, NIF_OFF, false, MENU_BACK},  {SCR_SETTINGS, 2, MK_B, NIF_OFF, false, MENU_BACK},
+        {SCR_SETTINGS, 5, MK_A, NIF_OFF, false, MENU_BACK},  {SCR_SETTINGS, 2, MK_B, NIF_OFF, false, MENU_BACK},
+        {SCR_SETTINGS, 4, MK_A, NIF_OFF, false, MENU_OK},    {SCR_CREDITS, 0, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_CREDITS, 0, MK_B, NIF_OFF, false, MENU_BACK},   {SCR_CREDITS, 0, MK_DOWN, NIF_OFF, false, -1},
         {SCR_SETTINGS, 3, MK_UP, NIF_OFF, false, MENU_CURSOR}, {SCR_LINK, 0, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_LINK, 2, MK_A, NIF_OFF, false, MENU_BACK},      {SCR_FORGET, 0, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_FORGET, 0, MK_B, NIF_OFF, false, MENU_BACK},    {SCR_ONLINE, 0, MK_A, NIF_OFF, false, MENU_OK},
@@ -1532,8 +1534,13 @@ static void test_menu(void) {
     menu_init(&m);
     m.screen = SCR_SETTINGS, m.cursor = 3;
     menu_row_text(&m, &c, 3, row, sizeof row);
-    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 5);
+    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 6);
     CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 3);
+    menu_row_text(&m, &c, 4, row, sizeof row);
+    CHECK(!strcmp(row, "Credits") && UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_CREDITS && menu_rows(&m, &c) == 0);
+    CHECK(UP(MK_START | MK_UP | MK_DOWN, NIF_OFF) == 0 && m.screen == SCR_CREDITS);
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 4); // on the row it came from
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_CREDITS && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 4);
     CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN); // "Back" is still the last
     m.screen = SCR_SETTINGS, m.cursor = 2;
     CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link && menu_rows(&m, &c) == 3);

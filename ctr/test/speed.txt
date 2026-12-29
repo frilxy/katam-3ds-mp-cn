@@ -2,8 +2,9 @@
 50 A
 60 shot settings settings
 70 UP
-80 UP
-90 A
+77 UP
+84 UP
+91 A
 200 shot settings speed_running
 210 wait tested
 230 shot settings speed_result

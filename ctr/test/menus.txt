@@ -107,14 +107,14 @@
 2550 touch 160 129
 2558 wait settings
 2578 shot settings 14_settings
-2583 touch 160 69
+2583 touch 160 54
 2603 shot settings 15_picture
-2626 touch 160 129
+2626 touch 160 114
 2661 shot settings 16_speed_test
 2666 touch 160 210
 2706 shot settings 16b_speed_result
 2711 touch 160 210
-2731 touch 160 99
+2731 touch 160 84
 2739 wait link
 2759 shot link 17_link_off
 2764 touch 160 69

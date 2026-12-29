@@ -7,7 +7,8 @@
 
 typedef enum { SCR_MAIN, SCR_MULTI, SCR_ONLINE, SCR_LOCAL, SCR_NEAR, // SCR_NEAR: the games nearby
                SCR_CONNECTING, SCR_LOBBY, SCR_SETTINGS, SCR_LINK, SCR_FORGET, SCR_SAVES, SCR_SAVE_EDIT, SCR_MESSAGE, SCR_GAME,
-               SCR_ROOM } Screen; // SCR_ROOM: the collection room, from the lobby. The menu is not asked while it is open
+               SCR_ROOM, // the collection room, from the lobby. The menu is not asked while it is open
+               SCR_CREDITS } Screen;
 
 enum { MK_UP = 1, MK_DOWN = 2, MK_A = 4, MK_B = 8, MK_START = 16, // newly pressed
        MK_TAP = 32, // a tap has just moved the choice in the list of saves

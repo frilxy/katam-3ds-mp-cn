@@ -1197,6 +1197,8 @@ int main(int n, char **arg) {
     }
     m.list = NULL, m.save_id = 0;
     m.screen = SCR_SETTINGS; m.cursor = 1; SHOT("07_settings");
+    m.cursor = 4; SHOT("07b_settings_credits");
+    m.screen = SCR_CREDITS; m.cursor = 0; SHOT("07c_credits");
     m.screen = SCR_LINK; m.cursor = 0; SHOT("08_link");
     expect(!strcmp(view.text, s.link), "connected");
     s.link = "Off"; SHOT("08b_link_off"); expect(!view.text[0], "off: the row says it");
@@ -1287,7 +1289,7 @@ int main(int n, char **arg) {
         Menu all;
         Config long_ = cfg;
         const UiState at = {&long_, &lobby, NIF_LOBBY, -1, false, "The computer doesn't know this console. Forget it here and pair again.", "Version 63.63.15, build 1a2b3c4d", NULL};
-        static const Screen page_of[] = {SCR_MAIN, SCR_MULTI, SCR_LOCAL, SCR_ONLINE, SCR_SETTINGS, SCR_LINK, SCR_CONNECTING, SCR_FORGET};
+        static const Screen page_of[] = {SCR_MAIN, SCR_MULTI, SCR_LOCAL, SCR_ONLINE, SCR_SETTINGS, SCR_LINK, SCR_CONNECTING, SCR_FORGET, SCR_CREDITS};
         strcpy(long_.tag, "WWWWWWWWWWWW"), strcpy(long_.server, pic ? "255.255.255.255:65535" : ""), long_.picture = (PictureSize)pic;
         for (size_t i = 0; i < sizeof page_of / sizeof *page_of; i++) {
             menu_init(&all), all.screen = page_of[i];

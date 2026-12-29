@@ -10,8 +10,9 @@
 128 A
 148 shot settings old_settings
 158 UP
-168 UP
-178 A
+165 UP
+172 UP
+179 A
 518 shot settings old_speed_running
 537 wait tested
 548 shot settings old_speed_result

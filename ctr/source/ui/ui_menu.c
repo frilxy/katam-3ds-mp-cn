@@ -172,9 +172,17 @@ static void settings(UiView *v, const UiState *s) {
     row(v, "PICTURE", picture_name[cfg->picture]);
     row(v, "DEBUG", cfg->mac_link ? "On" : "Off");
     row(v, "SPEED TEST", "");
+    row(v, "CREDITS", "");
     row(v, "BACK", "");
     SET(help, "%s", s->version ? s->version : "");
 }
+
+// Whose work this is built on. Also in romfs/about.txt.
+static const char ui_credits[] = "Decompilation: jiang and contributors\n"
+                          "katam-port: sh1ftmaker\n"
+                          "3DS port: nyannurs and Claude\n"
+                          "Tools: devkitARM, libctru, citro2d\n"
+                          "Not affiliated with Nintendo or HAL Laboratory.";
 
 static void debug_link(UiView *v, const UiState *s) {
     begin(v, UI_ROWS, UI_ICON_SETTINGS, "Debug");
@@ -210,6 +218,11 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
         SET(text, "Forget this computer?");
         button(v, 0, 'A', "Forget", false);
         button(v, 1, 'B', "Keep", false);
+        break;
+    case SCR_CREDITS:
+        begin(v, UI_WINDOW, UI_ICON_SETTINGS, "Credits");
+        SET(text, "%s", ui_credits);
+        button(v, 0, 'B', "Back", false);
         break;
     case SCR_SAVES: saves(v, m); cursor -= m->first; break;
     case SCR_SAVE_EDIT: save_edit(v, m); break;
