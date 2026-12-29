@@ -198,13 +198,22 @@ static uint8_t room_tile(int cell, int i) {
 static uint16_t shrunk_pixel(int cell, int x, int y) {
     static const char star[10][11] = {
         "....bb....", "...bccb...", "...bceb...", "bbbbeebbbb", "bcceeeeeeb", ".bceeeeeb.", "..beeeeb..", ".beebbeeb.", ".beb..beb.", ".bb....bb."};
-    static const uint8_t across[8] = {9, 11, 13, 15, 17, 19, 21, 22}, down[8] = {9, 10, 12, 14, 16, 18, 20, 22};
+    static const char shard[4][8][9] = { // the four pictures of the turning shard in the game's colours of it
+        {".443344.", "46866594", "48665864", ".466554.", ".765597.", "..7597..", "..7997..", "...77..."},
+        {"..4334..", ".466584.", ".486654.", ".465594.", "..7557..", "..7597..", "...77...", "...77..."},
+        {"...44...", "..4664..", "..4864..", "..4654..", "..7557..", "...99...", "...77...", "...77..."},
+        {"...44...", "...55...", "...66...", "...88...", "...99...", "...44...", "...77...", "...77..."}};
     const Box c = cell_room(cell);
     int fx = x < 8 ? x : x + 16, fy = y < 8 ? y : y + 16; // the corners of the large room
-    if (x < 3 || x > 12 || y < 3 || y > 12) return *texel(c.x + fx, c.y + fy);
+    const bool inside = x > 2 && x < 13 && y > 2 && y < 13;
+    if (cell >= CELL_SHARD && x > 1 && x < 14 && y > 1 && y < 14 && !inside) { // the edge of the hollow
+        if (x + y == 15) return *texel(c.x + 4, c.y + 4);
+        return x + y < 15 ? *texel(c.x + 10, c.y + 6) : *texel(c.x + 10, c.y + 24);
+    }
+    if (!inside) return *texel(c.x + fx, c.y + fy);
     if (cell >= CELL_SHARD) {
-        if (x == 3 || x == 12 || y == 3 || y == 12) return *texel(c.x + 8, c.y + 8);
-        return *texel(c.x + across[x - 4], c.y + down[y - 4]);
+        char p = x > 3 && x < 12 && y > 3 && y < 12 ? shard[shard_frame & 3][y - 4][x - 4] : '.';
+        return p == '.' ? lut[0x52] : lut[0x50 + p - '0'];
     }
     if (cell == CELL_CHEST) {
         if (x > 4 && x < 11 && y > 4 && y < 11) return *texel(c.x + 16, c.y + 16);

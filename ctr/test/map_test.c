@@ -938,6 +938,34 @@ static void test_looks(void) {
     printf("looks: %u pictures, %u signs, %u of them at an edge; nothing cut off, off centre or in the way\n", looks, signs_seen, signs_cut);
 }
 
+// The small shard: exactly in the middle of its room in all four pictures of its turn, and the same shape on both sides.
+static void test_small_shard(void) {
+    unsigned widths = 0;
+    use(2);
+    frames(80, &one);
+    for (int i = 0; i < 400; i++) {
+        frame(NULL, &one);
+        for (int k = 0; k < 3; k++) {
+            const Box c = cell_shrunk(CELL_SHARD + k);
+            const uint16_t ground = view_texel(MAP_TEX_ATLAS, c.x + 3, c.y + 3);
+            Box ink = {99, 99, -1, -1};
+            for (int y = 3; y < 13; y++)
+                for (int x = 3; x < 13; x++) {
+                    const bool on = view_texel(MAP_TEX_ATLAS, c.x + x, c.y + y) != ground;
+                    CHECK(on == (view_texel(MAP_TEX_ATLAS, c.x + 15 - x, c.y + y) != ground));
+                    if (!on) continue;
+                    if (x < ink.x) ink.x = x;
+                    if (y < ink.y) ink.y = y;
+                    if (x > ink.w) ink.w = x;
+                    if (y > ink.h) ink.h = y;
+                }
+            CHECK(ink.w > 0 && ink.x + ink.w == 15 && ink.y + ink.h == 15);
+            widths |= 1u << (ink.w + 1 - ink.x);
+        }
+    }
+    CHECK(widths == (1u << 2 | 1u << 4 | 1u << 6 | 1u << 8));
+}
+
 // Every room that was visited and still has a chest shows one in its middle, no other room does, at both scales.
 static void test_chests(void) {
     int shown = 0, without = 0, by_switch = 0;
@@ -1261,6 +1289,7 @@ int main(int argc, char **argv) {
     test_badges();
     test_rooms();
     test_door();
+    test_small_shard();
     test_chests();
     test_cpu();
     test_touch();
