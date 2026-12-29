@@ -31,7 +31,7 @@ for (let y = 0; y < ART_H; y++) for (let x = 0; x < ART_W; x++) {
 
 // The search. The words are explained in screens_fill.cc.
 const KEEP = 345; // columns; the last ones have a dark corner and a steep mountain
-const job = `flips 1\nfold 40\nmany 40\nsegment 16\nextra 500\nrepeat 8\ncalm 0.02\nstrip 0 0\nseed 4\ncanvas ${W} ${H} 0 ${UP}\nfixed 0 ${UP} ${KEEP} ${USED}
+const job = `flips 1\nfold 40\nmany 40\nsegment 16\nextra 500\nrepeat 8\ncalm 0.02\nstrip 0 0\nseed 3\ncanvas ${W} ${H} 0 ${UP}\nfixed 0 ${UP} ${KEEP} ${USED}
 source sky.src\nflat 5\nleast 110\ndy -50 6 0.3\nplain 100 0 220 2 5\nlevel 0 0 14 3 2\nlevel 0 14 60 6 4\nlevel 0 60 160 0 0\nborder 12\nnever 0 183 98 222 160\n`; // never: the tall tree
 fs.mkdirSync(DIR, { recursive: true });
 const file = (n) => path.join(DIR, n), head = Buffer.alloc(520);
