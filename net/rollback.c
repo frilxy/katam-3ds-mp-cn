@@ -6,6 +6,8 @@
 #define AT(f) ((f) % KN_RB_HISTORY)
 
 enum { SKEW_ONE = 4096, SKEW_SMOOTH = 32, SKEW_SILENT = 3, PACE_PER_FRAME = 10000, PACE_LIMIT = 30000 };
+/* What a console that runs ahead keeps free below its own limit; with 2 frames the Old 3DS shows the wait less often still. */
+enum { LEAD_MARGIN = SKEW_ONE };
 
 static void trace(const kn_rollback *rb, kn_trace *ev, kn_trace_type type, uint32_t frame)
 {
@@ -225,8 +227,18 @@ static void update_skew(kn_rollback *rb)
  * with the limits in peer_rollback, our own among them, so that their plans match. */
 static int32_t planned_lead(const kn_rollback *rb, int s)
 {
-    int32_t half = (rb->cfg.peer_rollback[rb->cfg.local_slot] - rb->cfg.peer_rollback[s]) * (SKEW_ONE / 2);
+    int me = rb->cfg.local_slot;
+    int32_t half = (rb->cfg.peer_rollback[me] - rb->cfg.peer_rollback[s]) * (SKEW_ONE / 2);
     int32_t most = rb->delay[s] > 0 ? rb->delay[s] : 0;
+    /* Whoever runs ahead goes back by the delay plus its lead: no further than its own limit allows,
+     * or it would wait instead of the other correcting. Both sides know that limit. */
+    int big = half > 0 ? rb->cfg.peer_rollback[me] : rb->cfg.peer_rollback[s];
+    int32_t room = big * SKEW_ONE - LEAD_MARGIN - most;
+    int32_t least = (half > 0 ? half : -half) / 2; /* never less than half the planned lead: the weaker one still needs it */
+    if (room < least)
+        room = least;
+    if (most > room)
+        most = room;
     return half > most ? most : half < -most ? -most : half;
 }
 
