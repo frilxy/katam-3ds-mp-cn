@@ -1,8 +1,4 @@
-# Amazing Mirror 3DS
-
-## Gameplay
-
-<!-- TRAILER: drag build/katam-3ds-short-music-github.mp4 into GitHub's editor here and keep the link it inserts on a line of its own. -->
+https://github.com/user-attachments/assets/1fd3ca76-80b9-451e-ac6d-df53c7aca279
 
 ## AI Disclaimer
 
