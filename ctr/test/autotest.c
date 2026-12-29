@@ -468,8 +468,8 @@ bool autotest_typed(char *out, size_t size) {
     return any;
 }
 
-// Film. A record is 'FILM', the refresh, the game frame, 1 in a game, then the top and the bottom screen, 3 bytes a dot, columns
-// from the left, each from the bottom up. Sound: 'SND ', the game frame, the number of stereo samples, the samples.
+// Film. A record is 'FILM', the refresh, the game frame, 1 in a game, the ms since the console started, then the top and the
+// bottom screen, 3 bytes a dot, columns from the left, each from the bottom up. Sound: 'SND ', the game frame, the number of stereo samples, the samples.
 
 static bool filming(void) {
     if (film_on) return true;
@@ -502,11 +502,11 @@ static void film_frame(void) {
         setvbuf(film, NULL, _IOFBF, 32768); // a record goes to the card in one piece
     }
     static u8 *record;
-    if (!record) record = malloc(16 + (400 + 320) * 240 * 3);
+    if (!record) record = malloc(20 + (400 + 320) * 240 * 3);
     if (!record) return;
-    const u32 head[4] = {0x4D4C4946, film_refresh, play_frames, !strcmp(on, "game")};
-    memcpy(record, head, 16);
-    u32 n = 16 + film_screen(GFX_TOP, record + 16);
+    const u32 head[5] = {0x4D4C4946, film_refresh, play_frames, !strcmp(on, "game"), (u32)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000))};
+    memcpy(record, head, 20);
+    u32 n = 20 + film_screen(GFX_TOP, record + 20);
     n += film_screen(GFX_BOTTOM, record + n);
     fwrite(record, 1, n, film);
     film_written++;
