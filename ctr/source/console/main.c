@@ -32,6 +32,7 @@
 #include "uds_link.h"
 #include "uds_test.h"
 #include "ui_draw.h"
+#include "update_ctr.h"
 #include "video.h"
 #include <malloc.h>
 #include <stdio.h>
@@ -807,6 +808,7 @@ static void play_start(bool online) {
     char err[160] = "Not enough memory. Restart the console.";
     size_t size = app_sram_size();
     u64 t = svcGetSystemTick();
+    update_out_of_the_way(500);
     menu_music_stop(); // it uses the memory of the game
     memset(&g, 0, sizeof g);
     last_view.ask = false; // it fades out, and nobody can answer any more
@@ -1675,6 +1677,7 @@ static void connect_now(void) {
     } else {
         NetAddr a;
         const char *why = NULL;
+        update_out_of_the_way(500);
         if (netaddr_parse(cfg.server, &a, &why)) why = network_up(NET_FOR_SESSION);
         if (why) {
             menu_message(&menu, SCR_ONLINE, why);
@@ -1846,7 +1849,7 @@ static bool menu_frame(void) {
         bool asking = answer == LINK_ASKING;
         const UiState st = {.cfg = &cfg, .lobby = &lobby, .net = nif_state(), .number = asking ? pairing.number : -1,
                             .number_early = asking && platform_ms() - pairing.since < LINK_WAIT_MS, .link = link_status_text(),
-                            .version = version, .alert = current_notice()};
+                            .version = version, .alert = current_notice(), .update = update_notice()};
         ui_from_menu(&last_view, &menu, &st);
         MapInput t = finger();
         video_begin();
@@ -1907,6 +1910,7 @@ static void run(void) {
         came_back();
         speed_step();
         link_step();
+        update_step(APP_VERSION && menu.screen == SCR_MAIN && !work_busy(), APP_VERSION_TEXT);
         if (!link_ending && (menu.screen == SCR_GAME ? !g.online && !link_retry_at : platform_ms() >= link_retry_at)) link_apply(); // also when Wi-Fi came up later
         check_writes();
         config_step();
@@ -1997,6 +2001,7 @@ int main(void) {
     net_close_now();
     link_stop();
     network_down(NET_FOR_LINK);
+    update_out_of_the_way(3000);
     uds_link_cut(true);
     platform_hooks_exit();
     work_finish();

@@ -134,6 +134,7 @@ AccessControlInfo:
     - ptm:sysm
     - ptm:u
     - soc:U
+    - ssl:C
 
 SystemControlInfo:
   SaveDataSize            : 0KB
@@ -159,4 +160,5 @@ SystemControlInfo:
     ps: 0x0004013000003102
     ptm: 0x0004013000002202
     socket: 0x0004013000002e02
+    ssl: 0x0004013000002f02
     spi: 0x0004013000002302

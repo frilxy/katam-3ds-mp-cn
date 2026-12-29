@@ -13,6 +13,7 @@
 DEVKITPRO ?= /opt/devkitpro
 DEVKITARM ?= $(DEVKITPRO)/devkitARM
 CTRULIB   ?= $(DEVKITPRO)/libctru
+PORTLIBS  ?= $(DEVKITPRO)/portlibs/3ds# libcurl, mbedTLS and zlib: dkp-pacman -S 3ds-curl 3ds-mbedtls 3ds-zlib
 TOOLS     := $(DEVKITPRO)/tools/bin
 MAKEROM    ?= ../third_party/makerom/makerom
 BANNERTOOL ?= ../third_party/bannertool/bannertool
@@ -93,7 +94,7 @@ OBJ     := $(patsubst $(NETDIR)/%.c,$(OBJDIR)/net/%.o,$(NETUSED)) \
 WARN    := -Wall -Wextra -Wshadow
 ARCH    := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS  := -std=gnu11 -g -O2 $(WARN) $(ARCH) -mword-relocations -ffunction-sections -ffile-prefix-map=$(abspath ..)=. -D__3DS__ \
-           -isystem $(CTRULIB)/include -I$(OUT) -I../port/diag
+           -isystem $(CTRULIB)/include -isystem $(PORTLIBS)/include -I$(OUT) -I../port/diag
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning -Wl,-Map,$(OUT)/$(NAME).map
 ifneq ($(GAME),)
 CFLAGS  += -DREAL_GAME
@@ -101,7 +102,7 @@ LDFLAGS += -Wl,-u,ppu_bench # used through a weak reference
 include ../port/core/lean.mk
 LDFLAGS += $(KATAM_LEAN_LINK) # the game library needs it
 endif
-LIBS    := -L$(CTRULIB)/lib -lcitro2d -lcitro3d -lctru -lm
+LIBS    := -L$(PORTLIBS)/lib -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -L$(CTRULIB)/lib -lcitro2d -lcitro3d -lctru -lm
 
 ifneq ($(AUTO),)
 CFLAGS  += -DAUTOTEST

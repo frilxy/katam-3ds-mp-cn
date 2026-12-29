@@ -2,6 +2,7 @@
 #include "uds_sys.h"
 #include "../link_if.h"
 #include "platform.h"
+#include "update_ctr.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,7 +20,7 @@ static Handle poke; // wakes the thread that sends and fetches
 static void *scan_buf;
 
 const char *usys_prepare(void) {
-    if (network_used(NET_FOR_SESSION)) return "Still disconnecting. Try again.";
+    if (network_used(NET_FOR_SESSION) || !update_out_of_the_way(3000)) return "Still disconnecting. Try again.";
     if (network_used(NET_FOR_LINK)) {
         if (!link_stop_within(3000)) return "Still disconnecting. Try again.";
         network_down(NET_FOR_LINK);

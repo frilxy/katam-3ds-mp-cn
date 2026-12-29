@@ -18,7 +18,7 @@ bool platform_resumed(void); // true once after a suspend or sleep
 bool platform_cut_off(void); // true once if a session had to be left that way
 
 // The network has two users: a multiplayer session and the debug link.
-enum { NET_FOR_SESSION = 1, NET_FOR_LINK = 2 };
+enum { NET_FOR_SESSION = 1, NET_FOR_LINK = 2, NET_FOR_UPDATE = 4 };
 const char *network_up(unsigned user); // NULL, or a readable reason. Call before nif_connect() or link_start()
 void network_down(unsigned user);
 bool network_used(unsigned user);

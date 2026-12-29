@@ -89,6 +89,8 @@ The game is not included. The app reads its graphics, music and sounds from your
   port is built on.
 - [katam-port](https://github.com/sh1ftmaker/katam-port) by sh1ftmaker: the PC and browser port of the
   decompilation that this one started from.
+- [curl](https://curl.se/), [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) and [zlib](https://zlib.net/): the app
+  asks GitHub with them whether a newer version is out.
 - [devkitPro](https://devkitpro.org/) and libctru, [makerom](https://github.com/3DSGuy/Project_CTR),
   [bannertool](https://github.com/carstene1ns/3ds-bannertool) and [Azahar](https://github.com/azahar-emu/azahar)
   for building and testing.
