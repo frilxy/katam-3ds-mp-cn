@@ -102,6 +102,7 @@ int tag_layout(const TagHead head[4], bool large, Rect view, Rect seen, MapQuad 
     static float lift[4]; // how far a tag has given way; it glides there
     Box taken[4];
     int n = 0, placed = 0;
+    const int air = large ? 3 : 2; // free pixels between two names side by side, so that they never read as one word
     for (int s = 0; s < 4; s++) {
         if (!head[s].visible || !width[s][large]) {
             lift[s] = 0;
@@ -111,7 +112,7 @@ int tag_layout(const TagHead head[4], bool large, Rect view, Rect seen, MapQuad 
         int y = t.y, step = t.under ? 1 : -1;
         for (int i = 0; i < placed; i++) {
             const Box *b = &taken[i];
-            if (t.x >= b->x + b->w || t.x + t.w <= b->x || y >= b->y + b->h || y + t.h <= b->y) continue;
+            if (t.x >= b->x + b->w + air || t.x + t.w + air <= b->x || y >= b->y + b->h || y + t.h <= b->y) continue;
             y = step > 0 ? b->y + b->h : b->y - t.h;
             i = -1; // against all of them again; each round moves it on, so this ends
         }

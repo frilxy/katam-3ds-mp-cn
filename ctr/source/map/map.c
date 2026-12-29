@@ -671,6 +671,7 @@ static bool find_place(Box *b, int by, int count, int far) {
     return false;
 }
 
+#define TAG_AIR 2 // pixels kept free left and right of a name
 static void draw_tag(int slot, int mid, int above, int below) { // rows just above and below of what it names
     int w = m.tag_w[slot], x = mid - w / 2;
     if (!w) return;
@@ -685,7 +686,7 @@ static void draw_tag(int slot, int mid, int above, int below) { // rows just abo
     cell_part(cell_tag(slot), 0, 0, w, TAG_H, b.x, b.y, 0);
     if (busy_count < 40) { // before the signs
         busy[busy_count++] = busy[busy_signs];
-        busy[busy_signs++] = b;
+        busy[busy_signs++] = (Box){b.x - TAG_AIR, b.y, b.w + 2 * TAG_AIR, b.h}; // two names side by side never read as one word
     }
 }
 
@@ -696,7 +697,7 @@ typedef struct {
 } Shown;
 
 // Where a head goes. That of a player outside of the window waits at its edge, with an arrow.
-static Shown show_head(int slot, const Shown *others) {
+static Shown show_head(int slot, const Shown *others) { // others: also the slot's own earlier place, which does not count
     const KirbyView *k = &known.kirby[slot];
     Shown s = {0};
     if (k->index < 0 || k->area != m.shown.area) return s;
@@ -719,7 +720,7 @@ static Shown show_head(int slot, const Shown *others) {
     int across = e.x > MID_X ? -20 : 20, along = e.y > MID_Y ? -26 : 26; // towards the middle, always the same way
     for (int o = 0; s.arrow && o < MAP_PLAYERS; o++) { // side by side, not on each other
         int dx = e.x - others[o].at.x, dy = e.y - others[o].at.y;
-        if (!others[o].arrow || dx > 19 || dx < -19 || dy > 25 || dy < -25) continue;
+        if (o == slot || !others[o].on || dx > 19 || dx < -19 || dy > 25 || dy < -25) continue;
         if (s.dir % 4 == 2) e.y = others[o].at.y + along;
         else e.x = others[o].at.x + across;
         o = -1; // each round moves it on, so this ends
@@ -740,6 +741,8 @@ static void draw_area(void) {
     int first = area_first[m.shown.area], end = first + area_count[m.shown.area];
     Shown show[MAP_PLAYERS] = {{0}};
     for (int s = 0; s < MAP_PLAYERS; s++) show[s] = show_head(s, show);
+    for (int s = 0; s < MAP_PLAYERS; s++) // again: a head at the edge gives way to every head, also to those of higher slots in their rooms
+        if (show[s].arrow) show[s] = show_head(s, show);
     busy_count = 0;
     for (int s = 0; s < MAP_PLAYERS; s++) {
         if (!show[s].on) continue;
