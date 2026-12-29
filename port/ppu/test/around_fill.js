@@ -190,6 +190,38 @@ function family(tilesAt) {
     f.common.set(key4(f, f.empty, f.empty, f.empty, f.empty), 0);
     return f;
 }
+// How real rooms are built of these looks: how common each one is among those of its class, and how much more often than by
+// chance two of them meet. In nats, as costs: 0 is what is to be expected.
+function model(f) {
+    if (f.model) return f.model;
+    const L = f.looks, n = new Float64Array(L), of = new Float64Array(10), R2 = new Map(), B2 = new Map();
+    let all = 0;
+    for (let a = 1; a < L; a++) { n[a] = f.places[a].length; of[f.lookClass[a]] += n[a]; all += n[a]; }
+    for (let a = 1; a < L; a++) for (const s of f.places[a]) {
+        const b = f.look[s + 1], c = f.y[s] + 1 < f.rooms[f.of[s]].bh - FILLER ? f.look[s + f.stride[s]] : 0;
+        if (b) R2.set(a * L + b, (R2.get(a * L + b) || 0) + 1);
+        if (c) B2.set(a * L + c, (B2.get(a * L + c) || 0) + 1);
+    }
+    const alone = new Float32Array(L), right = new Float32Array(L * L), below = new Float32Array(L * L), SOFT = 3;
+    for (let a = 1; a < L; a++) alone[a] = n[a] ? -Math.log(n[a] / of[f.lookClass[a]]) : 9;
+    for (const [m, o] of [[R2, right], [B2, below]]) for (let a = 1; a < L; a++) for (let b = 1; b < L; b++) {
+        const by = n[a] * n[b] / all; // so many times if it were chance
+        o[a * L + b] = Math.max(-4, Math.min(3, -Math.log(((m.get(a * L + b) || 0) + SOFT * by / (by + SOFT) * 0.3 + 0.02) / (by + 0.3))));
+    }
+    // An edge of the ground, an outline or a ledge has its open side. For each look and side: how often real rooms have something
+    // open there. What stands against that costs, for both blocks of the pair.
+    const open = (l) => f.lookClass[l] === 2 || l === f.empty, sides = Array.from({ length: 4 }, () => new Float32Array(L)), num = Array.from({ length: 4 }, () => new Float32Array(L));
+    for (const [m, i, j] of [[R2, 0, 1], [B2, 2, 3]]) for (const [k, c] of m) { // right, left, below, above
+        const a = k / L | 0, b = k % L;
+        num[i][a] += c; num[j][b] += c;
+        if (open(b)) sides[i][a] += c;
+        if (open(a)) sides[j][b] += c;
+    }
+    const odd = (i, a, b) => (num[i][a] < 2 ? 0 : Math.max(0, -Math.log(((open(b) ? sides[i][a] : num[i][a] - sides[i][a]) + 0.15) / (num[i][a] + 0.3)) - 1.2));
+    const rimR = new Float32Array(L * L), rimB = new Float32Array(L * L);
+    for (let a = 1; a < L; a++) for (let b = 1; b < L; b++) { rimR[a * L + b] = Math.min(4, odd(0, a, b) + odd(1, b, a)); rimB[a * L + b] = Math.min(4, odd(2, a, b) + odd(3, b, a)); }
+    return f.model = { alone, right, below, rimR, rimB };
+}
 const key4 = (f, a, b, c, d) => ((a * f.looks + b) * 65537 + (c * f.looks + d)) % 9007199254740881;
 
 function random(seed) { let x = seed * 2654435761 + 12345 >>> 0 || 1; return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; }; }
@@ -292,16 +324,113 @@ function fill(f, room, opt = {}) {
         if (!l) lists[dir].set(a, l = Int32Array.from(usable.filter((b) => (dir === 0 ? f.costR[a * L + b] : dir === 1 ? f.costR[b * L + a] : dir === 2 ? f.costB[a * L + b] : f.costB[b * L + a]) < W.hard)));
         return l;
     };
+    const like0 = { taste: 0.5, ...opt.like }, set0 = (p) => set[p] >= 0;
+    let report1;
+    // like: {alone, pair, luck}: not the cheapest picture but one of those that real rooms could have. Each look at each place gets
+    // its own luck, spread as in a draw with these odds, so the cheapest one then is a draw.
+    const like = opt.like, M = like ? model(f) : null;
+    const luck = (p, l) => { let h = (p * 73856093 ^ l * 19349663 ^ (opt.seed || 1) * 83492791 ^ room.id * 2971215073) >>> 0; h = Math.imul(h ^ h >>> 15, 2246822519) >>> 0; h = Math.imul(h ^ h >>> 13, 3266489917) >>> 0; h = (h ^ h >>> 16) >>> 0; return Math.log(-Math.log((h + 0.5) / 4294967296)); };
+    // own: how common a look is counts by rooms built like this one: this room most, one of another material not at all.
+    const native = M && like.own ? (() => {
+        const n = f.rooms.map(() => new Float64Array(L)), idf = new Float64Array(L), of = new Float64Array(10), sum = new Float64Array(L), c = new Float32Array(L);
+        for (let l = 1; l < L; l++) for (const s of f.places[l]) n[f.of[s]][l]++;
+        for (let l = 1; l < L; l++) idf[l] = Math.log(1 + f.rooms.length / (1 + n.filter((h) => h[l]).length));
+        const v = n.map((h) => { const w = h.map((x, l) => (l === f.empty ? 0 : Math.sqrt(x) * idf[l])), len = Math.hypot(...w) || 1; return w.map((x) => x / len); });
+        const me = f.rooms.findIndex((r) => r.id === room.id);
+        if (me < 0) return null;
+        n.forEach((h, i) => {
+            let dot = 0, area = 0;
+            for (let l = 1; l < L; l++) { dot += v[i][l] * v[me][l]; area += h[l]; }
+            const near = i === me ? 3 : Math.pow(dot, like.own);
+            for (let l = 1; l < L; l++) sum[l] += near * h[l] / Math.sqrt(area || 1);
+        });
+        for (let l = 1; l < L; l++) of[f.lookClass[l]] += sum[l];
+        for (let l = 1; l < L; l++) c[l] = Math.min(9, -Math.log((sum[l] + 1e-4 * of[f.lookClass[l]]) / (of[f.lookClass[l]] || 1)));
+        return c;
+    })() : null;
+    const usual = M ? (p, l) => like.alone * (native ? native[l] : M.alone[l]) + like.luck * luck(p, l) : () => 0;
+    const rim = (opt.like && opt.like.rim) || 0;
+    const goesR = M ? (a, b) => like.pair * M.right[a * L + b] + rim * M.rimR[a * L + b] : () => 0, goesB = M ? (a, b) => like.pair * M.below[a * L + b] + rim * M.rimB[a * L + b] : () => 0;
+    if (opt.like && opt.like.whole) transplant();
+    // What did the makers of the game put beside an edge like this one? Looks for places in real rooms that have the same blocks
+    // on this side of the line, and takes what is beyond the line there in one piece, over as many blocks as it fits.
+    // The rest is found around these pieces. whole: how much of the edge they may take.
+    function transplant() {
+        const r3 = random(room.id * 31 + (opt.seed || 1) * 977), M = model(f), same = (a, b) => (a !== b ? 0 : a === f.empty ? 0.25 : Math.min(1.5, 0.3 + M.alone[a] * 0.2));
+        const lines = [];
+        if (side) lines.push({ n: seen, deep: side, to: (a, d) => at(-1 - d, a), step: () => -1, along: (st) => st }, { n: seen, deep: side, to: (a, d) => at(bw + d, a), step: () => 1, along: (st) => st });
+        if (top) lines.push({ n: bw, deep: top, to: (a, d) => at(a, -1 - d), step: (st) => -st, along: () => 1, up: 1 });
+        for (const q of lines) {
+            const { n, deep, to, step, along } = q, runs = [], left = step(1) === -1 && !q.up;
+            // s0: the block that comes to the first place beyond the line, for the first block along it.
+            for (let i = 0; i < f.rooms.length; i++) {
+                const d = f.rooms[i], st = d.bw + 2, h = d.bh - FILLER, out1 = step(st), al = along(st), long = q.up ? d.bw : h, wide = q.up ? h : d.bw;
+                if (!allow[i]) continue;
+                for (let c = 0; c < wide; c++) { // the row or column just beyond the line
+                    const b0 = q.up ? f.base[i] + c * st : f.base[i] + c, inn = q.up ? h - 1 - c : left ? d.bw - 1 - c : c;
+                    if (inn < 1) continue;
+                    const room1 = q.up ? c : left ? c : d.bw - 1 - c; // blocks there are beyond it
+                    if (room1 < 1) continue;
+                    for (let shift = 1 - long; shift < n; shift++) {
+                        let run = null;
+                        const from = Math.max(0, -shift), end = Math.min(long, n - shift);
+                        const close = () => { if (run && run.len >= 3 && run.sum > 2.5) runs.push(run); run = null; };
+                        for (let k = from; k < end; k++) {
+                            const a = k + shift, s = b0 + k * al, p = to(a, 0), pin = q.up ? p + gw : left ? p + 1 : p - 1, own1 = look[pin], x1 = f.look[s];
+                            let deep1 = 0;
+                            let ok = !set0(p) && (q.up ? f.costB[x1 * L + own1] : left ? f.costR[x1 * L + own1] : f.costR[own1 * L + x1]) < W.loose + 1, sum = 0;
+                            for (let e = 0; ok && e <= room1 && e < deep; e++) {
+                                const z = s + out1 * e, t = to(a, e);
+                                if (!good[z] || !cost[t] || cost[t][f.cls[z]] > 3.5 || (like0.bare !== 0 && inside[t] > w.bare / 2 && f.bare[f.look[z]] > 0.6)) break;
+                                deep1++;
+                            }
+                            if (deep1 < 2) ok = false;
+                            if (!ok) { close(); continue; }
+                            for (let e = 0; e < 3 && e < inn; e++) sum += same(f.look[s - out1 * (e + 1)], look[pin + (q.up ? gw : left ? 1 : -1) * e]) * (e === 0 ? 1 : 0.6);
+                            sum += deep1 * 0.12 - 0.8;
+                            if (run && run.sum + sum < sum) close();
+                            if (!run) run = { i, s, a, al, out1, room1, len: 0, sum: 0, deep: [] };
+                            run.deep.push(deep1); run.len++; run.sum += sum;
+                            if (run.best === undefined || run.sum > run.best) { run.best = run.sum; run.cut = run.len; }
+                        }
+                        close();
+                    }
+                }
+            }
+            for (const r of runs) { r.len = r.cut; r.v = r.best * (1 + like0.taste * (r3() - 0.5)); }
+            runs.sort((a, b) => b.v - a.v);
+            const taken = new Uint8Array(n);
+            let sum = 0;
+            for (const r of runs) {
+                if (sum >= n * like0.whole) break;
+                if (r.len < 3) continue;
+                let clash = false;
+                for (let a = r.a - 2; a < r.a + r.len + 2; a++) if (a >= 0 && a < n && taken[a]) { clash = true; break; }
+                if (clash) continue;
+                for (let k = 0; k < r.len; k++) {
+                    taken[r.a + k] = 1;
+                    for (let e = 0; e < r.deep[k]; e++) {
+                        const p = to(r.a + k, e);
+                        if (set0(p)) continue;
+                        src[p] = set[p] = r.s + r.al * k + r.out1 * e; look[p] = f.look[src[p]]; cost[p] = null;
+                        free.splice(free.indexOf(p), 1);
+                    }
+                }
+                sum += r.len;
+                (report1 ??= []).push(`${q.up ? 'top' : left ? 'left' : 'right'} ${r.a}+${r.len} as in ${f.rooms[r.i].id} at ${f.x[r.s]},${f.y[r.s]}, ${r.v.toFixed(1)}`);
+            }
+        }
+    }
     const pairR = (p) => {
         const a = look[p], b = look[p + 1];
         if (!a || !b || !(out[p] | out[p + 1])) return 0;
-        const e = f.costR[a * L + b];
+        const e = f.costR[a * L + b] + goesR(a, b);
         return src[p + 1] === src[p] + 1 ? e : e + (f.right.has(a * L + b) ? w.cut : w.strangers);
     };
     const pairB = (p) => {
         const a = look[p], b = look[p + gw];
         if (!a || !b || !(out[p] | out[p + gw])) return 0;
-        const e = f.costB[a * L + b];
+        const e = f.costB[a * L + b] + goesB(a, b);
         return src[p + gw] === src[p] + f.stride[src[p]] ? e : e + (f.below.has(a * L + b) ? w.cut : w.strangers);
     };
     const win = new Float64Array(G), where = new Map(), isWin = new Uint8Array(G);
@@ -332,7 +461,7 @@ function fill(f, room, opt = {}) {
             return cost[p][f.cls[src[p]]] + strange[l] + Math.max(0, f.bare[l] - loner[p]) * w.loner + (a[0] === b[0] ? 0 : c[0]) + (a[1] === b[1] ? 0 : c[1]) + (a[2] === b[2] ? 0 : c[2]) + (a[3] === b[3] ? 0 : c[3]);
         }
         if (!good[src[p]]) return 1e4;
-        return cost[p][f.cls[src[p]]] + inside[p] * Math.min(1, f.bare[l]) + (loner[p] ? Math.max(0, f.bare[l] - loner[p]) * w.loner : 0) + strange[l]
+        return usual(p, l) + cost[p][f.cls[src[p]]] + inside[p] * Math.min(1, f.bare[l]) + (loner[p] ? Math.max(0, f.bare[l] - loner[p]) * w.loner : 0) + strange[l]
             + Math.max(0, f.foot[l] - foot[p], foot[p] < 9 ? (foot[p] - f.foot[l] - 0.4) * 0.6 : 0) * w.foot;
     };
     const corner = (p) => f.corner(look[p], look[p + 1], look[p + gw], look[p + gw + 1]);
@@ -588,7 +717,7 @@ function fill(f, room, opt = {}) {
                     // From where: best the place that goes on from a neighbour.
                     let s = -1, cut = 1e9;
                     const seams = (s) => {
-                        let e = 0;
+                        let e = M ? (l ? goesR(l, b) : 0) + (r ? goesR(b, r) : 0) + (u ? goesB(u, b) : 0) + (d ? goesB(b, d) : 0) : 0;
                         if (l) e += S.src[p - 1] + 1 === s ? 0 : f.right.has(l * L + b) ? w.cut : w.strangers;
                         if (r) e += S.src[p + 1] - 1 === s ? 0 : f.right.has(b * L + r) ? w.cut : w.strangers;
                         if (u) e += S.src[p - gw] + f.stride[S.src[p - gw]] === s ? 0 : f.below.has(u * L + b) ? w.cut : w.strangers;
@@ -671,7 +800,7 @@ function fill(f, room, opt = {}) {
     const all = []; // free ones and those set by hand
     for (let p = 0; p < G; p++) if (out[p]) all.push(p);
     const spot = (p) => [p % gw - side - 1, ((p / gw) | 0) - top - 1], left = broken(1);
-    const report = { room: room.id, blocks: free.length, energy: +energy().toFixed(1), ...report0, ...Object.fromEntries([['hard', W.hard, 1e9], ['smooth', W.smooth, W.hard - 1], ['loose', W.loose, W.loose]].map(([k, c, d]) => [k, left.filter((b) => b[0] >= c && b[0] <= d).map((b) => spot(b[1]).join() + '/' + b[2])])), changed: all.filter((p) => mine[p] && look[p] !== f.look[mine[p]]).map((p) => spot(p).join() + (f.tiles[look[p]].some((t, i) => t !== f.tiles[f.look[mine[p]]][i] && (!change[p] || change[p][i] > 1)) ? '!' : '')) };
+    const report = { room: room.id, blocks: free.length, energy: +energy().toFixed(1), ...report0, ...(report1 && { pieces: report1 }), ...Object.fromEntries([['hard', W.hard, 1e9], ['smooth', W.smooth, W.hard - 1], ['loose', W.loose, W.loose]].map(([k, c, d]) => [k, left.filter((b) => b[0] >= c && b[0] <= d).map((b) => spot(b[1]).join() + '/' + b[2])])), changed: all.filter((p) => mine[p] && look[p] !== f.look[mine[p]]).map((p) => spot(p).join() + (f.tiles[look[p]].some((t, i) => t !== f.tiles[f.look[mine[p]]][i] && (!change[p] || change[p][i] > 1)) ? '!' : '')) };
     const cells = [];
     for (const p of all) if (!mine[p] || look[p] !== f.look[mine[p]]) { const [x, y] = spot(p); cells.push({ x, y, room: f.rooms[f.of[src[p]]].id, sx: f.x[src[p]], sy: f.y[src[p]], ...(flipped[p] ? { flip: true } : {}) }); }
     // Rows whose picture is one painting that ends at the room's edge: it goes on as its mirror image.

@@ -7,7 +7,7 @@
 const fs = require('fs');
 const R = require('./around_rom.js'), F = require('./around_fill.js');
 const HAND = require('./around_hand.js'), WALLS = require('./around_walls.js');
-const FIT = require('./around_edge.js');
+const FIT = require('./around_edge.js'), PICK = require('./around_pick.js');
 const EDGE = 6; // PPU_AROUND in blocks
 
 const small = F.rooms.filter(F.isSmall);
@@ -15,6 +15,7 @@ function make(part, parts) {
     const families = new Map(), size = (r) => { const e = F.extent(r); return r.bw * e.top + r.bh * 2 * e.side; };
     return [...small].sort((a, b) => size(b) - size(a) || a.id - b.id).filter((r, i) => i % parts === part).map((r) => {
         if (!families.has(r.tilesAt)) families.set(r.tilesAt, F.family(r.tilesAt));
+        if (PICK.picks[r.id]) { const e = F.extent(r); return { id: r.id, side: e.side, top: e.top, ...PICK.make(families.get(r.tilesAt), r) }; }
         const { cells, report, side, top } = F.fill(families.get(r.tilesAt), r, HAND.of(r));
         const out = WALLS.walls[r.id] ? WALLS.build(families.get(r.tilesAt), r, spread(pieces(r.tilesAt, cells))) : { cells, report };
         F.lay(families.get(r.tilesAt), r, out.cells, HAND.repairs[r.id]);
