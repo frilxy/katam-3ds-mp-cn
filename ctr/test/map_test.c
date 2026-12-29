@@ -122,6 +122,13 @@ static int differs(const uint8_t *file, bool world) {
     static Picture p;
     int bad = 0;
     draw_all();
+    int kept = 0;
+    for (int i = 0; i < quads; i++) { // the game shows no chests in its rooms
+        bool chest = false;
+        for (int k = 0; k < 3; k++) chest |= quad[i].tex == MAP_TEX_ATLAS && quad[i].u == cell_treasure(k).x && quad[i].v == cell_treasure(k).y;
+        if (!chest) quad[kept++] = quad[i];
+    }
+    quads = kept;
     list = map_draw_list();
     view_draw(&p, &list, as_original);
     for (int y = 16; y < 144; y++) {
@@ -925,9 +932,59 @@ static void test_looks(void) {
                 if (y > ink.h) ink.h = y;
             }
         ink.w += 1 - ink.x, ink.h += 1 - ink.y;
-        CHECK(ink.w > 10 && ink.x >= 7 && ink.x + ink.w <= c.w - 7 && middle(ink, (Box){0, 0, c.w, c.h}));
+        CHECK(ink.w > 10 && ink.x >= 7 && ink.x + ink.w <= c.w - 7);
+        CHECK(2 * ink.x + ink.w == c.w && 2 * ink.y + ink.h == c.h); // exactly in the middle, no half pixel
     }
     printf("looks: %u pictures, %u signs, %u of them at an edge; nothing cut off, off centre or in the way\n", looks, signs_seen, signs_cut);
+}
+
+// Every room that was visited and still has a chest shows one in its middle, no other room does, at both scales.
+static void test_chests(void) {
+    int shown = 0, without = 0, by_switch = 0;
+    for (int i = 0; i < ROOMS; i++) by_switch += room_switch(i);
+    CHECK(by_switch == 4);
+    for (int k = 1; k < 10; k++)
+        for (int empty = 0; empty < 3; empty++)
+            for (int far = 0; far < 2; far++) {
+                map_init(&memory, view_back, view_atlas);
+                use(k);
+                for (int i = 0; i < ROOMS; i++) { // as saved, every chest closed again, every chest open
+                    uint32_t at = 0x02028CA0 + 2 * rd16(0x089331AC + 0x28u * rooms[i].id + 0x24);
+                    if (empty && rd16(at) >> 15) put16(at, empty == 1 ? 0x8000 : 0xFFFF);
+                }
+                m.far = far;
+                frames(200, &one);
+                m.far = far;
+                frame(NULL, &one);
+                CHECK(m.shown.kind == VIEW_AREA && m.far == far && list.count < MAP_QUADS / 2);
+                int want = 0, got = 0;
+                for (int i = area_first[k]; i < area_first[k] + area_count[k]; i++) {
+                    const uint32_t record = rd16(0x089331AC + 0x28u * rooms[i].id + 0x24);
+                    const unsigned v = rd16(0x02028CA0 + 2 * record), all = (1u << rd8(rd32(0x08D640A4 + 4 * record) + 4)) - 1;
+                    const Box b = room_box(&rooms[i]);
+                    const Point p = to_screen(b.x, b.y);
+                    const int c = room_cell(i);
+                    if (c < 0 || c >= CELL_STAR || !in_window((Point){p.x + b.w / 2, p.y + b.h / 2}, b.w)) continue;
+                    if (!(v >> 15) || (v & all) == all || room_switch(i)) { without++; continue; }
+                    const int half = cell_treasure(b.w >= 32 ? 0 : b.w >= 16 ? 1 : 2).w / 2, mx = p.x + b.w / 2, my = p.y + b.h / 2;
+                    if (mx + half <= 0 || mx - half >= 320 || my + half <= 0 || my - half >= 240) continue; // only an edge of the room is in sight
+                    want++;
+                    for (int q = 0; q < list.count; q++)
+                        for (int s = 0; s < 3; s++) {
+                            const MapQuad *u = &list.quads[q];
+                            const Box chest = cell_treasure(s);
+                            got += u->tex == MAP_TEX_ATLAS && u->u == chest.x && u->v == chest.y && 2 * u->x + u->w == 2 * p.x + b.w && 2 * u->y + u->h == 2 * p.y + b.h;
+                        }
+                }
+                int all_quads = 0;
+                for (int q = 0; q < list.count; q++)
+                    for (int s = 0; s < 3; s++) all_quads += list.quads[q].tex == MAP_TEX_ATLAS && list.quads[q].u == cell_treasure(s).x && list.quads[q].v == cell_treasure(s).y;
+                if (got != want || all_quads != want) printf("area %d, case %d, far %d: %d chests wanted, %d in place, %d drawn\n", k, empty, far, want, got, all_quads);
+                CHECK(got == want && all_quads == want && (empty < 2 || !want));
+                shown += want;
+            }
+    CHECK(shown > 50 && without > 500);
+    printf("chests: %d shown where one is left, none in %d other rooms\n", shown, without);
 }
 
 // Whom the CPU plays has the name CPU, and nothing but the name changes when a player drops out.
@@ -1204,6 +1261,7 @@ int main(int argc, char **argv) {
     test_badges();
     test_rooms();
     test_door();
+    test_chests();
     test_cpu();
     test_touch();
     test_scenes();

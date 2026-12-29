@@ -93,11 +93,14 @@ bool area_map_found(uint8_t area);
 uint16_t area_map_room(uint8_t area); // the room with the map chest, 0 = none
 uint16_t area_boss_room(uint8_t area);
 uint8_t area_shard(uint8_t area);
+bool room_switch(int i); // what is to be found there is a large switch, no chest
 
 // --- map_tex.c: everything that ends up in the textures.
 enum { CELL_NORMAL, CELL_BIG = 3, CELL_STAR = 6, CELL_CHEST = 9, CELL_SHARD, CELL_ROOMS = 13 };
 Box cell_room(int cell);
 Box cell_small(int cell); // of a normal room
+Box cell_shrunk(int cell); // of a star, chest or shard room
+Box cell_treasure(int size); // the chest in a room: 0 = big, 1 = normal, 2 = normal at the small scale
 Box cell_path(int i);
 Box cell_label(int i); // 0 boss, 1 goal, 2-10 areas 1-9
 Box cell_badge(int area);

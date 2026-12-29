@@ -22,6 +22,8 @@ enum {
     ROOM_RECORDS = 0x08D640A4,
     ROOM_LEVELS = 0x08D6CD0C, // per room; +0x46 = area
     ROOM_OBJECTS = 0x08D63330,
+    ROOM_THINGS = 0x08D637AC, // what is put into a room: enemies, chests, switches
+    THING_LISTS = 287,
     ROOM_IDS = 0x400,
     MAP_FIRST = 0x083611D0,
     MAP_COUNT = 0x083611E6,
@@ -37,6 +39,7 @@ Known known;
 
 static uint16_t record[ROOMS]; // index into VISITED
 static uint8_t chests[ROOMS];
+static bool switches[ROOMS];
 static int16_t by_id[ROOM_IDS];
 
 static struct {
@@ -55,6 +58,15 @@ static struct {
 
 static uint16_t maps; // bit = the area's map was found
 
+// The four large switches count as chests in the game: the same object with 0x63 instead of a treasure.
+static bool has_switch(uint16_t id) {
+    unsigned list = rd16(ROOM_PROPS + ROOM_PROPS_SIZE * id + 0x20);
+    uint32_t p = list < THING_LISTS ? rd32(rd32(ROOM_THINGS + 4u * list)) : 0;
+    for (int n = 0; n < 200 && rd8(p + 1); n++, p += rd8(p + 1))
+        if (rd8(p + 12) == 0x81 && rd8(p + 14) == 0x63) return true;
+    return false;
+}
+
 bool state_init(void) {
     memset(by_id, 0xFF, sizeof by_id);
     for (int a = 0; a < AREAS; a++) {
@@ -71,6 +83,7 @@ bool state_init(void) {
         record[i] = rd16(ROOM_PROPS + ROOM_PROPS_SIZE * r->id + 0x24);
         chests[i] = rd8(rd32(ROOM_RECORDS + 4u * record[i]) + 4);
         if (chests[i] > 15) return false;
+        switches[i] = chests[i] && has_switch(r->id);
     }
     state_reset();
     return true;
@@ -85,6 +98,7 @@ void state_reset(void) {
     for (int s = 0; s < MAP_PLAYERS; s++) known.kirby[s] = next.kirby[s] = (KirbyView){.area = NO_AREA, .index = -1, .color = (uint8_t)s};
 }
 
+bool room_switch(int i) { return switches[i]; }
 int room_find(uint16_t id) { return id < ROOM_IDS ? by_id[id] : -1; }
 bool area_map_found(uint8_t area) { return area < AREAS && maps >> area & 1; }
 uint16_t area_map_room(uint8_t area) { return area < 10 ? rd16(SPECIAL + 6u * area) : 0; }

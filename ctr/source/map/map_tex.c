@@ -83,6 +83,11 @@ Box cell_room(int c) { return c < CELL_BIG ? (Box){c * 16, 64, 16, 16} : (Box){(
 Box cell_head(int s) { return (Box){320 + s * 32, 0, 32, 32}; }
 Box cell_corner(bool chosen) { return (Box){448 + chosen * 8, 0, 8, 8}; }
 Box cell_small(int c) { return (Box){464 + c * 8, 0, 8, 8}; }
+Box cell_shrunk(int c) { return c < CELL_CHEST ? (Box){416 + (c - CELL_STAR) * 16, 64, 16, 16} : (Box){448 + (c - CELL_CHEST) * 16, 8, 16, 16}; }
+Box cell_treasure(int size) {
+    static const Box at[] = {{464, 64, 16, 16}, {480, 64, 8, 8}, {488, 64, 6, 6}};
+    return at[size];
+}
 Box cell_path(int i) { return (Box){i % 32 * 16, 32 + i / 32 * 16, 16, 16}; }
 Box cell_side(bool right) { return (Box){48 + right * 32, 64, 32, 16}; }
 Box cell_title(bool world) { return world ? (Box){288, 64, 128, 16} : (Box){112, 64, 176, 16}; }
@@ -189,6 +194,30 @@ static uint8_t room_tile(int cell, int i) {
     return rd8(at[k] + (unsigned)((cell - first[k]) * (k ? 16 : 4) + i));
 }
 
+// A star, chest or shard room as large as a normal one, for the small scale: the same rim, and in it a smaller picture.
+static uint16_t shrunk_pixel(int cell, int x, int y) {
+    static const char star[10][11] = {
+        "....bb....", "...bccb...", "...bceb...", "bbbbeebbbb", "bcceeeeeeb", ".bceeeeeb.", "..beeeeb..", ".beebbeeb.", ".beb..beb.", ".bb....bb."};
+    static const uint8_t across[8] = {9, 11, 13, 15, 17, 19, 21, 22}, down[8] = {9, 10, 12, 14, 16, 18, 20, 22};
+    const Box c = cell_room(cell);
+    int fx = x < 8 ? x : x + 16, fy = y < 8 ? y : y + 16; // the corners of the large room
+    if (x < 3 || x > 12 || y < 3 || y > 12) return *texel(c.x + fx, c.y + fy);
+    if (cell >= CELL_SHARD) {
+        if (x == 3 || x == 12 || y == 3 || y == 12) return *texel(c.x + 8, c.y + 8);
+        return *texel(c.x + across[x - 4], c.y + down[y - 4]);
+    }
+    if (cell == CELL_CHEST) {
+        if (x > 4 && x < 11 && y > 4 && y < 11) return *texel(c.x + 16, c.y + 16);
+        return *texel(c.x + fx, c.y + fy);
+    }
+    switch (star[y - 3][x - 3]) {
+    case 'b': return *texel(c.x + 15, c.y + 3);
+    case 'c': return *texel(c.x + 16, c.y + 5);
+    case 'e': return *texel(c.x + 16, c.y + 16);
+    }
+    return *texel(c.x + 4, c.y + 4);
+}
+
 static void draw_room(int cell, bool shard_only) {
     Box c = cell_room(cell);
     int n = c.w / 8;
@@ -201,6 +230,11 @@ static void draw_room(int cell, bool shard_only) {
         Box to = cell_small(cell);
         for (int y = 0; y < 8; y++)
             for (int x = 0; x < 8; x++) *texel(to.x + x, to.y + y) = *texel(c.x + (x < 4 ? x : x + 8), c.y + (y < 4 ? y : y + 8));
+        touch_cell(to);
+    } else if (cell >= CELL_STAR) {
+        Box to = cell_shrunk(cell);
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++) *texel(to.x + x, to.y + y) = shrunk_pixel(cell, x, y);
         touch_cell(to);
     }
     touch_cell(c);
@@ -461,9 +495,45 @@ int tex_text(Box cell, const char *s, const uint8_t *rgb) {
     return w > 1 ? w : 0;
 }
 
+// The words on the buttons. One pixel higher than the other letters: with their white edge they are 10 high and fill the
+// middle of a button exactly.
+static const struct { char c; char row[8][6]; } big_letter[] = {
+    {'A', {".##.", "#..#", "#..#", "#..#", "####", "#..#", "#..#", "#..#"}},
+    {'D', {"###.", "#..#", "#..#", "#..#", "#..#", "#..#", "#..#", "###."}},
+    {'E', {"###", "#..", "#..", "##.", "#..", "#..", "#..", "###"}},
+    {'L', {"#...", "#...", "#...", "#...", "#...", "#...", "#...", "####"}},
+    {'M', {"#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#", "#...#"}},
+    {'O', {".##.", "#..#", "#..#", "#..#", "#..#", "#..#", "#..#", ".##."}},
+    {'R', {"###.", "#..#", "#..#", "#..#", "###.", "#..#", "#..#", "#..#"}},
+    {'W', {"#...#", "#...#", "#...#", "#.#.#", "#.#.#", "#.#.#", "##.##", "#...#"}},
+    {'Z', {"#####", "....#", "...#.", "..#..", "..#..", ".#...", "#....", "#####"}}};
+
+static void draw_word(Box b, const char *s) {
+    char ink[8][64] = {{0}};
+    int w = 0;
+    for (; *s; s++)
+        for (unsigned i = 0; i < sizeof big_letter / sizeof *big_letter; i++) {
+            if (big_letter[i].c != *s) continue;
+            const int n = (int)strlen(big_letter[i].row[0]);
+            for (int y = 0; y < 8; y++) memcpy(ink[y] + w, big_letter[i].row[y], (size_t)n);
+            w += n + 1;
+        }
+    if (!w--) return;
+    int left = b.x + (b.w - w) / 2, top = b.y + (b.h - 8) / 2;
+    for (int y = -1; y < 9; y++)
+        for (int x = -1; x <= w; x++) {
+            bool near = false;
+            for (int k = 0; k < 9; k++) {
+                int px = x + k % 3 - 1, py = y + k / 3 - 1;
+                near |= px >= 0 && px < w && py >= 0 && py < 8 && ink[py][px] == '#';
+            }
+            if (near) atlas_put(left + x, top + y, x >= 0 && x < w && y >= 0 && y < 8 && ink[y][x] == '#' ? 0 : 0x7FFF);
+        }
+}
+
 // A blue button: the corners of the game's SELECT sign with a longer and higher middle.
 static void draw_button(int b, const char *s) {
-    Box c = cell_button(b), sign = {0, 176, 48, 16}, word = {48, 176, 48, 16};
+    Box c = cell_button(b), sign = {0, 176, 48, 16};
     int left = c.x + 1, w = c.w - 2, h = c.h;
     ui_tiles(sign, UI_AREA_MAP, 0, 18, UI_TILES, 0x80);
     clear(c);
@@ -477,13 +547,26 @@ static void draw_button(int b, const char *s) {
             *texel(left + x, c.y + y) = v;
         }
     }
-    tex_text(word, s, NULL);
-    Box ink = visible(word);
-    for (int y = 0; y < ink.h; y++)
-        for (int x = 0; x < ink.w; x++) {
-            uint16_t v = *texel(word.x + ink.x + x, word.y + ink.y + y);
-            if (v) *texel(left + (w - ink.w) / 2 + x, c.y + (h - ink.h) / 2 + y) = v;
-        }
+    draw_word(c, s);
+}
+
+// The closed chest of the levels: as it is for a big room, and drawn smaller for the others.
+static void draw_treasures(void) {
+    static const char *const art[2][8] = {
+        {"########", "#yrrrry#", "#gddddg#", "#yggggy#", "#rd##dr#", "#gryyrg#", "#oooooo#", "########"},
+        {"######", "#rrrr#", "#dddd#", "#y##y#", "#rggr#", "######"}};
+    static const struct { char c; uint16_t bgr; } ink[] = {{'#', 0}, {'y', 0x43FF}, {'g', 0x031F}, {'o', 0x01BA}, {'r', 0x001F}, {'d', 0x0014}};
+    uint16_t pal[16];
+    Box c = cell_treasure(0);
+    sprite_palette((Anim){0x2D2, 2}, pal);
+    sprite_draw((Anim){0x2D2, 2}, pal, c, c.x + 8, c.y + 6);
+    for (int k = 0; k < 2; k++) {
+        c = cell_treasure(k + 1);
+        for (int y = 0; y < c.h; y++)
+            for (int x = 0; x < c.w; x++)
+                for (unsigned i = 0; i < sizeof ink / sizeof *ink; i++)
+                    if (art[k][y][x] == ink[i].c) atlas_put(c.x + x, c.y + y, ink[i].bgr);
+    }
 }
 
 // An arrow that points into an open door.
@@ -596,6 +679,7 @@ bool tex_init(uint16_t *back_texels, uint16_t *atlas_texels) {
     draw_button(BTN_ZOOM, "ZOOM");
     draw_button(BTN_FIND, "");
     draw_button(BTN_LEAVE, ""), draw_door();
+    draw_treasures();
     clear((Box){0, 176, 96, 16});
     ui_tiles(cell_side(false), UI_AREA_MAP, 0, 0, UI_TILES, 0x80);
     ui_tiles(cell_side(true), UI_AREA_MAP, 26, 0, UI_TILES, 0x80);
@@ -628,6 +712,8 @@ bool rooms_fresh(void) {
                 if (*texel(b.x + x, b.y + y) != want) return false;
                 if (c < CELL_BIG && (x < 4 || x > 11) && (y < 4 || y > 11) && *texel(to.x + (x < 4 ? x : x - 8), to.y + (y < 4 ? y : y - 8)) != want) return false;
             }
+        for (int i = 0; c >= CELL_STAR && i < 256; i++)
+            if (*texel(cell_shrunk(c).x + i % 16, cell_shrunk(c).y + i / 16) != shrunk_pixel(c, i % 16, i / 16)) return false;
     }
     return true;
 }

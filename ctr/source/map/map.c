@@ -256,7 +256,7 @@ static void choose(int room) {
         }
     }
     strcpy(m.note[0], cell == CELL_CHEST ? "MAP CHEST" : kind);
-    strcpy(m.note[1], known.seen[room] == DONE ? "ALL FOUND" : known.seen[room] == SEEN ? "CHESTS LEFT" : "NOT VISITED");
+    strcpy(m.note[1], known.seen[room] == DONE ? "ALL FOUND" : known.seen[room] == SEEN ? room_switch(room) ? "SWITCH LEFT" : "CHESTS LEFT" : "NOT VISITED");
 }
 
 // --- Touch ---------------------------------------------------------------------------------
@@ -476,6 +476,13 @@ static void draw_paths(void) {
     }
 }
 
+// A closed chest in a room that was visited and still has one.
+static void draw_treasure(int i, int c, Box room) {
+    if (c >= CELL_STAR || known.seen[i] != SEEN || room_switch(i)) return;
+    Box chest = cell_treasure(room.w >= 32 ? 0 : room.w >= 16 ? 1 : 2);
+    cell(chest, room.x + (room.w - chest.w) / 2, room.y + (room.h - chest.h) / 2);
+}
+
 static void draw_room(int i) {
     int c = room_cell(i);
     if (c < 0) return;
@@ -485,12 +492,13 @@ static void draw_room(int i) {
     if (!m.far) {
         cell(from, p.x, p.y);
     } else if (c >= CELL_STAR) {
-        cell_part(from, 8, 8, 16, 16, p.x, p.y, 0); // the star, chest or shard in the middle
+        cell(cell_shrunk(c), p.x, p.y);
     } else if (c >= CELL_BIG) {
         cell(cell_room(c - CELL_BIG), p.x, p.y); // looks like a normal room at the large scale
     } else {
         cell(cell_small(c), p.x, p.y);
     }
+    draw_treasure(i, c, (Box){p.x, p.y, b.w, b.h});
 }
 
 static bool overlap(Box a, Box b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
@@ -840,7 +848,9 @@ static void draw_note(void) {
     int c = room_cell(m.chosen);
     if (c < 0) return;
     Box b = cell_room(c);
-    cell(b, 4 + (32 - b.w) / 2, BTN_Y + (BAR_H - b.h) / 2);
+    const Box at = {4 + (32 - b.w) / 2, BTN_Y + (BAR_H - b.h) / 2, b.w, b.h};
+    cell(b, at.x, at.y);
+    draw_treasure(m.chosen, c, at);
     for (int i = 0; i < 2; i++)
         if (!(m.note_new >> i & 1)) cell_part(cell_note(i), 0, 0, m.note_w[i], TAG_H, 42, BTN_Y + 9 + i * 13, 0);
 }
