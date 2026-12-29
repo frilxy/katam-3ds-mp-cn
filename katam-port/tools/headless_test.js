@@ -13,6 +13,8 @@
 
 const fs = require('fs');
 const path = require('path');
+// Output goes next to the module that was run, wherever BUILD put it.
+const OUT = process.env.OUT || path.dirname(process.argv[2] || './x');
 
 const [, , modulePath, romPath, framesArg] = process.argv;
 if (!modulePath || !romPath) {
@@ -72,7 +74,7 @@ function savePpm(data, w, h, path) {
     for (let i = 0, j = 0; i < data.length; i += 4, j += 3) {
         rgb[j] = data[i]; rgb[j + 1] = data[i + 1]; rgb[j + 2] = data[i + 2];
     }
-    fs.mkdirSync('build', { recursive: true });
+    fs.mkdirSync(OUT, { recursive: true });
     fs.writeFileSync(path, Buffer.concat([Buffer.from(`P6\n${w} ${h}\n255\n`), rgb]));
 }
 
@@ -98,8 +100,8 @@ function savePpm(data, w, h, path) {
     };
     // Both object trees: release objects live in build/obj, the DWARF ones
     // DEBUG_INFO=1 produces in build/obj-g.
-    walk('build/obj');
-    walk('build/obj-g');
+    walk(OUT + '/obj');
+    walk(OUT + '/obj-g');
     if (newest > built + 1000) {
         console.error('STALE: %s was built before %s.', wasm, newestName);
         console.error('       Rebuild it; the run would have tested the wrong binary.');
@@ -262,13 +264,13 @@ const Module = {
             }
             if (process.env.MP_SELF) Module._PortMpSelfTest(1);
         }
-        if (data && SAVE_AT.includes(frames)) savePpm(data, w, h, 'build/frame-' + frames + '.ppm');
+        if (data && SAVE_AT.includes(frames)) savePpm(data, w, h, OUT + '/frame-' + frames + '.ppm');
         // VRAM_AT=600 writes VRAM, both palettes and OAM to build/vram-600.bin,
         // so tile data can be looked at as pixels rather than guessed at from
         // a hex dump.  Layout: 0x18000 VRAM, 0x400 BG pal, 0x400 OBJ pal, OAM.
         if ((process.env.VRAM_AT || '').split(',').map(Number).includes(frames)) {
             const grab = (a, n) => Buffer.from(Module.HEAPU8.subarray(a, a + n));
-            fs.writeFileSync('build/vram-' + frames + '.bin', Buffer.concat([
+            fs.writeFileSync(OUT + '/vram-' + frames + '.bin', Buffer.concat([
                 grab(0x06000000, 0x18000), grab(0x05000000, 0x400), grab(0x07000000, 0x400)]));
         }
         if (frames % (parseInt(process.env.INTERVAL || '60', 10)) === 0) {
@@ -434,8 +436,8 @@ function finish() {
     for (let i = 0, j = 0; i < data.length; i += 4, j += 3) {
         rgb[j] = data[i]; rgb[j + 1] = data[i + 1]; rgb[j + 2] = data[i + 2];
     }
-    fs.mkdirSync('build', { recursive: true });
-    fs.writeFileSync('build/frame.ppm', Buffer.concat([header, rgb]));
+    fs.mkdirSync(OUT, { recursive: true });
+    fs.writeFileSync(OUT + '/frame.ppm', Buffer.concat([header, rgb]));
 
     const dispcnt = Module.HEAPU8[0x04000000] | (Module.HEAPU8[0x04000001] << 8);
 

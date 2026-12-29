@@ -28,6 +28,14 @@
 #define _GNU_SOURCE
 #endif
 
+/* The game's compiler rounds the size and the alignment of every struct up to 4 bytes.  gcc for the
+ * 3DS has an option for it.  See port/core/tools/struct_rule.py. */
+#ifdef __3DS__
+#define PORT_ABI
+#else
+#define PORT_ABI __attribute__((aligned(4)))
+#endif
+
 #include <limits.h>
 #include <math.h>
 #include <stdarg.h>
@@ -150,5 +158,53 @@ void AgbMain(void);
 #define gMPlayInfo_3       (*(struct MusicPlayerInfo *)0x03001770)
 #define gNumMusicPlayers   ((char *)4)
 #define gMaxLines          ((char *)0)
+
+/* TaskCreate for a task that only the local view has, see tools/portify.py. */
+struct Task;
+struct Task *PortTaskCreateLocal(void (*)(void), unsigned short, unsigned short, unsigned short,
+                                 void (*)(struct Task *));
+/* The same for the tasks that a function creates, between on and off. */
+void PortLocalTasks(unsigned char on);
+/* The same for one that nobody misses when the pool is nearly full. */
+struct Task *PortTaskCreateMinor(void (*)(void), unsigned short, unsigned short, unsigned short,
+                                 void (*)(struct Task *));
+/* No slot of the pool is larger, see LocalTaskSlot in tools/portify.py. */
+#define PortTaskCreateLocal(run, size, ...) ((void)sizeof(char[(size) <= 0xCC ? 1 : -1]), (PortTaskCreateLocal)(run, size, __VA_ARGS__))
+#define PortTaskCreateMinor(run, size, ...) ((void)sizeof(char[(size) <= 0xCC ? 1 : -1]), (PortTaskCreateMinor)(run, size, __VA_ARGS__))
+
+/* GameLoop's `while (1)`, see SESSION_EDITS in tools/portify.py.  A host that
+ * wants to run single frames defines this before including src/main.c. */
+#define PORT_LOOP_AGAIN 1
+
+/* Index into gCurLevelInfo.  0xFF means that no player is in the room; 60 lies
+ * in unused memory that is always zero.  See tools/gba_reads.py. */
+static inline unsigned PortLevel(unsigned player) { return player == 0xFF ? 60 : player; }
+extern unsigned char gPortStopSearch; /* see there too */
+extern unsigned char gPortSession; /* a network session, set at every frame */
+extern unsigned char gPortWideView; /* outside a session: rooms entered from now on go by the wide picture, see port/core/wide_rule.h */
+extern unsigned char gPortCpuSlots; /* its slots that the CPU plays, one bit each; 0 outside a session */
+void PortSessionOver(void);
+void PortTitle(void); /* the title screen comes */
+unsigned char PortMenuLeft(void); /* true: do not show the three files */
+unsigned char PortMenuRow(void); /* of the page after a file was chosen, when it comes on its own */
+unsigned short PortPressedKeys(void); /* gPressedKeys; in a session those of all players */
+#define PORT_STILL_FRAME(sprite) ({ struct Sprite *s_ = (sprite); u8 speed_ = s_->unk1C; s_->unk1C = 0; sub_08155128(s_); s_->unk1C = speed_; })
+unsigned char PortSweep(unsigned char all); /* see KeepStruct in tools/portify.py */
+/* The byte of work RAM that an address up to 0x02FFFFFF stands for. */
+/* Memory to read in place of NULL: what a GBA gives there after a BIOS call.  Never write to it. */
+extern const unsigned gPortBios[64];
+#define PORT_OR_BIOS(p) ((p) ? (void *)(p) : (void *)gPortBios)
+#define PORT_EWRAM(place) (*(unsigned char *)((unsigned)&(place) & 0x0203FFFFu))
+/* Can a structure of the game be read at p? */
+#define PORT_IN_MEMORY(p) ((unsigned)(p) - 0x02000000u < 0x3FF00u || (unsigned)(p) - 0x03000000u < 0x7F00u || (unsigned)(p) - 0x08000000u < 0xFFFF00u)
+/* Shifts by a register: ARM takes the lowest byte of the count. */
+static inline unsigned PortLsl(unsigned v, unsigned n) { n &= 255; return n < 32 ? v << n : 0; }
+static inline unsigned PortLsr(unsigned v, unsigned n) { n &= 255; return n < 32 ? v >> n : 0; }
+static inline int PortAsr(int v, unsigned n) { n &= 255; return v >> (n < 32 ? n : 31); }
+/* The version of sub_0813A6D0 that does not rely on the order of variables on the stack. */
+#ifndef UBFIX
+#define UBFIX
+#endif
+extern unsigned gPortSearchesStopped; /* a count for logs, not game state */
 
 #endif

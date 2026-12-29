@@ -480,6 +480,7 @@ void PortFrameStateSave(void *dest)
 {
     struct PortFrameState st;
 
+    memset(&st, 0, sizeof st); /* the padding too */
     st.frameCount = sFrameCount;
     st.vblankBudget = sVBlankBudget;
     st.keysDown = sKeysDown;
@@ -822,8 +823,6 @@ int PortRenderEnabled(void)
 
 void PortPresentFrame(void)
 {
-    int render;
-
     /* First, before anything else in the frame.  A rollback restores the GBA
      * map here, which is only safe because the stack at this point holds
      * nothing the game will read again -- see platform/port/rollback.h.  Both
@@ -831,13 +830,13 @@ void PortPresentFrame(void)
     PortRbFrame();
     PortRbSelfTestStep();
 
-    render = PortRenderEnabled();
     PortStateTrace();
     vu16 *dispstat = (vu16 *)(GBA_IO_BASE + REG_OFFSET_DISPSTAT);
 
-    /* Draw the visible frame from whatever the game last wrote. */
-    if (render)
-        PortRenderFrame();
+    /* Draw the visible frame from whatever the game last wrote.  This runs even
+     * when nothing is drawn: HBlank DMA, line interrupts and the affine points
+     * change state that a snapshot holds.  PortRenderFrame skips the pixels. */
+    PortRenderFrame();
 
     /* Enter VBlank: run the flush DMAs, then the game's VBlank handler.
      *

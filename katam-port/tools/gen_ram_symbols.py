@@ -79,6 +79,7 @@ def strip_attributes(text):
     and a non-greedy match stops at the wrong one and leaves the macro
     unbalanced.
     """
+    text = re.sub(r'\bALIGNED\s*\(\s*\w+\s*\)', '', text)
     while True:
         i = text.find('__attribute__')
         if i < 0:
@@ -221,6 +222,12 @@ def declaration_to_macro(decl, name, addr):
     if not m:
         return None
     ctype, suffix = body[:m.start()].strip(), body[m.end():].strip()
+
+    # One function pointer, not a table: `void (*gUnk_03003678)(u16 *, u8, u16)`.
+    fp = re.match(r'^(.*\S)\s*\(\s*\*$', ctype, re.S)
+    if fp and addr < 0x08000000 and re.match(r'^\)\s*\(.*\)$', suffix, re.S):
+        return '#define %s (*(%s (**)%s)0x%08X)' % (
+            name, fp.group(1), suffix[1:].strip(), addr)
 
     # A function-pointer declarator wraps the name in parentheses --
     # `s32 (*const gTable[])(union AnimCmd, struct Sprite *)` -- so splitting at
@@ -376,16 +383,11 @@ def main():
         # symbol done, produced no macro for it, and left its own declaration in
         # main.h uncommented -- so the link failed on an undefined symbol that
         # linker.ld places at 0x03003A10.  Match against the declaration only.
-        # The comment is scanned deliberately, not by oversight.  A symbol
-        # named only in a trailing comment -- `extern HBlankFunc
-        # gHBlankCallbacks[4]; // Only copied to gHBlankIntrs in VBLANK` -- is
-        # one this generator must NOT emit a macro for, because it has no
-        # declaration of its own here and tools/gen_stubs.py gives it real
-        # storage instead.  Emitting one collides with that storage and turns
-        # the stub's declaration into nonsense.  Stripping comments first looks
-        # like a bug fix and is a regression; it was tried.
+        # A symbol only named in the comment is then resolved from its own
+        # declaration on its own turn, like any other.
+        decl_only = re.sub(r'//[^\n]*|/\*.*?\*/', '', hit, flags=re.S)
         group = [n for n in syms
-                 if n != name and re.search(r'\b%s\b' % re.escape(n), hit)]
+                 if n != name and re.search(r'\b%s\b' % re.escape(n), decl_only)]
         for other in group:
             macro = declaration_to_macro(hit, other, syms[other])
             if macro is None:

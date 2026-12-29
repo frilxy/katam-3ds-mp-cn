@@ -83,11 +83,8 @@ static int RangeOk(uintptr_t addr, u32 len)
      * past the end of its own data in a few places and the hardware simply
      * returns open bus.
      *
-     * BIOS is the one region a native host cannot provide -- see
-     * PORT_BIOS_REGION_SIZE in port/backend.h, which is 0 there, so a transfer
-     * naming it is reported and skipped rather than faulting. */
+     * The BIOS at 0 is left out: a GBA ignores what is written there. */
     static const struct { uintptr_t base; u32 size; } kRegions[] = {
-        { 0x00000000u,    PORT_BIOS_REGION_SIZE },
         { GBA_EWRAM_BASE, GBA_EWRAM_SIZE }, { GBA_IWRAM_BASE, GBA_IWRAM_SIZE },
         { GBA_IO_BASE,    GBA_IO_SIZE    }, { GBA_PLTT_BASE,  GBA_PLTT_SIZE  },
         { GBA_VRAM_BASE,  GBA_VRAM_SIZE  }, { GBA_OAM_BASE,   GBA_OAM_SIZE   },
@@ -115,6 +112,22 @@ static int RangeOk(uintptr_t addr, u32 len)
 }
 
 static u32 sBadTransfers;
+
+/* The two shapes the original makes as well, see RunTransfer: the backdrop of a room that has none
+ * (its background data is all ones), and sprite tiles loaded to a sprite without tile memory,
+ * so into the BIOS, where a write does nothing. */
+static int AlsoInOriginal(int srcOk, int destOk, uintptr_t dest)
+{
+    int i;
+
+    if (srcOk)
+        return !destOk && dest < 0x4000;
+    if (destOk && dest >= 0x06000000 && dest < 0x06010000)
+        for (i = 0; i < 4; i++) /* gCurLevelInfo[i].unkC0[0].unk10 */
+            if (*(const u32 *)(uintptr_t)(0x02023530 + i * 0x668 + 0xD0) == 0xFFFFFFFF)
+                return 1;
+    return 0;
+}
 /* Indexed by shape: bit 0 = source left the map, bit 1 = destination
  * did.  Index 0 is unused -- a transfer with neither is not bad. */
 static u32 sBadByShape[4];
@@ -215,6 +228,8 @@ static void RunTransfer(struct DmaChannel *ch)
             unsigned shape = (RangeOk(srcLo, srcLen) ? 0u : 1u)
                            | (RangeOk(destLo, destLen) ? 0u : 2u);
 
+            if (AlsoInOriginal(RangeOk(srcLo, srcLen), RangeOk(destLo, destLen), destLo))
+                return;
             sBadTransfers++;
             sBadByShape[shape]++;
             if (sBadByShape[shape] <= 3) {
@@ -250,6 +265,43 @@ static void RunTransfer(struct DmaChannel *ch)
 
     PORT_WATCH("DMA", dest, ch->count * unit, src);
 
+    /* A copy onwards whose two ends lie apart, as one block. One unit after the other stay: ends that
+     * overlap or run backwards, a fixed address, registers, and what runs at the end of a picture line. */
+    {
+        u32 bytes = ch->count * unit;
+        uintptr_t s = (uintptr_t)src, d = (uintptr_t)dest;
+
+        if ((srcCtrl == CTRL_INC || srcCtrl == CTRL_INC_RELOAD) && (destCtrl == CTRL_INC || destCtrl == CTRL_INC_RELOAD)
+         && (s + bytes <= d || d + bytes <= s) && (s >> 24) != 4 && (d >> 24) != 4 && DMA_TIMING(ch->flags) != TIMING_HBLANK) {
+            memcpy(dest, src, bytes);
+            src += bytes;
+            dest += bytes;
+            goto moved;
+        }
+        /* One value into a whole range that does not hold the value itself. */
+        if (srcCtrl == CTRL_FIXED && (destCtrl == CTRL_INC || destCtrl == CTRL_INC_RELOAD)
+         && (s + unit <= d || d + bytes <= s) && (s >> 24) != 4 && (d >> 24) != 4 && DMA_TIMING(ch->flags) != TIMING_HBLANK) {
+            u32 v = unit == 4 ? *(const u32 *)src : *(const u16 *)src * 0x10001u;
+            if (v == (v & 0xFF) * 0x01010101u) {
+                memset(dest, v & 0xFF, bytes);
+                dest += bytes;
+            } else {
+                u8 *end = dest + bytes;
+
+                if (((uintptr_t)dest & 2) != 0) {
+                    *(u16 *)dest = v;
+                    dest += 2;
+                }
+                for (; end - dest >= 4; dest += 4)
+                    *(u32 *)dest = v;
+                if (dest != end) {
+                    *(u16 *)dest = v;
+                    dest += 2;
+                }
+            }
+            goto moved;
+        }
+    }
     for (i = 0; i < ch->count; i++) {
         if (unit == 4)
             *(u32 *)dest = *(const u32 *)src;
@@ -267,6 +319,7 @@ static void RunTransfer(struct DmaChannel *ch)
             dest -= unit;
     }
 
+moved:
     PortVBlankConsume(ch->count * unit);
 
     /* A repeating channel restarts from its latched addresses; DEST_RELOAD
@@ -277,6 +330,71 @@ static void RunTransfer(struct DmaChannel *ch)
     } else {
         ch->armed = 0;
     }
+}
+
+/* The usual transfer in one step: at once, onwards, from one place or from a fixed word, all of it in
+ * the console's own memory. Nearly every one of the hundred in a frame. Does exactly what RunTransfer()
+ * does with it; returns 0 without having done anything if it is any other kind. */
+static int Usual(struct DmaChannel *ch)
+{
+    static const u32 kSize[16] = {
+        [2] = GBA_EWRAM_SIZE, [3] = GBA_IWRAM_SIZE, [4] = GBA_IO_SIZE, [5] = GBA_PLTT_SIZE,
+        [6] = GBA_VRAM_SIZE, [7] = GBA_OAM_SIZE, [8] = GBA_ROM_MAX, [9] = GBA_SRAM_SIZE,
+    };
+    u32 unit = (ch->flags & DMA_32BIT) ? 4 : 2, bytes = ch->count * unit;
+    uintptr_t s = (uintptr_t)ch->src & ~(uintptr_t)(unit - 1), d = (uintptr_t)ch->dest & ~(uintptr_t)(unit - 1);
+    u32 kind = SRC_CTRL(ch->flags);
+
+    if (DEST_CTRL(ch->flags) != CTRL_INC || (ch->flags & DMA_REPEAT) || (kind != CTRL_INC && kind != CTRL_FIXED)
+     || d >> 28 || (d & 0xFFFFFF) + bytes > kSize[d >> 24] || PortDmaTracing())
+        return 0;
+    if (kind == CTRL_INC) {
+        if (s >> 28 || (s & 0xFFFFFF) + bytes > kSize[s >> 24] || (s < d + bytes && d < s + bytes))
+            return 0;
+        PORT_WATCH("DMA", (void *)d, bytes, (const void *)s);
+        if (bytes > 32 && d >> 24 != 4) {
+            memcpy((void *)d, (const void *)s, bytes);
+        } else { /* a few registers */
+            u32 i;
+
+            for (i = 0; i < bytes; i += 2)
+                *(u16 *)(d + i) = *(const u16 *)(s + i);
+        }
+    } else {
+        u32 v, n = bytes;
+
+        if ((s < d + bytes && d < s + unit) || s + unit < s || !(PortHostRangeOk(s, unit) || RangeOk(s, unit)))
+            return 0;
+        PORT_WATCH("DMA", (void *)d, bytes, (const void *)s);
+        if (unit == 4) {
+            v = *(const u32 *)s;
+        } else {
+            v = *(const u16 *)s;
+            if (d & 2) {
+                *(u16 *)d = v;
+                d += 2;
+                n -= 2;
+            }
+            v |= v << 16;
+        }
+#ifdef __arm__
+        if (n >= 32) { /* gcc writes one word at a time */
+            register u32 a __asm__("r4") = v, b __asm__("r5") = v, c __asm__("r6") = v, e __asm__("r7") = v;
+
+            __asm__ volatile("1: stmia %0!, {%2, %3, %4, %5}\n   stmia %0!, {%2, %3, %4, %5}\n"
+                             "   sub %1, %1, #32\n   cmp %1, #32\n   bhs 1b"
+                             : "+r"(d), "+r"(n) : "r"(a), "r"(b), "r"(c), "r"(e) : "cc", "memory");
+        }
+#endif
+        for (; n >= 4; n -= 4, d += 4)
+            *(u32 *)d = v;
+        if (n)
+            *(u16 *)d = v;
+    }
+    sTransferCount++;
+    PortVBlankConsume(bytes);
+    ch->armed = 0;
+    return 1;
 }
 
 void PortDmaSet(int channel, const void *src, void *dest, u32 control)
@@ -309,7 +427,8 @@ void PortDmaSet(int channel, const void *src, void *dest, u32 control)
 
     ch->armed = 1;
     if (DMA_TIMING(flags) == TIMING_NOW) {
-        RunTransfer(ch);
+        if (!Usual(ch))
+            RunTransfer(ch);
         ((vu32 *)(REG_ADDR_DMA0 + channel * 12))[2] = control & ~(DMA_ENABLE << 16);
     } else {
         ((vu32 *)(REG_ADDR_DMA0 + channel * 12))[2] = control;

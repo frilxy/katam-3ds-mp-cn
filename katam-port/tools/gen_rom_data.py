@@ -253,7 +253,7 @@ def function_signatures(sources):
     """{name: (return type, parameters)} from definitions in the tree."""
     out = {}
     for cp in sources:
-        text = cp.read_text(errors='replace')
+        text = re.sub(r'//[^\n]*', '', cp.read_text(errors='replace'))
         for m in re.finditer(r'^([A-Za-z_][\w \t\*]*?)\b(\w+)\s*\(([^;{)]*(?:\([^)]*\)[^;{)]*)*)\)'
                              r'\s*(?:\{|\n\s*\{)', text, re.M):
             ret = re.sub(r'\b(static|inline)\b', '', m.group(1)).strip()
@@ -424,7 +424,7 @@ def main():
     sources += sorted(Path('platform').rglob('*.c'))
     signatures = function_signatures(sources)
     for cp in sources:
-        text = cp.read_text(errors='replace')
+        text = re.sub(r'//[^\n]*', '', cp.read_text(errors='replace'))
         # Functions.
         for m in re.finditer(r'^[A-Za-z_][\w \t\*]*?\b(\w+)\s*\([^;]*?\)\s*\{',
                              text, re.M):
@@ -553,7 +553,13 @@ def main():
     from_map = []
     if mapping:
         resolved_names = {n for n, _, _ in resolved} | set(typedef_tables)
-        for addr, sym in sorted(mapping.items()):
+        # Two labels can share an address (gAreaMapRoomsTilemaps and its first
+        # entry); `mapping` keeps one name per address, so look at every line.
+        aliases = {(a, n) for a, n in mapping.items()}
+        for m in re.finditer(r'^\s+0x0*([0-9a-f]{7,8})\s+(\w+)\s*$',
+                             args.map.read_text(errors='replace'), re.M | re.I):
+            aliases.add((int(m.group(1), 16), m.group(2)))
+        for addr, sym in sorted(aliases):
             if sym in resolved_names or sym in labels or sym in defined:
                 continue
             if not (ROM_START <= addr < ROM_END) or sym not in present:
@@ -607,12 +613,14 @@ def main():
     # right signature that reports itself -- the call still does nothing, but
     # it does nothing survivably.
     fn_tables = []
+    fn_quals = {}    # the header's own `const`, or its absence
     for name, decl in skipped:
         if name not in labels:
             continue
         m = RE_FN_PTR_ARRAY.match(decl)
         if m:
             ret, params = m.group('ret').strip(), m.group('params')
+            fn_quals[name] = 'const ' if m.group('qual') else ''
         elif name in typedef_tables:
             ret, params = fn_typedefs[typedef_tables[name]]
         else:
@@ -775,8 +783,9 @@ def main():
                 # linkage, not storage linkage -- so without this the table is
                 # defined here, invisible everywhere else, and the game's
                 # reference to it fails to link with no other symptom.
-                f.write('extern %s (*const %s[%d])(%s);\n' % (ret, name, count, params))
-                f.write('%s (*const %s[%d])(%s) = {\n' % (ret, name, count, params))
+                qual = fn_quals.get(name, 'const ')
+                f.write('extern %s (*%s%s[%d])(%s);\n' % (ret, qual, name, count, params))
+                f.write('%s (*%s%s[%d])(%s) = {\n' % (ret, qual, name, count, params))
                 for entry in entries:
                     if entry:
                         f.write('    (%s (*)(%s))%s,\n' % (ret, params, entry))
@@ -818,8 +827,10 @@ def main():
                     f.write('    { 0x%08Xu, (void *)%s },\n'
                             % (p.at, p.sym or stub[p.at]))
                 f.write('};\n\n')
-                f.write('void PortPatchRomFunctionPointers(void)\n{\n'
+                f.write('void PortPatchRomTables(void); /* tools/rom_tables.py */\n\n'
+                        'void PortPatchRomFunctionPointers(void)\n{\n'
                         '    u32 i;\n\n'
+                        '    PortPatchRomTables();\n'
                         '    for (i = 0; i < sizeof(sRomStructFns) / sizeof(sRomStructFns[0]); i++)\n'
                         '        /* PTR32: the field the ROM gave this pointer is four bytes.\n'
                         '         * A plain `void **` store is eight on a 64-bit host and\n'
@@ -908,6 +919,8 @@ def main():
     if args.out_copies is not None:
         print('  %d given storage copied from the ROM at startup: %s'
               % (len(copies), ', '.join(n for n, _, _ in copies) or '-'))
+    handled = fn_names | {n for n, _, _ in copies} | {n for n, _, _ in resolved}
+    skipped = [s for s in skipped if s[0] not in handled]
     if skipped:
         print('  %d SKIPPED -- declaration shape not understood:' % len(skipped))
         for name, decl in skipped:

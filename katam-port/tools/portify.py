@@ -19,6 +19,7 @@ This script never edits the decomp in place.  It copies the tree and rewrites
 the copy, so the port can track upstream by re-running the copy.
 """
 
+import os
 import argparse
 import re
 import shutil
@@ -26,6 +27,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import draw_order  # noqa: E402
+import gba_reads  # noqa: E402
+import rom_tables
 import cxxify
 import narrow32
 
@@ -110,16 +114,7 @@ UNDEF_NONMATCHING = {
 # where the extra argument sits unread in r0; a trap in wasm, which checks the
 # callee's type at every indirect call.  Each is redirected to an adapter in
 # platform/adapters.c that has the signature the call site expects.
-FNPTR_CASTS = {
-    'code.c': [
-        ('(TaskDestructor)sub_08002E3C', 'PortDtor_sub_08002E3C'),
-    ],
-    'code_0802B4A8.c': [
-        ('(TaskMain)sub_0802D528', 'PortMain_sub_0802D528'),
-        ('(TaskMain)sub_0802D53C', 'PortMain_sub_0802D53C'),
-        ('(TaskMain)sub_0802D550', 'PortMain_sub_0802D550'),
-    ],
-}
+FNPTR_CASTS = {}     # fixed upstream; tools/check_fnptrs.py finds new ones
 
 # Reads through a pointer built from a field that is not initialised yet.  On
 # ARM these land on an address the GBA does not decode, which returns open bus
@@ -132,9 +127,9 @@ FNPTR_CASTS = {
 # docs/DECOMP-REQUESTS.md asks the decompilation for a guard so the port does
 # not have to patch the text.
 WILD_READS = {
-    'code_08032E98.c': (
-        [('gUnk_08D6CD0C[gKirbys[gUnk_0203AD3C].base.base.base.roomId]->unk46',
-          'PortRoomTilesetIndex(gKirbys[gUnk_0203AD3C].base.base.base.roomId)')],
+    'hud.c': (
+        [('gUnk_08D6CD0C[gKirbys[gLocalPlayerId].base.roomId]->unk46',
+          'PortRoomTilesetIndex(gKirbys[gLocalPlayerId].base.roomId)')],
         'u16 PortRoomTilesetIndex(u16 roomId);\n',
     ),
 }
@@ -172,6 +167,504 @@ NULL_DEREFS = {
     )],
 }
 
+LOCAL_TASK_POOL = '''/* PORT: tasks that exist on one console only, see SESSION_EDITS. */
+struct LocalTask {
+    struct Task task;
+    u32 used;
+    u8 mem[0]; /* 0x58 bytes, or 0xCC in the last NUM_LARGE slots */
+};
+#define LOCAL_TASKS 0x03006F00
+#define NUM_SMALL 28
+#define NUM_LARGE 4
+#define IS_LOCAL_TASK(t) ((uintptr_t)(t) >= LOCAL_TASKS)
+static bool8 sLocalTask; /* only inside PortTaskCreateLocal */
+static u8 sLeaveFree; /* and this only inside PortTaskCreateMinor */
+/* When all 128 tasks of the original are taken: with several players in different rooms, or with the wide
+ * view, there can be more things than it ever had.  They lie between its variables and what was its stack. */
+#define MORE_TASKS ((struct Task *)0x03006CC8)
+#define NUM_MORE ((LOCAL_TASKS - 0x03006CC8) / sizeof(struct Task))
+#define IS_MORE_TASK(t) ((t) >= MORE_TASKS && (t) < MORE_TASKS + NUM_MORE)
+#define HAS_MORE (gPortSession || gPortWideView)
+void PortError(const char *fmt, ...);
+
+#define LOCAL_SLOT(i) ((struct LocalTask *)(LOCAL_TASKS + (i) * 0x70 + ((i) < NUM_SMALL ? 0 : ((i) - NUM_SMALL) * (0xE4 - 0x70))))
+static struct Task *LocalTaskSlot(u32 size)
+{
+    u32 i, unused = 0;
+
+    if (size > 0xCC)
+        return NULL;
+    for (i = 0; sLeaveFree && i < NUM_SMALL + NUM_LARGE; i++)
+        unused += !LOCAL_SLOT(i)->used;
+    if (sLeaveFree && unused <= sLeaveFree)
+        return NULL;
+    for (i = size > 0x58 ? NUM_SMALL : 0; i < NUM_SMALL + NUM_LARGE; i++) {
+        u32 room = i < NUM_SMALL ? 0x70 : 0xE4;
+        struct LocalTask *t = LOCAL_SLOT(i);
+
+        if (!t->used) {
+            __builtin_memset(t, 0, room);
+            t->used = 1;
+            return &t->task;
+        }
+    }
+    return NULL;
+}
+
+/* The caller fills in what it gets.  In gEmptyTask that is the start of IWRAM, where the game
+ * keeps its variables, so a task without a slot gets memory after the pool that nobody uses. */
+static struct Task *SpareLocalTask(void)
+{
+    struct LocalTask *t = (struct LocalTask *)(LOCAL_TASKS + NUM_SMALL * 0x70 + NUM_LARGE * 0xE4);
+
+    __builtin_memset(t, 0, 0xE4);
+    t->task.structOffset = (uintptr_t)t->mem;
+    return &t->task;
+}
+
+static struct Task *MoreTaskSlot(void)
+{
+    u32 i;
+
+    for (i = 0; i < NUM_MORE; i++)
+        if (!MORE_TASKS[i].prev) /* every task in the list has one */
+            return __builtin_memset(&MORE_TASKS[i], 0, sizeof(struct Task));
+    return NULL;
+}
+
+/* And when those are taken too: a task that never runs, with memory of its own, instead of the game's
+ * variables at the start of IWRAM.  TaskDestroy leaves it alone, because it is in no list. */
+static struct Task *DeadTask(u32 size)
+{
+    struct Task *t = EwramMalloc(sizeof(struct Task) + size);
+
+    if ((void *)t == ewram_end)
+        return size > 0xCC ? &gEmptyTask : SpareLocalTask();
+    t->flags = TASK_USE_EWRAM;
+    t->structOffset = ((uintptr_t)(t + 1) - EWRAM_START) >> 2;
+    return t;
+}
+
+#ifdef PORT_STRICT
+#define TASK_REFUSED(run, bytes, why) (PortError("[katam-port] " why " task refused: function %u, %u bytes, from task function %u", \
+    (unsigned)(uintptr_t)(run), (unsigned)(bytes), gCurTask ? (unsigned)(uintptr_t)gCurTask->main : 0), __builtin_trap())
+#else
+#define TASK_REFUSED(run, bytes, why) ((void)0)
+#endif
+
+void PortLocalTasks(bool8 on)
+{
+    sLocalTask = on;
+}
+
+#undef PortTaskCreateLocal
+struct Task *PortTaskCreateLocal(TaskMain main, u16 size, u16 priority, u16 flags, TaskDestructor dtor)
+{
+    struct Task *t;
+
+    sLocalTask = TRUE;
+    t = TaskCreate(main, size, priority, flags, dtor);
+    sLocalTask = FALSE;
+    return t;
+}
+
+/* For effects of which there can be any number, and that leave nothing to put right when they are missing: dust in the wind,
+ * stars, the picture in the status bar.  They leave some slots to the others.  A flash that got none would never switch the
+ * background on again. */
+#undef PortTaskCreateMinor
+struct Task *PortTaskCreateMinor(TaskMain main, u16 size, u16 priority, u16 flags, TaskDestructor dtor)
+{
+    struct Task *t;
+
+    sLeaveFree = 6;
+    t = (PortTaskCreateLocal)(main, size, priority, flags, dtor);
+    sLeaveFree = 0;
+    return t;
+}
+
+/* The game keeps pointers to objects that have ended and reads them, sometimes seconds later.
+ * What it finds depends on what the heap holds by then.  In a session the struct of an ended task
+ * therefore stays allocated as long as a live struct, a Kirby, a CPU controller or a collision list
+ * points at it.  The two lowest bits of a heap block's size are free for that: */
+#include <stddef.h>
+#include "kirby.h"
+#include "data.h"
+#include "malloc_ewram.h"
+#include "hud.h"
+#define KEPT 1       /* its task has ended */
+#define KEPT_OBJECT 2 /* it starts with a struct ObjectBase */
+#define MAX_KEPT 64
+#define IS_OBJECT(t) ((t)->main == ObjectMain || (t)->dtor == ObjectDestroy || (t)->dtor == ObjectBaseDestroy)
+void ObjectDestroy(struct Task *);
+void ObjectBaseDestroy(struct Task *);
+void ObjectMain(void);
+static void IwramFree(void *);
+
+static bool8 KeepStruct(struct Task *task)
+{
+    u32 bits = IS_OBJECT(task) ? KEPT | KEPT_OBJECT : KEPT;
+
+    if (!gPortSession)
+        return FALSE;
+    if (task->flags & TASK_USE_EWRAM) {
+        void *p = task->structOffset + (u32 *)EWRAM_START;
+
+        if (p == ewram_end)
+            return FALSE;
+        ((struct EwramNode *)p - 1)->state |= bits;
+    } else {
+        ((struct IwramNode *)(task->structOffset + (uintptr_t)IWRAM_START) - 1)->state |= bits;
+    }
+    return TRUE;
+}
+
+static struct KeptBlock {
+    u32 p, bytes, bits;
+} sKept[MAX_KEPT]; /* only used inside PortSweep */
+static u32 sNumKept, sKeptLow, sKeptSpan;
+static u8 sHeld[MAX_KEPT], sHeldList[MAX_KEPT];
+static u32 sNumHeld;
+
+static void FindHolder(u32 p)
+{
+    u32 i;
+
+    if (p - sKeptLow > sKeptSpan)
+        return;
+    for (i = 0; i < sNumKept; i++)
+        if (sKept[i].p == p && !sHeld[i]) {
+            sHeld[i] = 1;
+            sHeldList[sNumHeld++] = i;
+        }
+}
+
+/* Sprites belong to the local view, and two of their numbers together can look like an address:
+ * layer and timer, or x and y.  Those of objects and Kirbys are left out by their place, others by
+ * their look; and no block lies as low as such numbers go (KatamStartSession). */
+static bool8 InSprite(const u32 *word, const u32 *from, const u32 *end)
+{
+    u32 i;
+
+    for (i = 0; i < sizeof(struct Sprite) / 4; i++) {
+        const struct Sprite *s = (const struct Sprite *)(word - i);
+
+        if (word - i < from || word - i + sizeof(struct Sprite) / 4 > end)
+            continue;
+        if (s->unk14 & ~0x7C0) /* no layer, so these are counters and pointers of something else */
+            continue;
+        if (s->tilesVram >> 24 == 6 || (!s->tilesVram && s->animId && s->animId == s->unk18 && s->variant == s->unk1B))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void FindHolders(u32 from, u32 bytes)
+{
+    const u32 *p = (const u32 *)(uintptr_t)from, *end = p + bytes / 4;
+
+    for (; p < end; p++)
+        if (*p - sKeptLow <= sKeptSpan && !InSprite(p, (const u32 *)(uintptr_t)from, end))
+            FindHolder(*p);
+}
+
+static void FindHoldersInObject(u32 p, u32 bytes)
+{
+    const struct ObjectBase *o = (const struct ObjectBase *)(uintptr_t)p;
+
+    if (o->header.kind == 3) { /* struct EffectObject */
+        FindHolders(p + 0x34, bytes - 0x34);
+        return;
+    }
+    FindHolder((u32)(uintptr_t)o->unk6C);
+    FindHolder((u32)(uintptr_t)o->parent);
+    FindHolder((u32)(uintptr_t)o->unk74);
+    if (o->header.kind == 0) { /* struct Kirby */
+        FindHolders(p + offsetof(struct Kirby, task), bytes - offsetof(struct Kirby, task));
+        return;
+    }
+    if (bytes > sizeof *o)
+        FindHolders(p + sizeof *o, bytes - sizeof *o);
+}
+
+static void CollectKept(void)
+{
+    struct EwramNode *e;
+    struct IwramNode *n;
+
+#define BLOCK(node) do { \\
+        if ((node)->state < 0 && (node)->state & KEPT && sNumKept < MAX_KEPT) \\
+            sKept[sNumKept++] = (struct KeptBlock){ (u32)(uintptr_t)(node)->space, \\
+                -((node)->state & ~3) - sizeof *(node), (node)->state & 3 }; \\
+    } while (0)
+    for (e = (struct EwramNode *)gEwramHeap; e; e = e->next)
+        BLOCK(e);
+    for (n = (struct IwramNode *)gIwramHeap; (uintptr_t)n != IWRAM_START; n = (struct IwramNode *)(uintptr_t)(IWRAM_START + n->next))
+        BLOCK(n);
+#undef BLOCK
+}
+
+static void LookInTasks(void)
+{
+    struct Task *t;
+
+    for (t = gTaskPtrs[0]; (uintptr_t)t != IWRAM_START; t = (struct Task *)(uintptr_t)(IWRAM_START + t->next)) {
+        u32 p, bytes;
+
+        /* the display on the screen's edge belongs to the local view */
+        if (IS_LOCAL_TASK(t) || t == gGameplayHudTask || !t->structOffset)
+            continue;
+        if (t->flags & TASK_USE_EWRAM) {
+            p = (u32)(uintptr_t)(t->structOffset + (u32 *)EWRAM_START);
+            if ((void *)(uintptr_t)p == ewram_end)
+                continue;
+            bytes = -((struct EwramNode *)(uintptr_t)p - 1)->state - sizeof(struct EwramNode);
+        } else {
+            p = t->structOffset + (uintptr_t)IWRAM_START;
+            bytes = -((struct IwramNode *)(uintptr_t)p - 1)->state - sizeof(struct IwramNode);
+        }
+        if (IS_OBJECT(t))
+            FindHoldersInObject(p, bytes);
+        else
+            FindHolders(p, bytes);
+    }
+}
+
+static void FreeKept(const struct KeptBlock *k)
+{
+    if (k->p < IWRAM_START) {
+        ((struct EwramNode *)(uintptr_t)k->p - 1)->state &= ~3;
+        EwramFree((void *)(uintptr_t)k->p);
+    } else {
+        ((struct IwramNode *)(uintptr_t)k->p - 1)->state &= ~3;
+        IwramFree((void *)(uintptr_t)k->p);
+    }
+}
+
+/* Frees the kept structs that nobody points at any more, or all of them. */
+bool8 PortSweep(bool8 all)
+{
+    u32 i, j, high = 0;
+
+    sNumKept = sNumHeld = 0;
+    CollectKept();
+    if (!sNumKept)
+        return FALSE;
+    sKeptLow = ~0u;
+    for (i = 0; i < sNumKept; i++) {
+        sHeld[i] = 0;
+        if (sKept[i].p < sKeptLow)
+            sKeptLow = sKept[i].p;
+        if (sKept[i].p > high)
+            high = sKept[i].p;
+    }
+    sKeptSpan = high - sKeptLow;
+    if (!all) {
+        LookInTasks();
+        for (i = 0; i < 4; i++)
+            FindHoldersInObject((u32)(uintptr_t)&gKirbys[i], sizeof(struct Kirby));
+        FindHolders((u32)(uintptr_t)gUnk_02038590, sizeof gUnk_02038590);
+        for (i = 0; i < 4; i++) {
+            for (j = 0; j < 0x3F && gUnk_02022F50[i * 0x40 + j]; j++)
+                ;
+            FindHolders((u32)(uintptr_t)&gUnk_02022F50[i * 0x40], j * 4);
+        }
+        for (i = 0; i < sNumHeld; i++) /* an ended one can lead to another */
+            if (sKept[sHeldList[i]].bits & KEPT_OBJECT)
+                FindHoldersInObject(sKept[sHeldList[i]].p, sKept[sHeldList[i]].bytes);
+            else
+                FindHolders(sKept[sHeldList[i]].p, sKept[sHeldList[i]].bytes);
+    }
+    for (i = 0; i < sNumKept; i++) {
+        if (!sHeld[i])
+            FreeKept(&sKept[i]);
+        else if (sKept[i].bits & KEPT_OBJECT) { /* say that it has ended; not every way out does */
+            struct ObjectBase *o = (struct ObjectBase *)(uintptr_t)sKept[i].p;
+
+            if (o->header.kind == 3)
+                ((struct EffectObject *)o)->flags |= 0x1000;
+            else
+                o->flags |= 0x1000;
+        }
+    }
+    /* nothing of this is state */
+    __builtin_memset(sKept, 0, sizeof sKept);
+    __builtin_memset(sHeld, 0, sizeof sHeld);
+    __builtin_memset(sHeldList, 0, sizeof sHeldList);
+    sNumKept = sNumHeld = sKeptLow = sKeptSpan = 0;
+    return TRUE;
+}
+
+'''
+
+# Edits that rollback play over a network needs.  (old, new) pairs per source
+# file; every pair must match exactly once.
+SESSION_EDITS = {
+    'main.c': [
+        ("void GameLoop(void) {\n    while (1) {",
+         "void GameLoop(void) {\n    while (PORT_LOOP_AGAIN) {"),
+    ],
+    # Two consoles with different views must keep identical heaps: the game
+    # leaves some fields of a new object unset and reads them, so what an
+    # allocation held before can reach the simulation.
+    #   - New allocations are cleared.
+    #   - Tasks that only exist where their object is on screen come from a
+    #     pool of their own, in the part of IWRAM that was the stack.
+    'malloc_ewram.c': [
+        ("                    node->state = -count; // busy\n                    return node->space;\n                }\n\n",
+         "                    node->state = -count; // busy\n                    return __builtin_memset(node->space, 0, count - sizeof(struct EwramNode));\n                }\n\n"),
+        ("                    node->next = addr;\n                    node->state = -count; // busy\n                    return node->space;",
+         "                    node->next = addr;\n                    node->state = -count; // busy\n                    return __builtin_memset(node->space, 0, count - sizeof(struct EwramNode));"),
+        ("            if (!node->next)\n                return ewram_end;",
+         "            if (!node->next)\n                return gPortSession && PortSweep(1) ? EwramMalloc(req) : ewram_end;"),
+    ],
+    'task.c': [
+        ("            cur->state = -size;\n            return cur->space;",
+         "            cur->state = -size;\n            return __builtin_memset(cur->space, 0, size - sizeof(struct IwramNode));"),
+        ("struct Task* TaskCreate(TaskMain taskMain,", LOCAL_TASK_POOL + "struct Task* TaskCreate(TaskMain taskMain,"),
+        ("    if (gNumTasks < MAX_TASK_NUM) {\n        struct Task* nextSlot",
+         "    if (sLocalTask) {\n        task = LocalTaskSlot(structSize);\n    }\n    else if (gNumTasks < MAX_TASK_NUM) {\n        struct Task* nextSlot"),
+        ("    if (task == NULL) {\n        return &gEmptyTask;",
+         "    if (task == NULL && !sLocalTask && HAS_MORE)\n        task = MoreTaskSlot();\n"
+         "    if (task == NULL) {\n        if (sLocalTask) {\n            if (!sLeaveFree)\n                TASK_REFUSED(taskMain, structSize, \"local\");\n            return SpareLocalTask();\n        }\n        TASK_REFUSED(taskMain, structSize, \"shared\");\n        return HAS_MORE ? DeadTask(structSize) : &gEmptyTask;"),
+        ("            gTaskPtrs[--gNumTasks] = task;", "            if (!IS_MORE_TASK(task))\n                gTaskPtrs[--gNumTasks] = task;"),
+        ("    if (flags & TASK_USE_EWRAM) {\n        if (structSize == 0) {",
+         "    if (sLocalTask) {\n        task->flags &= ~TASK_USE_EWRAM;\n        task->structOffset = (uintptr_t)((struct LocalTask *)task)->mem;\n    }\n    else if (flags & TASK_USE_EWRAM) {\n        if (structSize == 0) {"),
+        ("            if (task->structOffset != 0) {\n",
+         "            if (IS_LOCAL_TASK(task)) {\n                ((struct LocalTask *)task)->used = 0;\n                return;\n            }\n            if (task->structOffset != 0 && !KeepStruct(task)) {\n"),
+    ],
+    'code_080023A4.c': [
+        # Room 919: the scroll of the wall and the end of the fight belong to all players, so in
+        # a session they follow every player who is there; gUnk_03000000 moves once per frame.
+        # Room 918: the local view stops the scrolling of its backgrounds.  Bit 3 of the same word is an ability
+        # that holds the level bounds; in a session it has to stay, as it does on the other consoles.
+        ("        case 918:\n            if (!arg1) break;\n\n            gCurLevelInfo[playerId].unk8 = 7;",
+         "        case 918:\n            if (gPortSession) gCurLevelInfo[playerId].unk0 = 0;\n            if (!arg1) break;\n\n            gCurLevelInfo[playerId].unk8 = 7 | (gPortSession ? gCurLevelInfo[playerId].unk8 & 8 : 0);"),
+        ("        gCurLevelInfo[sub_08002374()].unk8 = 7;",
+         "        gCurLevelInfo[sub_08002374()].unk8 = 7 | (gPortSession ? gCurLevelInfo[sub_08002374()].unk8 & 8 : 0);"),
+        ("            s32 var3, var4;\n\n            if (!arg1) break;\n",
+         "            s32 var3, var4;\n            u8 first;\n\n            if (!arg1 && !gPortSession) break;\n"
+         "            for (first = 0; gPortSession && first < playerId && gCurLevelInfo[first].currentRoom != 919; first++)\n                ;\n"
+         "            if (!gPortSession) first = playerId;\n"),
+        ("                if (var5 > gUnk_03000000) {\n                    var5 -= gUnk_03000000;\n                    if (var5 > 0x100) var5 = 0x100;\n",
+         "                if (var5 > gUnk_03000000 || first != playerId) {\n                    var5 -= gUnk_03000000;\n                    if (var5 > 0x100) var5 = 0x100;\n                    if (first != playerId) {\n                        var5 = 0;\n                        if (gUnk_0203AD10 & 0x40) levelInfo1->unkBA = 0;\n                    }\n"),
+        ("                    gDispCnt &= ~DISPCNT_BG1_ON;\n                }\n                else {\n                    gUnk_0203AD10 |= 0x40;",
+         "                    if (arg1) gDispCnt &= ~DISPCNT_BG1_ON;\n                }\n                else {\n                    gUnk_0203AD10 |= 0x40;"),
+        ("    if (playerId == gLocalPlayerId) {\n        if (levelInfo->currentRoom == 801",
+         "    if (gPortSession)\n        levelInfo->unk65C = gUnk_02023518[levelInfo->unk65E];\n    if (playerId == gLocalPlayerId) {\n        if (levelInfo->currentRoom == 801"),
+    ],
+    # In a room that stands still an object is only drawn, but that also runs its animation at speed
+    # 0: a new animation starts, or one that is due takes its next step.  Without this the views
+    # end up with animations of different ages, and the game waits for animations to end.
+    # Screens of the ending and the game over that read the buttons of their own console: in a session
+    # those of all players, so that every console goes on in the same frame.
+    'code_080257A8.c': [
+        ("gPressedKeys", "PortPressedKeys()", 2),
+    ],
+    'code_0802B4A8.c': [
+        ("gPressedKeys", "PortPressedKeys()"),
+    ],
+    # Where play ends for good: the file menu and the title screen. From KatamStartMenu() on also the page with the
+    # three files, which is then left before it draws anything; and that page of the file menu which comes after the
+    # collection room is then the first one, with the first row chosen.
+    'code_08138D64.c': [
+        ("    m4aSongNumStartOrChange(MUS_MENU);\n    t = TaskCreate(sub_08141E74,",
+         "    PortSessionOver();\n    m4aSongNumStartOrChange(MUS_MENU);\n    t = TaskCreate(sub_08141E74,"),
+        ("    sub_08139368(a1);\n    a1->unk0 = a1->unk1;\n    a1->unk1 = 1;",
+         "    if (PortMenuLeft()) return;\n    sub_08139368(a1);\n    a1->unk0 = a1->unk1;\n    a1->unk1 = 1;"),
+        ("    var->unk3A4 = var->unk3A5 = 2;", "    var->unk3A4 = var->unk3A5 = PortMenuRow();"),
+        ("    a1->unk3A4 = 2;\n    {\n", "    {\n"),
+        ("        idx = gUnk_08385C14[gLanguage][3];\n        ptr = gUnk_082D7850[idx];\n        tileset = ptr->tileset;\n"
+         "        tilemap = ptr->tilemap;\n        height = ptr->height;\n        vram = (u16 *)0x600FD40;\n"
+         "        LZ77UnCompVram(tileset, (u16 *)0x6000000);\n        for (i = 0; i < height; ++i)\n"
+         "            CpuCopy16(tilemap + i * 0x1E, vram + i * 0x20, 0x20 * sizeof(u16));\n    }\n"
+         "    DmaCopy16(3, a1->unk9DA, gBgPalette, 0x120);\n    gMainFlags |= MAIN_FLAG_BG_PALETTE_SYNC_ENABLE;\n"
+         "    gBgScrollRegs[0][1] = 0x18;",
+         "        idx = gUnk_08385C14[gLanguage][a1->unk3A4 + 1];\n        ptr = gUnk_082D7850[idx];\n        tileset = ptr->tileset;\n"
+         "        tilemap = ptr->tilemap;\n        height = ptr->height;\n        vram = (u16 *)0x600FD40;\n"
+         "        LZ77UnCompVram(tileset, (u16 *)0x6000000);\n        for (i = 0; i < height; ++i)\n"
+         "            CpuCopy16(tilemap + i * 0x1E, vram + i * 0x20, 0x20 * sizeof(u16));\n    }\n"
+         "    DmaCopy16(3, a1->unk9DA, gBgPalette, 0x120);\n    gMainFlags |= MAIN_FLAG_BG_PALETTE_SYNC_ENABLE;\n"
+         "    gBgScrollRegs[0][1] = 0x18;"),
+        ("    a1->unk28C.y = 0x3A;", "    a1->unk28C.y = gUnk_0838650A[a1->unk3A4];"),
+    ],
+    'title_screen.c': [
+        ("    struct TitleStruct* title;\n    gDispCnt = ", "    struct TitleStruct* title;\n    PortTitle();\n    gDispCnt = "),
+    ],
+    'code_0814EBE4.c': [
+        ("(gPressedKeys & ", "(PortPressedKeys() & "),
+    ],
+    # Screens that wait for one player's buttons, when that player has left: the pause menu closes, a Kirby
+    # without lives does not call for help but starts again, and a waiting call is hung up.
+    'pause_help.c': [
+        ("if (gPauseMenus[gUnk_0203AD50].pressedKeys & (B_BUTTON | START_BUTTON) && !(",
+         "if ((gPauseMenus[gUnk_0203AD50].pressedKeys & (B_BUTTON | START_BUTTON) || gPortCpuSlots >> gUnk_0203AD50 & 1) && !("),
+    ],
+    'kirby.c': [
+        ("    kirby->base.flags |= 0x400;\n    if (kirby->unk11E & 0xC0)\n",
+         "    kirby->base.flags |= 0x400;\n    if (gPortCpuSlots >> kirby->base.unk56 & 1)\n    {\n        sub_0805BF2C(kirby);\n        return;\n    }\n    if (kirby->unk11E & 0xC0)\n"),
+        ("    if (kirby->idleTimer > 60\n        || !(gRoomProps[kirby->base.roomId].priorityFlags & 8))\n    {\n        if (kirby->unk11A & 2\n",
+         "    if (kirby->idleTimer > 60\n        || !(gRoomProps[kirby->base.roomId].priorityFlags & 8))\n    {\n        if (kirby->unk11A & 2 || gPortCpuSlots >> kirby->base.unk56 & 1\n"),
+        ("    if (sprite->tilesVram\n        && (sprite->animId || !r8->header.kind)\n",
+         "    if (gPortSession && (sprite->animId || !r8->header.kind) && !(r8->flags & 0x400)\n"
+         "        && !(sprite->tilesVram && gKirbys[gLocalPlayerId].base.roomId == r8->roomId))\n"
+         "        PORT_STILL_FRAME(sprite);\n"
+         "    if (sprite->tilesVram\n        && (sprite->animId || !r8->header.kind)\n", 2),
+        ("    if (r8->sprite.tilesVram && !(r8->flags & 0x400)\n",
+         "    if (gPortSession && !(r8->flags & 0x400)\n"
+         "        && !(sprite->tilesVram && gKirbys[gLocalPlayerId].base.roomId == r8->roomId))\n"
+         "        PORT_STILL_FRAME(sprite);\n"
+         "    if (r8->sprite.tilesVram && !(r8->flags & 0x400)\n"),
+    ],
+    'soarar.c': [
+        # A hitbox alone has no type; the byte read for it belongs to the next heap block.
+        ("        if (!ObjType5ETo6C(other)) {", "        if ((gPortSession && a2->kind != 1) || !ObjType5ETo6C(other)) {"),
+    ],
+    'object.c': [
+        ("    if (r8->base.sprite.tilesVram && !(r8->base.flags & 0x400)\n",
+         "    if (gPortSession && !(r8->base.flags & 0x400)\n"
+         "        && !(r7->tilesVram && gKirbys[gLocalPlayerId].base.roomId == r8->base.roomId))\n"
+         "        PORT_STILL_FRAME(r7);\n"
+         "    if (r8->base.sprite.tilesVram && !(r8->base.flags & 0x400)\n"),
+    ],
+    'dark_mind.c': [
+        ("        if (gKirbys[gLocalPlayerId].base.roomId == r7->unk0.base.roomId)\n            gCurLevelInfo[gLocalPlayerId].unk0 = 1;\n",
+         "        for (i = 0; gPortSession && i < gNumKirbys; i++)\n            if (gKirbys[i].base.roomId == r7->unk0.base.roomId)\n                gCurLevelInfo[i].unk0 = 1;\n"
+         "        if (gKirbys[gLocalPlayerId].base.roomId == r7->unk0.base.roomId)\n            gCurLevelInfo[gLocalPlayerId].unk0 = 1;\n"),
+    ],
+    'warp_star.c': [
+        ("TaskCreate(sub_0800DAD8,", "PortTaskCreateLocal(sub_0800DAD8,"),
+    ],
+    'ability_objects.c': [
+        ("TaskCreate(sub_080AA108,", "PortTaskCreateMinor(sub_080AA108,"),
+    ],
+    'code_0806F780.c': [
+        ("TaskCreate(sub_08087F98,", "PortTaskCreateMinor(sub_08087F98,"),
+        ("TaskCreate(sub_08085834,", "PortTaskCreateLocal(sub_08085834,"),
+        ("TaskCreate(sub_08086194,", "PortTaskCreateLocal(sub_08086194,"),
+        ("TaskCreate(sub_08085E60, sizeof(struct Unk_08085CE8),", "PortTaskCreateLocal(sub_08085E60, sizeof(struct Unk_08085CE8),"),
+        ("TaskCreate(sub_08085E60, sizeof(struct Object7),", "PortTaskCreateLocal(sub_08085E60, sizeof(struct Object7),"),
+        ("TaskCreate(sub_080979E0,", "PortTaskCreateMinor(sub_080979E0,"),
+        # Asks if the tiles are Kirby's own.  An effect out of the local view has none yet.
+        ("        if (effectObject->sprite.tilesVram < 0x6012000) {",
+         "        if (effectObject->sprite.tilesVram < 0x6012000 && !(gPortSession && !effectObject->sprite.tilesVram)) {"),
+        ("        if (effectObject->sprite.tilesVram >= 0x6012000\n",
+         "        if (effectObject->sprite.tilesVram >= 0x6012000 || (gPortSession && !effectObject->sprite.tilesVram)\n"),
+        # The parent can be another effect, whose struct ends before the player's number.
+        ("            effectObject->parent = NULL;\n            kirby2 = NULL;\n        }\n        if (kirby2 != NULL) {\n"
+         "            if (Macro_0810B1F4(&kirby2->base) && !(effectObject->flags & 0x2000)) {\n"
+         "                EffectObjectDisplaySprite(effectObject);\n                return;\n            }\n"
+         "        } else {\n            KirbySomething(effectObject);\n        }\n        Macro_0809E55C(effectObject);\n"
+         "        if (++effectObject->unk4 > 0xA)",
+         "            effectObject->parent = NULL;\n            kirby2 = NULL;\n        }\n        if (kirby2 != NULL && !(gPortSession && kirby2->base.header.kind == 3)) {\n"
+         "            if (Macro_0810B1F4(&kirby2->base) && !(effectObject->flags & 0x2000)) {\n"
+         "                EffectObjectDisplaySprite(effectObject);\n                return;\n            }\n"
+         "        } else {\n            KirbySomething(effectObject);\n        }\n        Macro_0809E55C(effectObject);\n"
+         "        if (++effectObject->unk4 > 0xA)"),
+        ("        if (gLocalPlayerId != kirby->base.unk56) {\n            struct EffectObject *v9 = CreateEffectObject(&kirby->base, 0, 0x292, 0);\n",
+         "        if (gLocalPlayerId != kirby->base.unk56) {\n            struct EffectObject *v9 = (PortLocalTasks(TRUE), CreateEffectObject(&kirby->base, 0, 0x292, 0));\n            PortLocalTasks(FALSE);\n"),
+    ],
+}
+
 # Transfers written by poking the DMA registers directly instead of going
 # through the DmaSet macro.
 #
@@ -187,25 +680,8 @@ NULL_DEREFS = {
 # what this substitutes back in.  The control word it builds, 0x8000 << 16, is
 # DMA_ENABLE | DMA_START_NOW | DMA_16BIT | DMA_SRC_INC | DMA_DEST_INC, which is
 # exactly what DmaCopy16 expands to, and the count arithmetic is identical.
-RAW_DMA = {
-    'bg.c': [(
-        """                                vu32 *dmaRegs = (vu32 *)(0x4000000 + 0xd4);
-                                s32 size;
-                                size = r8 - 1;
-                                dmaRegs[0] = (vu32)(r2);
-                                dmaRegs[1] = (vu32)(r4);
-                                dmaRegs[2] = (vu32)((0x8000 | 0x0000 | 0x0000 | 0x0000 | 0x0000) << 16 | (((r6->unk26 - (size)) * sp8)/(16/8)));
-                                //dmaRegs[2] = (vu32)((0x8000 | 0x0000 | 0x0000 | 0x0000 | 0x0000) << 16 | (((r6->unk26 - ({ r8 - 1; })) * sp8)/(16/8)));
-                                dmaRegs[2];""",
-        """                                /* PORT: was an open-coded DMA3 register poke.
-                                 * Software DMA cannot see raw register stores,
-                                 * so this moved nothing and every scrolling
-                                 * background's tilemap stayed at its fill
-                                 * value.  This is the decompilation's own
-                                 * commented-out equivalent, restored. */
-                                DmaCopy16(3, r2, r4, (r6->unk26 - (r8 - 1)) * sp8);""",
-    )],
-}
+# The decompilation now spells it DmaCopy16 itself, so nothing is left here.
+RAW_DMA = {}
 
 CODE_IN_RAM = {
     # The link driver's other copy-code-into-RAM-and-call-it trick.
@@ -231,67 +707,7 @@ CODE_IN_RAM = {
 }
 
 
-# Structures the GBA's compiler rounds up and clang does not.
-#
-# gcc for ARM rounds a structure's size up to a multiple of four bytes
-# (-mstructure-size-boundary=32, the ARM default, and what agbcc built the game
-# with).  clang pads only to the alignment of the widest member, so a structure
-# of four s16 and two u8 is 12 bytes on the console and 10 in this port.
-#
-# Nothing notices until something walks an array of one.  struct Unk_08353510
-# is the animation script the warp star hands Kirby at the end of a level:
-# `++kirby->unk114` stepped 10 bytes through a table with a 12-byte stride, the
-# per-entry frame counter picked up half of the next entry, went negative, and
-# `if (!--counter)` could never fire.  The ride animation never ended, so the
-# star's last state waited on a condition that had already been made
-# unreachable, and the level change never happened -- no crash, no freeze, no
-# diagnostic.  Two sessions of instrumenting to find it.
-#
-# The value is the size the decompilation documents on the closing brace, which
-# is console truth.  tools/check_doc_sizes.py checks every documented size in
-# the tree against the compiler and fails if this list is missing one, so the
-# list cannot quietly fall behind.
-AGBCC_ROUNDED_STRUCTS = {
-    'data.h':            [('Unk_08353510', 12), ('Unk_08352AD0', 8)],
-    'subgames.h':        [('Unk_0812DBB4_0', 8), ('Unk_0812EFB4', 4),
-                          ('Unk_081377D4', 4)],
-    'code_0800ECAC.h':   [('Unk_0800ECAC', 4)],
-}
-
-
-def round_struct_sizes(text, rep, name):
-    """Give the listed structures the size the console gives them.
-
-    aligned(4) rather than an explicit pad member: it is what
-    -mstructure-size-boundary=32 actually does -- round the size up *and* raise
-    the alignment -- so a nested instance of one of these lands where the
-    console puts it too.  A trailing `u8 pad[2]` would fix sizeof and leave
-    nesting wrong.
-    """
-    for tname, want in AGBCC_ROUNDED_STRUCTS.get(name, ()):
-        # `[^\n]*` after the brace: some of these carry a trailing comment on
-        # the opening line ("{ // TODO: may be the same as struct KirbyIdx?"),
-        # and requiring a bare newline silently skipped one.
-        pat = re.compile(r'(^struct %s \{[^\n]*\n.*?\n)\};' % re.escape(tname),
-                         re.S | re.M)
-        new, n = pat.subn(r'\1} __attribute__((aligned(4)));', text, count=1)
-        if n:
-            text = new
-            rep.bump('struct sizes rounded to the console\'s boundary')
-        else:
-            rep.unhandled.append(
-                '%s: struct %s no longer matches -- it needs sizeof == %d to '
-                'match the console (see AGBCC_ROUNDED_STRUCTS)'
-                % (name, tname, want))
-    return text
-
-
-FNPTR_ADAPTER_DECLS = {
-    'code.c': 'void PortDtor_sub_08002E3C(struct Task *);\n',
-    'code_0802B4A8.c': ('void PortMain_sub_0802D528(void);\n'
-                        'void PortMain_sub_0802D53C(void);\n'
-                        'void PortMain_sub_0802D550(void);\n'),
-}
+FNPTR_ADAPTER_DECLS = {}
 
 
 DECL_FIXES = {
@@ -830,7 +1246,6 @@ def main():
         new = cxxify.rewrite_header(text, rep, hp.name)
         new = narrow32.narrow_members(new, rep, name=hp.name,
                                       typedefs=narrow_typedefs)
-        new = round_struct_sizes(new, rep, hp.name)
         if new != text:
             hp.write_text(new)
     cxx_protos = cxxify.header_function_prototypes(out / 'include')
@@ -923,6 +1338,19 @@ def main():
                         '%s: a NULL_DEREFS pattern no longer matches -- if the '
                         'decompilation has guarded it upstream, drop the entry; '
                         'if not, the native build will segfault' % path.name)
+            for old, new, *count in SESSION_EDITS.get(path.name, ()):
+                if text.count(old) != (count or [1])[0]:
+                    sys.exit('portify: %s: a SESSION_EDITS pattern matches %d '
+                             'times: %s' % (path.name, text.count(old), old[:90]))
+                text = text.replace(old, new)
+                rep.bump('edits for network sessions')
+            # Every console saves, not only the first player's.  One place also
+            # moves the story on where it saves, which would split the session.
+            for old, new in (('gLocalPlayerId == gUnk_0203AD24', 'TRUE /* PORT: all save */'),
+                             ('gLocalPlayerId != gUnk_0203AD24', 'FALSE /* PORT: all save */')):
+                if old in text:
+                    text = text.replace(old, new)
+                    rep.bump('files in which every console saves')
             wild = WILD_READS.get(path.name)
             if wild:
                 reads, decl = wild
@@ -932,6 +1360,9 @@ def main():
                         text = text.replace(old, new)
                         rep.bump('reads through not-yet-valid pointers guarded')
                         hit = True
+                    else:
+                        rep.unhandled.append('%s: a WILD_READS pattern no longer '
+                                             'matches: %s' % (path.name, old[:70]))
                 if hit:
                     text = decl + text
             for old, new in DECL_FIXES.get(path.name, ()):
@@ -1012,6 +1443,9 @@ def main():
         if new != text:
             path.write_text(new)
 
+    draw_order.apply(out, rep)
+    gba_reads.apply(out, rep)
+    rom_tables.apply(out, decomp / 'katam.elf', rep)
     write_overrides(out / 'include', rep)
 
     (out / 'PORTIFY_REPORT.txt').write_text(format_report(rep))

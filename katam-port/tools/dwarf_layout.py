@@ -379,9 +379,29 @@ class Dwarf:
         r.u32()                              # unit length
         version = r.u16()
         if version < 5:
-            return []                        # DWARF 4 file tables are a
-                                             # different shape and nothing here
-                                             # needs them yet
+            # binutils' assembler still writes these for arm-none-eabi.
+            # Index 0 is the compilation directory / the unnamed file.
+            r.u32()                          # header length
+            r.u8()                           # min inst length
+            if version >= 4:
+                r.u8()                       # max ops
+            r.u8(); r.u8(); r.u8()           # is_stmt, line base, line range
+            for _ in range(r.u8() - 1):
+                r.u8()
+            dirs, files = ['.'], [None]
+            while True:
+                d = r.cstr()
+                if not d:
+                    break
+                dirs.append(d if isinstance(d, str) else d.decode())
+            while True:
+                f = r.cstr()
+                if not f:
+                    break
+                f = f if isinstance(f, str) else f.decode()
+                d = r.uleb(); r.uleb(); r.uleb()
+                files.append(f if f.startswith('/') else dirs[d] + '/' + f)
+            return files
         r.u8(); r.u8()                       # address size, segment selector
         r.u32()                              # header length
         r.u8(); r.u8(); r.u8(); r.u8(); r.u8()  # min inst, max ops, default

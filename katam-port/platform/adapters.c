@@ -33,40 +33,8 @@
 extern "C" {
 #endif
 
-/* --- destructors ---------------------------------------------------------
- * Unambiguous: the target takes no arguments, so the pointer ARM left in r0
- * was never read.  Dropping it is exactly equivalent. */
-
-void sub_08002E3C(void);
-
-void PortDtor_sub_08002E3C(struct Task *task)
-{
-    (void)task;
-    sub_08002E3C();
-}
-
-/* --- task mains ----------------------------------------------------------
- * These take the task's own struct.  TasksExec calls `gCurTask->main()` with
- * no argument, so on ARM they read whatever r0 happened to hold -- and the
- * only value that makes them work is the current task's struct pointer, which
- * is what every other main in the same files fetches for itself with
- * TaskGetStructPtr(gCurTask).
- *
- * INFERENCE, not proof: the reference assembly for TasksExec would settle
- * whether r0 genuinely holds that at the call.  Every other reading makes
- * these functions dereference garbage on hardware too, so this is the reading
- * that makes the original work.  If an object driven by one of these
- * misbehaves, start here.
- */
-
-struct Unk_0802B4A8;
-void sub_0802D528(struct Unk_0802B4A8 *);
-void sub_0802D53C(struct Unk_0802B4A8 *);
-void sub_0802D550(struct Unk_0802B4A8 *);
-
-void PortMain_sub_0802D528(void) { sub_0802D528(TaskGetStructPtr(gCurTask)); }
-void PortMain_sub_0802D53C(void) { sub_0802D53C(TaskGetStructPtr(gCurTask)); }
-void PortMain_sub_0802D550(void) { sub_0802D550(TaskGetStructPtr(gCurTask)); }
+/* The mis-cast destructor and task mains that used to be adapted here have
+ * their real signatures in the decompilation now. */
 
 /* --- reads through a pointer that is not valid yet ------------------------
  *
