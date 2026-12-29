@@ -1,0 +1,3483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- viewport-fit=cover puts the page under the notch and the home indicator,
+     which is the only way to use the whole screen; every edge that matters
+     then pays it back with env(safe-area-inset-*) below.
+
+     Deliberately NOT user-scalable=no: iOS has ignored it since iOS 10, and
+     blocking zoom page-wide is an accessibility cost we do not need to pay.
+     Zoom is suppressed where it would ruin the game (touch-action: none on
+     the stage and the pads, plus the gesture* handlers for WebKit) and left
+     alone over the text. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Dark form controls and scrollbars, and browser chrome that matches the
+     page instead of framing it in white. -->
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#101216">
+<!-- Added to the Home Screen this runs without browser chrome, which is the
+     only fullscreen an iPhone has: Safari refuses requestFullscreen on
+     anything but <video> there. -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="KATAM">
+<title>Kirby &amp; The Amazing Mirror — native port (WebAssembly)</title>
+<style>
+  /*====================================================================
+    Palette
+  ====================================================================*/
+  :root {
+    --bg:      #14161a;
+    --void:    #0c0e11;        /* behind the picture, darker than the page */
+    --panel:   #1c1f25;
+    --panel-2: #232730;
+    --edge:    #2b3038;
+    --hair:    rgba(255, 255, 255, .09);   /* the 1px highlight on raised things */
+    --text:    #d5d9e0;
+    --dim:     #838b98;
+    --accent:  #6fb2ff;
+    --warn:    #e8b23a;
+    --err:     #ff7b72;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+
+    /* Safe areas, named once. env() cannot be used inside a custom property
+       that is itself used inside min()/max() on some older WebKit, so these
+       stay simple aliases and the arithmetic happens where they are used. */
+    --safe-t: env(safe-area-inset-top, 0px);
+    --safe-b: env(safe-area-inset-bottom, 0px);
+    --safe-l: env(safe-area-inset-left, 0px);
+    --safe-r: env(safe-area-inset-right, 0px);
+  }
+
+  * { box-sizing: border-box; }
+
+  /*====================================================================
+    The page frame
+    --------------
+    One grid, three rows: the top bar, the stage (the picture), and the
+    chrome (bar, legend, log — everything else). Two arrangements:
+
+      docked      desktop. All three rows are real and the chrome sits
+                  under the picture, the way it always has.
+      immersive   phones, and anywhere the touch pads are up. The top bar
+                  and the chrome are lifted out of the grid — the chrome
+                  into a sheet that stays closed until it is asked for —
+                  so the stage gets the window to itself.
+
+    `body.immersive` is set from JS (see syncMode) rather than by a media
+    query alone, so turning the touch pads on forces it even on a desktop.
+
+    Why a grid and not the flex column this used to be: the stage was one
+    flex item among six, so its height was whatever the other five left
+    over. On a phone the bar wraps to five rows and #log is a fixed 132px
+    that refuses to shrink, so the stage was squeezed to nearly nothing —
+    and being a *centred* box, a picture too big for it overflowed equally
+    in both directions and the top half went off the screen. Here the
+    stage is minmax(0, 1fr): it is told what it gets, never the remainder.
+  ====================================================================*/
+
+  html { height: 100%; }
+
+  body {
+    /* Not height:100% and not 100vh. On a phone the initial containing
+       block — and vh — describe the *large* viewport, the one you only see
+       once the URL bar has scrolled away. The page cannot scroll, so the
+       difference is not "below the fold", it is simply invisible, and with
+       the stage centred inside it half of that loss came off the top.
+       dvh is the height that is on the screen right now. The plain vh
+       declaration is the fallback for browsers without it, and @supports
+       (rather than a second declaration) keeps a CSS minifier from
+       deciding the two are duplicates and dropping one. */
+    height: 100vh;
+    margin: 0;
+
+    display: grid;
+    grid-template-columns: 100%;
+    grid-template-rows: auto minmax(0, 1fr) minmax(0, auto);
+
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.5 var(--mono);
+
+    overflow: hidden;          /* the page never scrolls; the stage sizes itself */
+    overscroll-behavior: none; /* and a stray drag never pulls-to-refresh */
+
+    -webkit-tap-highlight-color: transparent;
+
+    /*--------------------------------------------------------------
+      Touch-control geometry.
+      Declared here, not on #touch, because the reserved band in
+      portrait is a grid row on *this* element and has to be derived
+      from exactly the same numbers as the pads that sit in it. That
+      is the whole trick: the band cannot disagree with the controls
+      because it is computed from them.
+      vh rather than dvh on purpose — a pad that resized every time
+      the URL bar moved would jump under the thumb holding it.
+    --------------------------------------------------------------*/
+    --gut:   max(16px, 3.6vw);                 /* breathing room at the edges */
+    --dpad:  min(44vw, 30vh, 216px);
+    --face:  min(18vw, 12vh, 82px);            /* A and B */
+    --sh-h:  calc(var(--face) * .62);          /* L, R, Start, Select height */
+    --x-l:   calc(var(--safe-l) + var(--gut));
+    --x-r:   calc(var(--safe-r) + var(--gut));
+    --y-b:   calc(var(--safe-b) + var(--gut));
+    --row-2: calc(var(--y-b) + var(--dpad) + 12px);   /* the L/R/Start/Select row */
+    --band:  calc(var(--row-2) + var(--sh-h) + 16px); /* everything the pads need */
+  }
+
+  @supports (height: 100dvh) {
+    body { height: 100dvh; }
+  }
+
+  /* Nothing on this page is prose to be selected, apart from the two places
+     that exist to be copied out (the log and the crash report). */
+  body {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  /* -webkit-touch-callout has to be turned back on as well as user-select.
+     On iOS the gesture that *starts* a selection is the callout gesture, so
+     a long press on text inside a `callout: none` subtree does nothing at
+     all -- the text reads as selectable and cannot be selected. */
+  #log, #crashreport, input {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 1ms !important;
+      animation-duration: 1ms !important;
+    }
+  }
+
+  /*====================================================================
+    Top bar
+  ====================================================================*/
+
+  #topbar {
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px 14px;
+    min-width: 0;
+    padding: 10px 14px;
+    padding-top:   calc(10px + var(--safe-t));
+    padding-left:  calc(14px + var(--safe-l));
+    padding-right: calc(14px + var(--safe-r));
+  }
+
+  #topbar h1 {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    color: var(--dim);
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #rominfo {
+    flex: 0 1 auto;
+    min-width: 0;
+    color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Never allowed to shrink: "59.…" is worse than no reading at all, and it
+     is only ever eight characters wide. */
+  #fps {
+    flex: 0 0 auto;
+    color: var(--dim);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  #menubtn { display: none; }        /* immersive only */
+
+  /*====================================================================
+    Stage — the picture and everything drawn over it
+  ====================================================================*/
+
+  #screen-wrap {
+    grid-row: 2;
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    place-items: center;
+    /* The canvas can be a frame behind the layout (a rotation, the soft
+       keyboard, the URL bar). Clipping here means the worst case is a
+       moment of cropped picture rather than a picture spilling over the
+       chrome — and it can never escape upwards off the window. */
+    overflow: hidden;
+    background:
+      radial-gradient(130% 100% at 50% 0%, #191d24 0%, var(--void) 72%);
+    /* Horizontal notch clearance always; the vertical insets are only ours
+       to pay in immersive mode, where nothing else is between the stage and
+       the edge of the screen. fitScreen() measures the content box, so this
+       padding really does keep the picture out from under the notch. */
+    padding: 0 var(--safe-r) 0 var(--safe-l);
+    /* pan-y, not none, because the ROM curtain and the crash report live
+       inside this box and touch-action is intersected down the tree: `none`
+       here would make both of them unscrollable on a phone, and they are
+       long. It becomes `none` the moment there is a game to protect. */
+    touch-action: pan-y;
+  }
+
+  /* A finger on the letterbox must not scroll, zoom, select or raise the
+     long-press callout, exactly as if it were on the picture. */
+  body.rom-ready #screen-wrap { touch-action: none; }
+  /* ...except once it has stopped, when the crash report is the only thing
+     that matters and it has to be readable. Must follow the rule above:
+     same specificity, later wins. */
+  body.crashed #screen-wrap { touch-action: pan-y; }
+
+  body.immersive #screen-wrap {
+    padding-top: var(--safe-t);
+    padding-bottom: var(--safe-b);
+  }
+  @media (orientation: portrait) {
+    /* The top bar is a real row here and has already paid the top inset. */
+    body.immersive #screen-wrap { padding-top: 0; }
+    /* And the reserved pad band pays the bottom one. */
+    body.immersive.touch-on #screen-wrap { padding-bottom: 0; }
+  }
+
+  #screen {
+    display: block;
+    grid-area: 1 / 1;
+    background: #000;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    /* A ring drawn *outside* the box rather than a border: `border` plus
+       border-box sizing would eat 2px of the width fitScreen() just
+       computed and quietly put the picture on a fractional scale. */
+    box-shadow: 0 0 0 1px var(--edge), 0 24px 60px -28px rgba(0, 0, 0, .95);
+    touch-action: none;
+  }
+
+  /* Covers the picture until a ROM is supplied. */
+  #curtain {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    text-align: center;
+    padding: 20px calc(20px + var(--safe-r)) calc(20px + var(--safe-b)) calc(20px + var(--safe-l));
+    overflow-y: auto;
+    touch-action: pan-y;       /* the copy is long on a small screen */
+    overscroll-behavior: contain;
+    background: rgba(14, 16, 20, .94);
+    pointer-events: none;      /* re-enabled on the inner box only */
+  }
+  #curtain.hidden { display: none; }
+  #curtain > * { pointer-events: auto; }
+
+  #curtain h2 { font-size: 14px; margin: 0; }
+  #curtain p  { margin: 0; max-width: 46ch; color: var(--dim); }
+
+  /*====================================================================
+    Buttons and fields
+  ====================================================================*/
+
+  button, label.filebtn {
+    font: inherit;
+    color: var(--text);
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--edge);
+    border-radius: 7px;
+    padding: 7px 13px;
+    cursor: pointer;
+    /* Kills the 300ms tap delay and double-tap-to-zoom on the control
+       itself without disabling scrolling anywhere. */
+    touch-action: manipulation;
+    transition: border-color .12s, color .12s, background .12s;
+  }
+  button:hover, label.filebtn:hover { border-color: var(--accent); color: #fff; }
+  button:focus-visible, label.filebtn:focus-visible,
+  #romurl:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  button:active, label.filebtn:active { background: var(--panel); }
+  button[disabled] { opacity: .45; cursor: default; }
+  button[disabled]:hover { border-color: var(--edge); color: var(--text); }
+  button[aria-pressed="true"] { border-color: var(--accent); color: #fff; }
+  /* Hidden, but *rendered* -- and this is not a style choice.
+     A file input is only ever operated through its label, so the obvious
+     `display: none` looks right and costs nothing. It does cost something:
+     browsers decline to open the picker for an input that is not rendered,
+     and Safari is the strict one. Off-screen at 1px with pointer-events off
+     is invisible, takes no space, cannot intercept a tap meant for something
+     else, and is still a real box the picker will open for.
+     See also: these live outside #chrome. */
+  input[type=file] {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  #romurl {
+    flex: 1 1 auto;
+    min-width: 0;                /* without this the flex item refuses to shrink */
+    font: inherit;
+    color: var(--text);
+    background: #101216;
+    border: 1px solid var(--edge);
+    border-radius: 7px;
+    padding: 7px 9px;
+  }
+  #romurl:focus { outline: none; border-color: var(--accent); }
+  #romurl::placeholder { color: var(--dim); }
+
+  /*====================================================================
+    Chrome — the bar, the legend and the log
+  ====================================================================*/
+
+  #chrome {
+    grid-row: 3;
+    width: min(100%, 940px);
+    margin: 0 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 0 calc(14px + var(--safe-l)) calc(14px + var(--safe-b)) calc(14px + var(--safe-r));
+    /* Bounded so a short window cannot squeeze the stage to nothing; the
+       chrome scrolls inside itself instead. Kept tight on purpose: at 1x
+       the picture only ever grows in whole steps, so 40px of chrome here
+       can be the difference between a 2x and a 3x picture. */
+    max-height: min(42vh, 400px);
+    overflow-y: auto;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+  }
+
+  #sheethead { display: none; }      /* immersive only */
+
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .urlbox {
+    display: flex;
+    gap: 6px;
+    flex: 1 1 340px;
+    min-width: 200px;
+  }
+
+  /* Names the row of save-data controls. Without it "Export" and "Delete"
+     sit in a line of buttons about the ROM and read as being about the ROM,
+     and "Delete" is not a button anyone should have to guess about. */
+  .barlabel {
+    flex: 0 0 auto;
+    color: var(--dim);
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+  }
+
+  #saveinfo {
+    flex: 1 1 200px;
+    min-width: 0;
+    color: var(--dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #legend {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 2px 18px;
+    color: var(--dim);
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    padding: 8px 12px;
+  }
+  #legend b { color: var(--text); font-weight: 600; }
+  kbd {
+    display: inline-block;
+    background: #262a31;
+    border: 1px solid var(--edge);
+    border-bottom-width: 2px;
+    border-radius: 3px;
+    padding: 0 4px;
+    color: var(--text);
+    font: inherit;
+    font-size: 11px;
+  }
+
+  /* Header strip for the log; travels with it. */
+  #logtools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: -8px;       /* the column gap is sized for full rows, not this */
+    color: var(--dim);
+  }
+  #logtools button { padding: 3px 9px; font-size: 11px; }
+
+  #log {
+    flex: 1 1 132px;
+    min-height: 84px;
+    max-height: 40vh;
+    overflow-y: auto;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+    background: #101216;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: var(--dim);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #log .err  { color: var(--err); }
+  #log .warn { color: var(--warn); }
+  #log .ok   { color: var(--accent); }
+
+  /* Advice about a phone, so it is only shown to one. */
+  #tips { display: none; margin: 0; color: var(--dim); }
+  body.immersive #tips { display: block; }
+  #tips b { color: var(--text); font-weight: 600; }
+
+  #scrim { display: none; }
+
+  /*====================================================================
+    Diagnostics readout
+    Over the picture rather than in the bar: in immersive mode the bar is
+    behind a sheet, and this is the one readout that has to survive every
+    layout.
+  ====================================================================*/
+
+  #diag {
+    position: absolute;
+    top: calc(4px + var(--safe-t));
+    right: calc(4px + var(--safe-r));
+    z-index: 7;                /* over the touch overlay */
+    display: none;
+    pointer-events: none;      /* never in the way of a thumb */
+    padding: 3px 6px;
+    background: rgba(16, 18, 22, .78);
+    border: 1px solid var(--edge);
+    border-radius: 5px;
+    color: var(--accent);
+    font-size: 10px;
+    line-height: 1.35;
+    white-space: pre;
+    font-variant-numeric: tabular-nums;
+  }
+  body.diag-on #diag { display: block; }
+
+  /*====================================================================
+    Crash panel
+    Its own element rather than a log line, because in immersive mode the
+    log is behind a sheet and this must never be the message the player
+    cannot see.
+  ====================================================================*/
+
+  #crash {
+    position: absolute;
+    inset: 0;
+    z-index: 8;                /* above the touch pads */
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: calc(12px + var(--safe-t)) calc(12px + var(--safe-r))
+             calc(12px + var(--safe-b)) calc(12px + var(--safe-l));
+    text-align: left;
+    background: rgba(18, 20, 24, .97);
+    box-shadow: inset 0 0 0 1px var(--err);
+  }
+  body.crashed #crash { display: flex; }
+
+  #crash h2 { margin: 0; font-size: 13px; color: var(--err); }
+  #crashmsg { color: var(--text); word-break: break-word; }
+  #crashreport {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    touch-action: pan-y;       /* the stage disables panning; this must scroll */
+    overscroll-behavior: contain;
+    margin: 0;
+    padding: 6px 8px;
+    background: #101216;
+    border: 1px solid var(--edge);
+    border-radius: 6px;
+    color: var(--dim);
+    font: 11px/1.45 var(--mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #crash .crashbtns {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+  }
+  #crashnote { color: var(--dim); }
+
+  /*====================================================================
+    Immersive mode
+  ====================================================================*/
+
+  /* The chrome leaves the grid and becomes a sheet. Closed, it is both
+     translated off-screen *and* visibility:hidden — the second is what
+     guarantees nothing inside it is focusable or hit-testable while the
+     pads are up, which is half of the fix for taps passing through the
+     controls into the page's own buttons. */
+  body.immersive #chrome {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    width: 100%;
+    max-width: none;
+    max-height: 86vh;
+    padding: 8px calc(16px + var(--safe-r)) calc(16px + var(--safe-b)) calc(16px + var(--safe-l));
+    gap: 12px;
+    background: rgba(22, 25, 31, .97);
+    backdrop-filter: blur(16px) saturate(130%);
+    -webkit-backdrop-filter: blur(16px) saturate(130%);
+    border-top: 1px solid var(--hair);
+    border-radius: 18px 18px 0 0;
+    box-shadow: 0 -26px 60px -24px rgba(0, 0, 0, .9);
+    transform: translateY(101%);
+    visibility: hidden;
+    transition: transform .26s cubic-bezier(.22, .7, .3, 1),
+                visibility 0s linear .26s;
+  }
+  @supports (max-height: 86dvh) {
+    body.immersive #chrome { max-height: 86dvh; }
+  }
+  body.immersive.sheet-open #chrome {
+    transform: none;
+    visibility: visible;
+    transition: transform .26s cubic-bezier(.22, .7, .3, 1), visibility 0s;
+  }
+
+  /* Grab handle. Decoration, so it is a pseudo-element and never a target. */
+  body.immersive #chrome::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 42px;
+    height: 4px;
+    margin: 0 auto 2px;
+    border-radius: 2px;
+    background: var(--edge);
+  }
+
+  body.immersive #sheethead {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  #sheettitle {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--dim);
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  body.immersive #scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 29;
+    background: rgba(8, 9, 11, .6);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .26s;
+  }
+  body.immersive.sheet-open #scrim { opacity: 1; pointer-events: auto; }
+
+  /* The title moves into the sheet header; the top bar is too narrow for it
+     on a phone and the ROM name is the useful thing to keep there. */
+  body.immersive #topbar h1 { display: none; }
+  body.immersive #rominfo { flex: 1 1 auto; }
+
+  body.immersive #menubtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex: 0 0 auto;
+    padding: 7px 12px;
+    border-radius: 999px;
+    background: rgba(30, 34, 41, .82);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-color: var(--hair);
+  }
+  #menubtn .glyph { font-size: 14px; line-height: 1; }
+
+  /* Portrait: the top bar stays a real grid row, so the picture is never
+     under it, and the pads get a reserved band as the third row. */
+  @media (orientation: portrait) {
+    body.immersive.touch-on {
+      grid-template-rows: auto minmax(0, 1fr) var(--band);
+    }
+  }
+
+  /* Landscape: there is no vertical space to give away, so the top bar
+     floats over the picture as a single button and the pads overlay the
+     letterbox at the two edges. */
+  @media (orientation: landscape) {
+    body {
+      --gut:   max(12px, 1.6vw);
+      --dpad:  min(40vh, 178px);
+      --face:  min(17vh, 74px);
+    }
+    body.immersive #topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 12;
+      justify-content: center;
+      padding-top: calc(6px + var(--safe-t));
+      pointer-events: none;        /* only the button inside it is live */
+    }
+    body.immersive #topbar > * { pointer-events: auto; }
+    /* Only the menu button survives here. The frame rate is unreadable over
+       gameplay — Kirby's title screen is white — and the diagnostics readout
+       already reports it against a backing when it is actually wanted. */
+    body.immersive #topbar h1,
+    body.immersive #topbar #rominfo,
+    body.immersive #topbar #fps { display: none; }
+    body.immersive #menubtn { opacity: .8; }
+  }
+
+  /*====================================================================
+    On-screen touch controls
+
+    The overlay is fixed and inert; only the pads inside it take pointer
+    input. It is shown only when there is something to play and nothing
+    in front of it: a pad over the ROM curtain, the crash panel or the
+    open sheet would only swallow taps meant for the buttons there, and
+    a pad the player cannot see is a pad they press by accident. One
+    rule, so there is no specificity race about which wins.
+  ====================================================================*/
+
+  #touch { display: none; }
+  body.touch-on.rom-ready:not(.crashed):not(.sheet-open) #touch { display: block; }
+
+  #touch {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+    pointer-events: none;
+    touch-action: none;
+  }
+
+  .tpad, #dpad {
+    position: absolute;
+    pointer-events: auto;
+    touch-action: none;
+    /* The press state uses the `scale` property rather than a transform so
+       it cannot collide with the `translate` that centres Start/Select.
+       Hit-testing reads a cached rect (see measurePads), so a pad shrinking
+       under the thumb holding it can never make that thumb "miss". */
+    transition: background .07s linear, color .07s linear,
+                box-shadow .07s linear, scale .07s ease-out;
+  }
+
+  .tpad {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #b3bcc9;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-shadow: 0 1px 0 rgba(0, 0, 0, .55);
+    background: linear-gradient(180deg, rgba(56, 63, 75, .78), rgba(24, 27, 33, .80));
+    border: 1px solid var(--hair);
+    /* The dark hairline is not decoration: in landscape these sit over the
+       game, and Kirby's own screens are frequently white. Without an outer
+       ring the pads vanish into the picture exactly when a thumb needs to
+       find them. */
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .38),
+                inset 0 1px 0 rgba(255, 255, 255, .12),
+                0 8px 20px -10px rgba(0, 0, 0, .95);
+    backdrop-filter: blur(7px);
+    -webkit-backdrop-filter: blur(7px);
+  }
+  .tpad.down {
+    color: #fff;
+    scale: .94;
+    background: linear-gradient(180deg, rgba(120, 184, 255, .46), rgba(72, 128, 202, .38));
+    border-color: rgba(150, 200, 255, .85);
+    box-shadow: inset 0 3px 10px rgba(0, 0, 0, .45),
+                0 0 20px -2px rgba(111, 178, 255, .6);
+  }
+
+  /* Face buttons, in the GBA's diagonal arrangement: A low and outboard,
+     B up and inboard, so a thumb rolls between them. */
+  #tb-a, #tb-b {
+    width: var(--face);
+    height: var(--face);
+    border-radius: 50%;
+    font-size: calc(var(--face) * .40);
+    letter-spacing: 0;
+  }
+  /* Lifts the pair so its centre lines up with the D-pad's. */
+  #tb-a { right: var(--x-r); bottom: calc(var(--y-b) + var(--face) * .88 + var(--face-lift)); }
+  #tb-b { right: calc(var(--x-r) + var(--face) * 1.16); bottom: calc(var(--y-b) + var(--face-lift)); }
+  body { --face-lift: max(0px, calc((var(--dpad) - var(--face) * 1.88) / 2)); }
+
+  #tb-l, #tb-r, #tb-select, #tb-start {
+    height: var(--sh-h);
+    font-size: 11px;
+  }
+  #tb-l, #tb-r {
+    width: calc(var(--face) * 1.30);
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  #tb-l { left: var(--x-l); }
+  #tb-r { right: var(--x-r); }
+
+  /* Centred with the `translate` property so `scale` stays free for the
+     press feedback. */
+  #tb-select, #tb-start { left: 50%; padding: 0 15px; border-radius: 999px; }
+  #tb-select { translate: calc(-100% - 7px) 0; }
+  #tb-start  { translate: 7px 0; }
+
+  @media (orientation: portrait) {
+    /* All four sit on one row above the D-pad, inside the reserved band. */
+    #tb-l, #tb-r, #tb-select, #tb-start { bottom: var(--row-2); }
+  }
+  @media (orientation: landscape) {
+    /* Shoulders under the index fingers at the top corners, system buttons
+       out of the way at the bottom centre. */
+    #tb-l, #tb-r { top: calc(var(--safe-t) + var(--gut)); }
+    #tb-select, #tb-start { bottom: var(--y-b); }
+  }
+
+  /*---- D-pad ---------------------------------------------------------
+    One round control, not four buttons: the script hit-tests it by angle
+    (see dpadMask) so the arrows are decoration and a readout of what is
+    held, never targets in their own right. That is what makes diagonals
+    work — every path around the ring passes through a diagonal sector on
+    its way to the next cardinal.
+  --------------------------------------------------------------------*/
+
+  #dpad {
+    left: var(--x-l);
+    bottom: var(--y-b);
+    width: var(--dpad);
+    height: var(--dpad);
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 32%, rgba(60, 68, 82, .82), rgba(22, 25, 31, .84) 72%);
+    border: 1px solid var(--hair);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .38),
+                inset 0 1px 0 rgba(255, 255, 255, .12),
+                0 12px 30px -14px rgba(0, 0, 0, .95);
+    backdrop-filter: blur(7px);
+    -webkit-backdrop-filter: blur(7px);
+  }
+
+  /* The held sector, lit as a 45° wedge. --dir is written by the script
+     from the same sector table the mask comes from, so what lights up is
+     exactly what is being sent to the game — including the diagonals,
+     which four separate arrows can only ever half-tell you. */
+  #dhi {
+    position: absolute;
+    inset: 3%;
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+    background: conic-gradient(from calc(var(--dir, 0deg) - 22.5deg),
+                rgba(111, 178, 255, .34) 0deg 45deg,
+                rgba(0, 0, 0, 0) 45deg);
+    transition: opacity .07s linear;
+  }
+  #dpad.on #dhi { opacity: 1; }
+
+  /* Marks the dead zone, so its size is not a free choice: 26% of the
+     diameter is 0.26 of the radius, which is DPAD_DEAD. Painted after
+     #dhi (::after follows the children) so the wedge is masked at the hub. */
+  #dpad::after {
+    content: "";
+    position: absolute;
+    left: 37%;
+    top: 37%;
+    width: 26%;
+    height: 26%;
+    border-radius: 50%;
+    background: rgba(16, 18, 22, .85);
+    border: 1px solid var(--hair);
+  }
+
+  .dseg {
+    position: absolute;
+    width: 30%;
+    height: 30%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    color: #8d96a4;
+    font-size: calc(var(--dpad) * .11);
+    line-height: 1;
+    transition: color .07s linear;
+  }
+  .dseg.on { color: #fff; text-shadow: 0 0 12px rgba(111, 178, 255, .9); }
+  .dseg[data-seg="up"]    { left: 35%; top: 3%; }
+  .dseg[data-seg="down"]  { left: 35%; bottom: 3%; }
+  .dseg[data-seg="left"]  { left: 3%; top: 35%; }
+  .dseg[data-seg="right"] { right: 3%; top: 35%; }
+
+  /* Over gameplay in landscape rather than over letterboxing, so they step
+     back until they are touched. */
+  @media (orientation: landscape) {
+    #touch { opacity: .68; transition: opacity .18s; }
+    body.touching #touch { opacity: 1; }
+  }
+
+  /*====================================================================
+    Whole-page drop target feedback
+  ====================================================================*/
+
+  body.dragging::after {
+    content: "drop a .gba ROM";
+    position: fixed;
+    inset: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--accent);
+    border-radius: 10px;
+    background: rgba(111, 178, 255, .07);
+    color: var(--accent);
+    font-size: 16px;
+    pointer-events: none;      /* must not eat the drop event itself */
+    z-index: 40;
+  }
+</style>
+</head>
+<body>
+
+<!-- The two file pickers, at the top level of the document on purpose.
+     They used to sit beside their labels in the sheet, which is the tidy
+     place for them and the wrong one: in immersive mode the closed sheet is
+     `visibility: hidden`, and an input inside a hidden subtree is not
+     rendered, so the picker will not open for it. That is invisible on a
+     desktop, where the sheet is not a sheet — and it is exactly the state the
+     page is in on a phone the moment a first-time visitor taps "Choose ROM
+     file…" on the curtain, which is the one control they have.
+
+     Both labels reference by `for=`, which does not care about nesting. -->
+<input id="romfile"  type="file" accept=".gba,.bin,application/octet-stream">
+<input id="savefile" type="file" accept=".sav,.srm,.dat,application/octet-stream">
+
+<header id="topbar">
+  <!-- Immersive only. Everything the page can do that is not "play the
+       game" lives behind this one button, which is the point: with the
+       chrome in a sheet there is nothing left underneath the pads for a
+       tap to fall through onto. -->
+  <button id="menubtn" type="button" aria-expanded="false" aria-controls="chrome">
+    <span class="glyph" aria-hidden="true">&#9776;</span><span>Menu</span>
+  </button>
+  <h1>Kirby &amp; The Amazing Mirror — decompilation port</h1>
+  <span id="rominfo">no ROM loaded</span>
+  <span id="fps">-- fps</span>
+</header>
+
+<div id="screen-wrap">
+  <canvas id="screen" width="240" height="160"></canvas>
+  <div id="curtain">
+    <h2>Supply your own ROM</h2>
+    <p>
+      This port ships no game data. To play, load your own legally obtained
+      <b>Kirby &amp; The Amazing Mirror</b> (GBA) ROM file. It is read locally in
+      your browser and never uploaded anywhere.
+    </p>
+    <label class="filebtn" for="romfile">Choose ROM file…</label>
+    <p>…or drag and drop the <code>.gba</code> file anywhere on this page.</p>
+    <p>
+      You only have to do this once: the file is kept in this browser's own
+      storage for this site (IndexedDB), on this device. It is not uploaded
+      anywhere, and the <b>Forget stored ROM</b> button erases it.
+    </p>
+    <p>
+      You can also paste a direct link to a <code>.gba</code> file you have the
+      right to use into the URL box: your browser downloads it straight from
+      that address — it is not uploaded to, or routed through, this page.
+    </p>
+  </div>
+
+  <div id="diag" aria-hidden="true"></div>
+
+  <div id="crash" role="alertdialog" aria-labelledby="crashtitle" aria-hidden="true">
+    <h2 id="crashtitle">The emulator stopped.</h2>
+    <div id="crashmsg"></div>
+    <pre id="crashreport"></pre>
+    <div class="crashbtns">
+      <button id="crashcopy" type="button">Copy report</button>
+      <button id="crashreload" type="button">Reload</button>
+      <span id="crashnote">the report above includes the last lines of the log</span>
+    </div>
+  </div>
+</div>
+
+<!-- Dims the game and takes the stray taps while the sheet is open. -->
+<div id="scrim"></div>
+
+<section id="chrome" aria-label="ROM, controls and diagnostics">
+  <div id="sheethead">
+    <span id="sheettitle">Kirby &amp; The Amazing Mirror — decompilation port</span>
+    <button id="sheetclose" type="button">Done</button>
+  </div>
+
+  <div class="bar">
+    <label class="filebtn" for="romfile">Load ROM…</label>
+    <button id="romforget" type="button" disabled>Forget stored ROM</button>
+    <button id="touchtoggle" type="button" aria-pressed="false">Touch controls: off</button>
+    <button id="diagtoggle" type="button" aria-pressed="false">Diagnostics: off</button>
+    <button id="fullscreen" type="button">Fullscreen</button>
+    <span class="urlbox">
+      <input id="romurl" type="url" spellcheck="false" autocomplete="off"
+             placeholder="direct link to a .gba file you have the right to use">
+      <button id="romurlgo" type="button">Load</button>
+    </span>
+  </div>
+
+  <!-- The player's own copy of their save. Losing a save with no way to have
+       taken a backup is the worst thing this page can do to someone, so the
+       export is a first-class control rather than a diagnostic. The file is
+       a plain 64 KiB SRAM image — the same thing an emulator calls a .sav. -->
+  <div class="bar">
+    <span class="barlabel">Save data</span>
+    <button id="saveexport" type="button" disabled>Export save…</button>
+    <label class="filebtn" for="savefile">Import save…</label>
+    <button id="saveforget" type="button" disabled>Delete stored save</button>
+    <span id="saveinfo">no ROM loaded</span>
+  </div>
+
+  <div id="legend">
+    <div><b>D-pad</b> &nbsp;<kbd>&#8592;&#8593;&#8595;&#8594;</kbd> / <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div>
+    <div><b>A</b> &nbsp;<kbd>J</kbd> / <kbd>Z</kbd></div>
+    <div><b>B</b> &nbsp;<kbd>K</kbd> / <kbd>X</kbd></div>
+    <div><b>L</b> &nbsp;<kbd>Q</kbd> &nbsp;&nbsp; <b>R</b> &nbsp;<kbd>E</kbd></div>
+    <div><b>Start</b> &nbsp;<kbd>Enter</kbd></div>
+    <div><b>Select</b> &nbsp;<kbd>Backspace</kbd> / <kbd>R-Shift</kbd></div>
+  </div>
+
+  <div id="logtools">
+    <span>log</span>
+    <button id="logcopy" type="button">Copy log</button>
+  </div>
+
+  <div id="log" aria-live="polite"></div>
+
+  <p id="tips">
+    On iPhone, <b>Share &#8594; Add to Home Screen</b> and launch it from there:
+    Safari will not let a page go fullscreen, but it drops the browser chrome
+    for a home-screen launch, which is the same thing.
+  </p>
+</section>
+
+<!-- Touch overlay. Not focusable and not announced: it duplicates the
+     keyboard controls the legend already lists, and every one of these
+     elements is hit-tested by coordinate rather than clicked. -->
+<div id="touch" aria-hidden="true">
+  <div id="dpad">
+    <div id="dhi"></div>
+    <span class="dseg" data-seg="up">&#9650;</span>
+    <span class="dseg" data-seg="down">&#9660;</span>
+    <span class="dseg" data-seg="left">&#9664;</span>
+    <span class="dseg" data-seg="right">&#9654;</span>
+  </div>
+  <div class="tpad" id="tb-l" data-btn="L">L</div>
+  <div class="tpad" id="tb-r" data-btn="R">R</div>
+  <div class="tpad" id="tb-select" data-btn="SELECT">SELECT</div>
+  <div class="tpad" id="tb-start" data-btn="START">START</div>
+  <div class="tpad" id="tb-b" data-btn="B">B</div>
+  <div class="tpad" id="tb-a" data-btn="A">A</div>
+</div>
+
+<script>
+//======================================================================
+// Host shell for the katam native port.
+//
+// `Module` MUST exist, fully configured, before emscripten's generated
+// loader script runs (the placeholder at the end of this file) — the
+// loader reads these fields as it boots. Everything here is therefore
+// plain synchronous
+// setup; nothing waits on the runtime.
+//======================================================================
+
+var Module = (function () {
+
+  // ---- log pane -----------------------------------------------------
+  var LOG_KEEP = 400;
+
+  var logEl = document.getElementById('log');
+  var logLines = 0;
+
+  // The same lines as plain text. The crash report quotes the tail of this,
+  // which is where the C side's "no C body yet" notices are — i.e. the list
+  // of unimplemented functions that ran just before it fell over.
+  var logRing = [];
+
+  function log(text, cls) {
+    var line = document.createElement('div');
+    if (cls) line.className = cls;
+    line.textContent = text;
+    logEl.appendChild(line);
+    // Keep the DOM bounded: the C side chatters about stubbed-out functions.
+    if (++logLines > LOG_KEEP) { logEl.removeChild(logEl.firstChild); logLines--; }
+    logEl.scrollTop = logEl.scrollHeight;
+
+    logRing.push(text);
+    if (logRing.length > LOG_KEEP) logRing.shift();
+  }
+
+  function logTail(n) {
+    return logRing.slice(Math.max(0, logRing.length - n));
+  }
+
+  function logText() { return logRing.join('\n'); }
+
+  // ---- ROM handshake ------------------------------------------------
+  // The C entry point does `await Module.portRomReady` before touching any
+  // cartridge data, so this promise must exist *now*, before the wasm
+  // module is instantiated. We only resolve it once the ROM bytes are
+  // actually sitting in linear memory.
+  var resolveRomReady;
+  var portRomReady = new Promise(function (res) { resolveRomReady = res; });
+
+  // Same trick for the runtime itself: ROM bytes can arrive before or after
+  // the wasm finishes loading, and we need both before we can copy.
+  var resolveRuntime;
+  var runtimeReady = new Promise(function (res) { resolveRuntime = res; });
+
+  // ---- framebuffer presentation -------------------------------------
+  var GBA_W = 240, GBA_H = 160;
+
+  var screen  = document.getElementById('screen');
+  var screenCtx = screen.getContext('2d', { alpha: false });
+
+  // Native-resolution scratch canvas: putImageData ignores transforms, so we
+  // land the pixels here 1:1 and then drawImage them up to the visible canvas.
+  var back = document.createElement('canvas');
+  back.width = GBA_W; back.height = GBA_H;
+  var backCtx = back.getContext('2d', { alpha: false });
+
+  // Allocated once and refilled each frame — a fresh ImageData per frame at
+  // 60 Hz is pure garbage-collector pressure.
+  var frame = new ImageData(new Uint8ClampedArray(GBA_W * GBA_H * 4), GBA_W, GBA_H);
+
+  var fpsEl = document.getElementById('fps');
+  var fpsCount = 0, fpsSince = 0;
+
+  // How far the game got. Written here, read by the diagnostics block below
+  // (the crash report and the on-screen readout both want them).
+  var stats = { frames: 0, fps: 0, t0: performance.now() };
+
+  // Filled in later: onFatal by the diagnostics block, so the crash panel is
+  // the single place a failure surfaces; onLayout by the input block, so the
+  // touch pads re-measure themselves whenever the picture is re-fitted (both
+  // happen for exactly the same reasons).
+  var hooks = { onFatal: null, onLayout: null };
+
+  // Called from C once per rendered frame.
+  //   ptr  – byte offset into the wasm heap of the RGBA8888 framebuffer
+  //   w, h – always 240x160, but honour them anyway
+  // The C layout (R,G,B,A in ascending memory order) is exactly ImageData's,
+  // so this is a straight copy with no channel shuffling.
+  function portPresent(ptr, w, h) {
+    // Wrapped so a fault in the blit is reported as *ours* rather than as a
+    // wasm trap. It is deliberately not rethrown: this frame is called from
+    // C, and unwinding back through the wasm stack would only replace one
+    // failure with a less legible one.
+    try {
+      present(ptr, w, h);
+    } catch (e) {
+      if (hooks.onFatal) hooks.onFatal(e, 'shell portPresent callback');
+    }
+  }
+
+  function present(ptr, w, h) {
+    // Re-read HEAPU8 every call: a memory growth swaps the backing
+    // ArrayBuffer and detaches any view we cached earlier.
+    var src = Module.HEAPU8.subarray(ptr, ptr + w * h * 4);
+
+    if (w !== GBA_W || h !== GBA_H) {          // defensive; shouldn't happen
+      back.width = GBA_W = w; back.height = GBA_H = h;
+      frame = new ImageData(new Uint8ClampedArray(w * h * 4), w, h);
+      fitScreen();
+    }
+    frame.data.set(src);
+    backCtx.putImageData(frame, 0, 0);
+    blit();
+
+    // FPS, sampled over half-second windows.
+    fpsCount++;
+    stats.frames++;
+    var now = performance.now();
+    if (!fpsSince) fpsSince = now;
+    if (now - fpsSince >= 500) {
+      stats.fps = fpsCount * 1000 / (now - fpsSince);
+      fpsEl.textContent = stats.fps.toFixed(1) + ' fps';
+      fpsCount = 0; fpsSince = now;
+    }
+  }
+
+  function blit() {
+    screenCtx.imageSmoothingEnabled = false;   // reset by any canvas resize
+    screenCtx.drawImage(back, 0, 0, screen.width, screen.height);
+  }
+
+  //--------------------------------------------------------------------
+  // Fitting the picture to the stage.
+  //
+  // Two separate decisions, which the old single "integer scale" conflated:
+  //
+  //   * How many *device* pixels one game pixel is. This has to be a whole
+  //     number or nearest-neighbour smears, so the canvas backing store is
+  //     always GBA_W x GBA_H times an integer.
+  //
+  //   * How big the picture is drawn. A whole-number CSS scale is the
+  //     crispest thing there is and is right on a 1x monitor, where a
+  //     fractional scale is plainly visible as game pixels that are 6 screen
+  //     pixels wide in some columns and 7 in others. On a phone it throws
+  //     away a third of the screen: a 390pt-wide portrait window fits 1.6x,
+  //     so "integer" means 1x — a 240pt picture on a 390pt screen. At
+  //     dpr >= 2 the ragged edge costs at most one device pixel in four or
+  //     five, at 300+ ppi, and nobody can see it. So: fill the stage on a
+  //     high-density screen, take the integer and the letterbox on a 1x one.
+  //--------------------------------------------------------------------
+  var wrapEl = document.getElementById('screen-wrap');
+
+  function fitScreen() {
+    // clientWidth/Height are the *padding* box, and the stage is padded by
+    // the safe-area insets, so measure the content box or the picture ends
+    // up under the notch by exactly that much.
+    var cs = getComputedStyle(wrapEl);
+    var availW = Math.max(1, wrapEl.clientWidth  - parseFloat(cs.paddingLeft || 0)
+                                                 - parseFloat(cs.paddingRight || 0));
+    var availH = Math.max(1, wrapEl.clientHeight - parseFloat(cs.paddingTop || 0)
+                                                 - parseFloat(cs.paddingBottom || 0));
+
+    var raw = Math.min(availW / GBA_W, availH / GBA_H);
+    var dpr = window.devicePixelRatio || 1;
+    if (!(dpr > 0) || dpr > 6) dpr = 1;         // defensive: some builds lie
+
+    var css;
+    if (raw < 1) css = raw;                     // smaller than 240x160: nothing to round to
+    else if (dpr >= 2) css = raw;
+    else css = Math.floor(raw);
+
+    var s = Math.max(1, Math.round(css * dpr));
+    // Assigning width/height clears the canvas even when the value is
+    // unchanged, so only touch it when it really moved.
+    if (screen.width !== GBA_W * s) {
+      screen.width  = GBA_W * s;
+      screen.height = GBA_H * s;
+    }
+    screen.style.width  = (GBA_W * css) + 'px';
+    screen.style.height = (GBA_H * css) + 'px';
+
+    blit();                                    // resizing cleared the canvas
+    if (hooks.onLayout) hooks.onLayout();
+  }
+
+  //--------------------------------------------------------------------
+  // Everything that can change the size of the stage. Belt and braces on
+  // purpose: `resize` alone is not enough on a phone.
+  //   * iOS Safari does not fire a window resize when the URL bar slides
+  //     away — only the visual viewport notices, which is one of the ways
+  //     the picture used to end up measured against a window that no
+  //     longer existed.
+  //   * orientationchange fires before the new metrics are readable, so it
+  //     needs the trailing re-fit as well as the immediate one.
+  //   * the ResizeObserver is the honest one: whatever moved — the sheet,
+  //     the soft keyboard, fullscreen, a rotation — the stage box changed
+  //     and we hear about it directly.
+  // Coalesced into one rAF so a burst costs a single layout pass.
+  //--------------------------------------------------------------------
+  var refitPending = false;
+
+  function refit() {
+    if (refitPending) return;
+    refitPending = true;
+    requestAnimationFrame(function () { refitPending = false; fitScreen(); });
+  }
+
+  window.addEventListener('resize', refit);
+  window.addEventListener('orientationchange', function () {
+    refit();
+    setTimeout(refit, 250);                    // after the rotation animation
+  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', refit);
+  }
+  if (window.ResizeObserver) {
+    new ResizeObserver(refit).observe(wrapEl);
+  }
+  document.addEventListener('fullscreenchange', refit);
+  document.addEventListener('webkitfullscreenchange', refit);
+
+  fitScreen();
+
+  // ---- the Module object emscripten will pick up ---------------------
+  return {
+    portRomReady:  portRomReady,
+    portPresent:   portPresent,
+
+    // Called once, on the first real user gesture.  A browser will not let
+    // audio start before one, and the audio layer replaces this with its own
+    // function -- it has to exist before the emscripten loader runs, so it is
+    // declared here as a no-op rather than assigned later.
+    portUserGesture: function () {},
+
+    print:    function (text) { log(text); },
+    printErr: function (text) { log(text, 'err'); },
+
+    // The port's own diagnostics, from platform/main.c. They go to the
+    // browser console as well, but they have to reach the page log too: the
+    // crash report is built from it, and someone hitting a crash on a phone
+    // has no console to read. Without this the report was missing the one
+    // thing it exists to carry.
+    portDiag: function (text, isErr) { log(text, isErr ? 'err' : ''); },
+
+    onRuntimeInitialized: function () {
+      log('wasm runtime initialised.', 'ok');
+      resolveRuntime();
+    },
+
+    // Exposed for the ROM loader and the diagnostics block below (kept off
+    // the global scope).
+    _shell: {
+      log: log,
+      logTail: logTail,
+      logText: logText,
+      stats: stats,
+      hooks: hooks,
+      runtimeReady: runtimeReady,
+      resolveRomReady: function () { resolveRomReady(); },
+      fitScreen: fitScreen,
+      refit: refit,
+      // Replaced by the input block. Called from anywhere that has to be
+      // sure no on-screen button is left held — the crash panel above all,
+      // which hides the pads out from under whatever finger was on them.
+      releaseInput: function () {},
+      // Replaced by the save block. Given the ROM that is about to start, it
+      // works out which stored save belongs to it and has those bytes in hand
+      // before the game is released to run. It always resolves: a browser with
+      // no usable storage must still be able to play.
+      saveForRom: function () { return Promise.resolve(); },
+      // What was loaded, for the crash report. The bytes themselves and the
+      // address they came from are nobody else's business; the size and the
+      // bare filename are what actually identify a wrong dump.
+      rom: { name: '', size: 0 }
+    }
+  };
+})();
+</script>
+
+<script>
+//======================================================================
+// Crash reporting and diagnostics.
+//
+// Kept ahead of everything else that can fail, and ahead of the wasm
+// loader placeholder, so the handlers are already installed when it does.
+//
+// The port is unfinished and traps; the person hitting the trap is on a
+// phone with no devtools, so the failure has to explain itself on screen
+// and leave with them in one paste.
+//======================================================================
+(function () {
+  var shell = Module._shell;
+  var log   = shell.log;
+
+  // Raised from 40: the port itself now logs into here, and a crash report
+  // that has dropped the trace lines leading up to the fault is worth little.
+  var REPORT_LOG_LINES = 120;
+
+  var body        = document.body;
+  var crashEl     = document.getElementById('crash');
+  var crashMsgEl  = document.getElementById('crashmsg');
+  var reportEl    = document.getElementById('crashreport');
+  var copyBtn     = document.getElementById('crashcopy');
+  var reloadBtn   = document.getElementById('crashreload');
+  var logCopyBtn  = document.getElementById('logcopy');
+  var logEl       = document.getElementById('log');   // to highlight on failure
+  var diagEl      = document.getElementById('diag');
+  var diagBtn     = document.getElementById('diagtoggle');
+
+  //====================================================================
+  // Reading the game's state out of the heap
+  //
+  // These are literal addresses rather than exported symbols on purpose:
+  // the port reserves the real GBA memory map inside wasm linear memory
+  // (the same reason the ROM is mapped at 0x08000000 below), so IWRAM
+  // globals sit exactly where the original build put them and there is
+  // nothing on the JS side to look them up by name.
+  //====================================================================
+
+  var IO_REGS = [
+    ['REG_DISPCNT',  0x04000000, 16],
+    ['REG_DISPSTAT', 0x04000004, 16],
+    ['REG_VCOUNT',   0x04000006, 16]
+  ];
+
+  var GAME_VARS = [
+    ['gMainFlags',    0x03002440, 32],
+    ['gFrameCount',   0x03002E64, 32],
+    ['gNumTasks',     0x03002E7C, 32],
+    ['gCurTask',      0x030035D0, 32],
+    ['gUnk_030035D4', 0x030035D4, 32]   // the VRAM-queue gate
+  ];
+
+  // Null whenever there is nothing safe to read: before the runtime is up,
+  // and after a memory growth has detached the view we were handed (a
+  // detached view reports zero length rather than throwing).
+  function heap() {
+    try {
+      var h = (typeof Module !== 'undefined') && Module.HEAPU8;
+      return (h && h.byteLength) ? h : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Little-endian, and null rather than an exception for anything out of
+  // range: a report that fails to build is worth nothing at all.
+  function readWord(h, addr, bits) {
+    try {
+      var n = bits / 8;
+      if (!h || addr < 0 || addr + n > h.length) return null;
+      var v = 0;
+      for (var i = n - 1; i >= 0; i--) v = (v * 256) + h[addr + i];
+      return v >>> 0;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function hex(v, digits) {
+    if (v === null) return '(unreadable)';
+    var s = (v >>> 0).toString(16).toUpperCase();
+    while (s.length < digits) s = '0' + s;
+    return '0x' + s;
+  }
+
+  function pad(s, n) {
+    s = String(s);
+    while (s.length < n) s += ' ';
+    return s;
+  }
+
+  //====================================================================
+  // The report
+  //====================================================================
+
+  function errName(err) {
+    if (err === null || err === undefined) return 'Error';
+    if (typeof err === 'string') return 'Error';
+    return String(err.name || (err.constructor && err.constructor.name) || 'Error');
+  }
+
+  function errMessage(err) {
+    if (err === null || err === undefined) return '(no error object was supplied)';
+    if (typeof err === 'string') return err;
+    if (err.message !== undefined && err.message !== null) return String(err.message);
+    try { return String(err); } catch (e) { return '(unprintable error object)'; }
+  }
+
+  function errStack(err) {
+    return (err && typeof err.stack === 'string' && err.stack) ? err.stack : '';
+  }
+
+  function section(title, rows, addrDigits) {
+    var out = ['', title + ':'];
+    var h = heap();
+    if (!h) {
+      out.push('  (wasm heap unavailable — the runtime never started, or its ' +
+               'memory has been detached)');
+      return out;
+    }
+    for (var i = 0; i < rows.length; i++) {
+      var name = rows[i][0], addr = rows[i][1], bits = rows[i][2];
+      out.push('  ' + pad(name, 14) + '[0x' + hex(addr, 8).slice(2) + '] = ' +
+               hex(readWord(h, addr, bits), bits / 4));
+    }
+    return out;
+  }
+
+  function buildReport(err, origin) {
+    var out = [];
+    var st  = shell.stats;
+    var h   = heap();
+
+    out.push('katam-port crash report');
+    out.push('=======================');
+    out.push(pad('crashed at:', 14) + new Date().toISOString());
+    out.push(pad('uptime:', 14) + ((performance.now() - st.t0) / 1000).toFixed(1) +
+             ' s since page load');
+    out.push(pad('origin:', 14) + origin);
+    out.push(pad('error:', 14) + errName(err) + ': ' + errMessage(err));
+    out.push(pad('frames drawn:', 14) + st.frames +
+             ' (last measured ' + st.fps.toFixed(1) + ' fps)');
+
+    out.push('');
+    out.push('stack:');
+    var stack = errStack(err);
+    if (!stack) {
+      out.push('  (none — the error carried no stack)');
+    } else {
+      var lines = stack.split('\n');
+      for (var i = 0; i < lines.length; i++) out.push('  ' + lines[i].replace(/\s+$/, ''));
+    }
+
+    out = out.concat(section('display registers', IO_REGS));
+    out = out.concat(section('game state', GAME_VARS));
+
+    out.push('');
+    out.push('environment:');
+    out.push('  ' + pad('user agent:', 14) + navigator.userAgent);
+    out.push('  ' + pad('viewport:', 14) + window.innerWidth + ' x ' + window.innerHeight +
+             ' css px @ dpr ' + (window.devicePixelRatio || 1));
+    out.push('  ' + pad('rom:', 14) + (shell.rom.size
+      ? shell.rom.name + ', ' + shell.rom.size + ' bytes'
+      : 'none mapped'));
+    out.push('  ' + pad('wasm heap:', 14) + (h ? h.length + ' bytes' : 'unavailable'));
+    out.push('  ' + pad('touch pads:', 14) + (body.className.indexOf('touch-on') >= 0 ? 'on' : 'off'));
+
+    out.push('');
+    var tail = shell.logTail(REPORT_LOG_LINES);
+    out.push('last ' + REPORT_LOG_LINES + ' log lines:');
+    if (!tail.length) {
+      out.push('  (nothing logged)');
+    } else {
+      for (var j = 0; j < tail.length; j++) out.push('  ' + tail[j]);
+    }
+
+    return out.join('\n') + '\n';
+  }
+
+  //====================================================================
+  // Copying
+  //====================================================================
+
+  // The async Clipboard API is missing or refused on plenty of mobile
+  // browsers (and on any non-secure origin), so every path falls back to a
+  // throwaway textarea and the deprecated execCommand, which still works
+  // while we are inside the click that asked for it.
+  // Three separate things have to be true for this to work on iOS, and the
+  // first version of it got all three wrong in the same silent way:
+  // execCommand('copy') reports whether the *command ran*, not whether
+  // anything reached the clipboard, so an empty selection is a success that
+  // copies nothing. The button said "Copied" and the clipboard was untouched.
+  //
+  //   1. The textarea inherits `user-select: none` from body. Text that
+  //      cannot be selected cannot be copied -- this alone was enough.
+  //   2. `readonly` makes iOS ignore setSelectionRange as well as select();
+  //      the range has to be made with the Selection API, over an element
+  //      that is contentEditable and writable.
+  //   3. The result has to be checked against the selection rather than
+  //      believed, which is what turns a silent failure into the message
+  //      that tells the player to select the text by hand.
+  function fallbackCopy(text) {
+    var sel     = window.getSelection ? window.getSelection() : null;
+    var saved   = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    var focused = document.activeElement;
+
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.contentEditable = 'true';
+    ta.readOnly = false;
+    // 16px because anything smaller makes iOS zoom the page to the field;
+    // fixed at the top-left so focusing it cannot scroll the panel away.
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;' +
+                       'padding:0;border:0;margin:0;opacity:0;font-size:16px;' +
+                       '-webkit-user-select:text;user-select:text;';
+    document.body.appendChild(ta);
+
+    var ok = false;
+    try {
+      if (sel) {
+        var range = document.createRange();
+        range.selectNodeContents(ta);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      ta.focus();
+      ta.setSelectionRange(0, text.length);
+      // Both halves matter: the command has to have run *and* it has to have
+      // had something to copy.
+      ok = document.execCommand('copy') &&
+           ta.selectionEnd - ta.selectionStart === text.length;
+    } catch (e) {
+      ok = false;
+    }
+
+    document.body.removeChild(ta);
+
+    // Put back whatever the player had selected before pressing the button.
+    if (sel) {
+      sel.removeAllRanges();
+      if (saved) { try { sel.addRange(saved); } catch (e) { /* gone */ } }
+    }
+    if (focused && focused.focus) { try { focused.focus(); } catch (e) {} }
+
+    return !!ok;
+  }
+
+  // Leaves the report highlighted so the player can use their own Copy.
+  // The only thing worse than a button that fails is a button that fails and
+  // leaves them nothing to do about it.
+  function selectElement(el) {
+    try {
+      var sel = window.getSelection();
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function copyText(text, done) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          // Best effort only: a rejection arrives a turn later, by which time
+          // the click's user activation is spent and execCommand will refuse
+          // as well. That is what copyOnto's highlight-on-failure is for.
+          function ()  { done(true); },
+          function ()  { done(fallbackCopy(text)); });
+        return;
+      }
+    } catch (e) { /* fall through to the textarea */ }
+    done(fallbackCopy(text));
+  }
+
+  // Says so on the button itself: a phone user has nowhere else to look.
+  // `src` is the element the text came from -- on failure it is highlighted,
+  // so "select the text instead" is already done rather than an instruction.
+  function copyOnto(btn, label, text, src) {
+    copyText(text, function (ok) {
+      if (!ok && src) selectElement(src);
+      btn.textContent = ok ? 'Copied' : 'Copy failed — the text is selected, hold it and pick Copy';
+      setTimeout(function () { btn.textContent = label; }, ok ? 1600 : 5000);
+    });
+  }
+
+  copyBtn.addEventListener('click', function () {
+    copyOnto(copyBtn, 'Copy report', reportEl.textContent, reportEl);
+  });
+
+  reloadBtn.addEventListener('click', function () { location.reload(); });
+
+  logCopyBtn.addEventListener('click', function () {
+    copyOnto(logCopyBtn, 'Copy log', shell.logText(), logEl);
+  });
+
+  //====================================================================
+  // The crash panel
+  //====================================================================
+
+  var crashed = false;
+
+  function crash(err, origin) {
+    // Only the first one is worth reading: a trap normally arrives several
+    // times over as the loop keeps being resumed, and the later ones say
+    // less than the first.
+    if (crashed) return;
+    crashed = true;
+
+    // body.crashed hides the touch overlay, which pulls the pads out from
+    // under any finger resting on one. Release them first: an unreleased
+    // pointer would leave that button held for good, and the panel's own
+    // buttons are what the player needs to reach next.
+    shell.releaseInput();
+
+    // Write the save out now, before anything else.
+    //
+    // A crash is exactly the moment the player most wants their progress
+    // kept, and it is also the moment it is most at risk: the game is dead,
+    // so nothing will ever mark save memory dirty again, and the next thing
+    // they do is reload. A debounced write still pending at this point would
+    // survive on its own timer, but only if the player leaves the page alone
+    // for long enough, which is not what anyone does after a crash.
+    if (shell.flushSave) { try { shell.flushSave(); } catch (e) { /* never block the panel */ } }
+
+    log('EMULATOR STOPPED — ' + errName(err) + ': ' + errMessage(err), 'err');
+
+    var report;
+    try {
+      report = buildReport(err, origin);
+    } catch (e) {
+      // Belt and braces: whatever else happens the tester gets something to
+      // send, even if it is only the error that defeated the reporter.
+      report = 'katam-port crash report\n\nthe report itself failed to build (' + e + ')\n\n' +
+               errName(err) + ': ' + errMessage(err) + '\n' + errStack(err) + '\n';
+    }
+
+    crashMsgEl.textContent = errName(err) + ': ' + errMessage(err);
+    reportEl.textContent = report;
+    crashEl.setAttribute('aria-hidden', 'false');
+    body.classList.add('crashed');
+    updateDiag();
+  }
+
+  // A wasm trap is not something the page can catch at a call site: the game
+  // loop runs in C and is resumed inside a requestAnimationFrame callback by
+  // Asyncify, so the RuntimeError unwinds out of that callback with no JS
+  // frame of ours on the stack and lands here as an uncaught error.
+  window.addEventListener('error', function (e) {
+    if (!e) return;
+    if (!e.error && !e.message) return;        // a failed image or script load
+    crash(e.error || (e.message + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : '')),
+          'uncaught error');
+  });
+
+  // The same trap arrives this way instead whenever the resumption happened
+  // to be inside a promise chain.
+  window.addEventListener('unhandledrejection', function (e) {
+    crash(e && e.reason, 'unhandled promise rejection');
+  });
+
+  // Anything the shell itself throws, chiefly out of the blit callback.
+  shell.hooks.onFatal = crash;
+
+  //====================================================================
+  // The always-on readout
+  //
+  // For watching a session that has not fallen over yet: the values that
+  // move (or stop moving) just before it does.
+  //====================================================================
+
+  var LS_DIAG_KEY = 'katam.diagnostics';
+  var diagOn = false;
+  var diagTimer = 0;
+
+  function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+
+  function updateDiag() {
+    if (!diagOn) return;
+    var st = shell.stats;
+    var h  = heap();
+    var line1 = 'fps ' + st.fps.toFixed(1) + ' · frames ' + st.frames;
+    var line2 = h
+      ? 'gFrame ' + readWord(h, 0x03002E64, 32) +
+        ' · tasks ' + readWord(h, 0x03002E7C, 32) +
+        ' · gate ' + readWord(h, 0x030035D4, 32) +
+        ' · cur ' + hex(readWord(h, 0x030035D0, 32), 8)
+      : 'heap not ready';
+    diagEl.textContent = line1 + '\n' + line2 + (crashed ? '\nSTOPPED' : '');
+  }
+
+  function setDiag(on, remember) {
+    diagOn = !!on;
+    body.classList.toggle('diag-on', diagOn);
+    diagEl.setAttribute('aria-hidden', diagOn ? 'false' : 'true');
+    diagBtn.textContent = 'Diagnostics: ' + (diagOn ? 'on' : 'off');
+    diagBtn.setAttribute('aria-pressed', diagOn ? 'true' : 'false');
+    if (remember) lsSet(LS_DIAG_KEY, diagOn ? '1' : '0');
+
+    // Polled rather than driven from the blit, so it keeps reporting when the
+    // frames are the thing that stopped.
+    if (diagTimer) { clearInterval(diagTimer); diagTimer = 0; }
+    if (diagOn) { updateDiag(); diagTimer = setInterval(updateDiag, 500); }
+  }
+
+  diagBtn.addEventListener('click', function () { setDiag(!diagOn, true); });
+
+  // Off unless it was asked for: it is a debugging aid, not furniture.
+  setDiag(lsGet(LS_DIAG_KEY) === '1', false);
+})();
+</script>
+
+<script>
+//======================================================================
+// ROM loading + input. Independent of the wasm loader; safe either side
+// of it, but kept ahead of the loader placeholder so the drop target is
+// live while the wasm is still downloading.
+//======================================================================
+(function () {
+  var shell = Module._shell;
+  var log   = shell.log;
+
+  // The port reserves the real GBA memory map *inside* wasm linear memory,
+  // so cartridge ROM lives at its hardware address rather than wherever a
+  // malloc would put it. C code can then follow GBA pointers verbatim.
+  var ROM_BASE     = 0x08000000;
+  var EXPECTED_SIZE = 16 * 1024 * 1024;   // 16 MiB — katam's cart size
+
+  var romLoaded  = false;
+  var romClaimed = false;                      // set the instant a source wins the race,
+                                               // which is long before the bytes are mapped
+  var loadedName = '', loadedSize = 0;
+  var infoEl     = document.getElementById('rominfo');
+  var curtain    = document.getElementById('curtain');
+
+  function romInfoText() {
+    if (!romLoaded) return 'no ROM loaded';
+    return loadedName + ' — ' + mib(loadedSize) + (stored ? ' · remembered in this browser' : '');
+  }
+
+  // `fromStore` marks bytes that came out of IndexedDB, so they are not
+  // written straight back into it.
+  function loadRom(bytes, name, fromStore) {
+    if (romClaimed) { log('a ROM is already loaded; reload the page to change it.', 'warn'); return; }
+    romClaimed = true;
+
+    if (bytes.length !== EXPECTED_SIZE) {
+      log('warning: "' + name + '" is ' + bytes.length + ' bytes; expected ' +
+          EXPECTED_SIZE + ' (16 MiB). Loading anyway — it may not be the right ROM.', 'warn');
+    }
+
+    log('waiting for the wasm runtime…');
+    shell.runtimeReady.then(function () {
+      var heap = Module.HEAPU8;
+      var need = ROM_BASE + bytes.length;
+      if (heap.length < need) {
+        log('fatal: wasm heap is ' + heap.length + ' bytes but the ROM must be mapped at 0x' +
+            ROM_BASE.toString(16) + ' (needs ' + need + '). Rebuild with a larger ' +
+            'INITIAL_MEMORY / ALLOW_MEMORY_GROWTH.', 'err');
+        romClaimed = false;                  // a smaller ROM might still fit
+        return;
+      }
+
+      heap.set(bytes, ROM_BASE);
+      Module._PortRomLoaded(bytes.length);   // tells C the cart is mapped and how big
+
+      romLoaded = true;
+      loadedName = name;
+      loadedSize = bytes.length;
+      infoEl.textContent = romInfoText();
+
+      // For the crash report. Basename only — which dump it is matters, where
+      // it came from does not.
+      shell.rom.name = name.split(/[\\/]/).pop().split(/[?#]/)[0];
+      shell.rom.size = bytes.length;
+      hideCurtain();
+      // Gates the touch overlay: pads over the ROM curtain would only
+      // swallow taps meant for the file picker underneath them.
+      document.body.classList.add('rom-ready');
+      shell.fitScreen();
+      log('ROM mapped at 0x' + ROM_BASE.toString(16) + '. Starting.', 'ok');
+
+      // Find this ROM's stored save before releasing the game. The C side
+      // asks for it synchronously, the first time the game touches save
+      // memory, so an IndexedDB read still in flight at that moment would
+      // simply arrive too late and the player would see an empty file select.
+      //
+      // Every path out of this resolves the handshake, including the failure
+      // one: no save is worth not starting the game over.
+      var saveReady;
+      try {
+        saveReady = shell.saveForRom(bytes, name);
+      } catch (e) {
+        log('save storage failed before it started (' + reason(e) + ') — ' +
+            'this session will not be kept.', 'warn');
+        saveReady = null;
+      }
+      Promise.resolve(saveReady).then(start, start);
+
+      function start() {
+        // Releases the C entry point, which has been parked on this promise.
+        shell.resolveRomReady();
+
+        // Only bytes that actually mapped are worth remembering.
+        if (!fromStore) rememberRom(bytes, name);
+      }
+    });
+  }
+
+  function readFile(file) {
+    if (!file) return;
+    if (/\.(zip|7z|rar)$/i.test(file.name)) {
+      log('"' + file.name + '" is an archive; extract the .gba file first.', 'err');
+      return;
+    }
+    log('reading ' + file.name + '…');
+    file.arrayBuffer()
+      .then(function (buf) { loadRom(new Uint8Array(buf), file.name); })
+      .catch(function (e) { log('could not read file: ' + e, 'err'); });
+  }
+
+  document.getElementById('romfile').addEventListener('change', function (e) {
+    readFile(e.target.files[0]);
+    e.target.value = '';                       // allow re-picking the same file
+  });
+
+  // ---- whole-page drag and drop -------------------------------------
+  var dragDepth = 0;                           // dragenter/leave fire per child
+  window.addEventListener('dragenter', function (e) {
+    e.preventDefault();
+    if (++dragDepth === 1) document.body.classList.add('dragging');
+  });
+  window.addEventListener('dragover', function (e) {
+    e.preventDefault();                        // without this, drop never fires
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', function (e) {
+    e.preventDefault();
+    if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); }
+  });
+  window.addEventListener('drop', function (e) {
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('dragging');
+    if (e.dataTransfer.files && e.dataTransfer.files.length) readFile(e.dataTransfer.files[0]);
+  });
+
+  //====================================================================
+  // Remembering the ROM between visits
+  //
+  // IndexedDB rather than localStorage: localStorage holds strings only, so a
+  // 16 MiB cart would have to be base64'd (+33%) and would still blow past its
+  // ~5 MB quota. IndexedDB stores a Uint8Array verbatim. Both are per-origin
+  // browser storage on this machine — neither uploads anything.
+  //
+  // One database, two stores. `rom` holds one record, {bytes, name, saved}.
+  // `save` holds one record per ROM the player has actually played, keyed by
+  // that ROM's identity — see the save block at the end of this file.
+  //====================================================================
+
+  var DB_NAME = 'katam.rom', DB_STORE = 'rom', DB_KEY = 'current';
+  // The store save data goes in, and the version that introduced it. A
+  // browser that has only ever seen the ROM store is at version 1 and gets
+  // the new store created under it on the next open.
+  var DB_SAVE_STORE = 'save', DB_VERSION = 2;
+
+  var dbPromise  = null;
+  var stored     = false;                      // is there a record right now?
+  var storageBroken = false;                   // already explained, don't nag twice
+  var forgetBtn  = document.getElementById('romforget');
+
+  function reason(e) { return (e && e.message) || String(e || 'unknown error'); }
+
+  // IndexedDB is event-based throughout; these three wrappers are the only
+  // place that has to care, and everything above them is promises like the
+  // rest of the shell.
+  function idbRequest(req) {
+    return new Promise(function (resolve, reject) {
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror   = function () { reject(req.error || new Error('the request failed')); };
+    });
+  }
+
+  function idbOpen() {
+    if (!dbPromise) dbPromise = new Promise(function (resolve, reject) {
+      // open() does not always get as far as firing onerror: on a file:// page
+      // or in a locked-down private window it throws right here, and on some
+      // builds indexedDB is absent altogether.
+      if (!window.indexedDB) throw new Error('IndexedDB is not available');
+      var req = indexedDB.open(DB_NAME, DB_VERSION);
+      // Runs on a brand-new database and on the upgrade from the version that
+      // only knew about ROMs, so each store is created only if it is missing.
+      // Dropping and recreating `rom` here would throw away a 16 MiB ROM the
+      // player had already given us.
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE);
+        if (!db.objectStoreNames.contains(DB_SAVE_STORE)) db.createObjectStore(DB_SAVE_STORE);
+      };
+      req.onsuccess = function () {
+        // A newer build open in another tab cannot upgrade the database while
+        // this connection is held; letting go is better than deadlocking it.
+        // Our own reads and writes fail from then on, which is what the "could
+        // not save" warnings are for.
+        req.result.onversionchange = function () { req.result.close(); };
+        resolve(req.result);
+      };
+      req.onerror   = function () { reject(req.error || new Error('the database would not open')); };
+      req.onblocked = function () { reject(new Error('another tab is holding the database open')); };
+    });
+    return dbPromise;
+  }
+
+  function idbWith(store, mode, fn) {
+    return idbOpen().then(function (db) {
+      return idbRequest(fn(db.transaction(store, mode).objectStore(store)));
+    });
+  }
+
+  function idbGet()    { return idbWith(DB_STORE, 'readonly',  function (s) { return s.get(DB_KEY); }); }
+  function idbPut(rec) { return idbWith(DB_STORE, 'readwrite', function (s) { return s.put(rec, DB_KEY); }); }
+  function idbDelete() { return idbWith(DB_STORE, 'readwrite', function (s) { return s['delete'](DB_KEY); }); }
+
+  // The save block keeps its records in the same database rather than opening
+  // a second one: two connections would each have to agree about the version,
+  // and the moment they disagreed one of them would stop working.
+  shell.idb = {
+    saveStore: DB_SAVE_STORE,
+    get: function (store, key) {
+      return idbWith(store, 'readonly',  function (s) { return s.get(key); });
+    },
+    put: function (store, key, rec) {
+      return idbWith(store, 'readwrite', function (s) { return s.put(rec, key); });
+    },
+    del: function (store, key) {
+      return idbWith(store, 'readwrite', function (s) { return s['delete'](key); });
+    }
+  };
+
+  function setStored(v) {
+    stored = !!v;
+    forgetBtn.disabled = !stored;
+  }
+
+  function rememberRom(bytes, name) {
+    idbPut({ bytes: bytes, name: name, saved: Date.now() }).then(function () {
+      setStored(true);
+      infoEl.textContent = romInfoText();
+      log('ROM saved in this browser — it will load by itself next time.', 'ok');
+    }, function (e) {
+      // Storage failing costs the player nothing this session: the bytes are
+      // already mapped and the game is running.
+      setStored(false);
+      if (storageBroken) return;               // the startup probe said so already
+      storageBroken = true;
+      log('could not save the ROM for next time (' + reason(e) + ') — this session only; ' +
+          'you will have to pick the file again.', 'warn');
+    });
+  }
+
+  forgetBtn.addEventListener('click', function () {
+    forgetBtn.disabled = true;
+    idbDelete().then(function () {
+      setStored(false);
+      if (romLoaded) infoEl.textContent = romInfoText();
+      log('stored ROM deleted — you will need to choose your ROM file again next visit.', 'ok');
+    }, function (e) {
+      setStored(true);
+      log('could not delete the stored ROM: ' + reason(e), 'err');
+    });
+  });
+
+  // The curtain ships visible in the markup so a first-time visitor sees the
+  // prompt with no scripting delay. While we look for a stored ROM it is
+  // hidden: if one turns up the player never needed asking, and a prompt that
+  // appears only to vanish is worse than a moment of black.
+  var probeSettled = false;
+
+  function hideCurtain() { curtain.classList.add('hidden'); }
+
+  function showCurtain() {
+    probeSettled = true;
+    if (!romClaimed) curtain.classList.remove('hidden');
+  }
+
+  function restoreStoredRom() {
+    hideCurtain();
+
+    // Defensive: an open() that neither resolves nor errors (a known Safari
+    // private-mode bug) must not leave the page with no visible prompt.
+    setTimeout(function () {
+      if (probeSettled) return;
+      showCurtain();
+      log('browser storage did not answer — choose your ROM file to begin.', 'warn');
+    }, 3000);
+
+    idbGet().then(function (rec) {
+      if (probeSettled) return;
+      probeSettled = true;
+      setStored(!!(rec && rec.bytes));
+      if (stored) {
+        log('stored ROM found: ' + rec.name + ' — loading it.', 'ok');
+        infoEl.textContent = 'loading stored ROM…';
+        loadRom(new Uint8Array(rec.bytes), rec.name, true);
+        return;
+      }
+      showCurtain();
+      log('no stored ROM in this browser — choose your ROM file to begin; ' +
+          'it will be remembered for next time.');
+    }, function (e) {
+      if (probeSettled) return;
+      setStored(false);
+      storageBroken = true;
+      showCurtain();
+      log('browser storage is unavailable here (' + reason(e) + ') — a ROM you pick will ' +
+          'work for this session only.', 'warn');
+    });
+  }
+
+  //====================================================================
+  // Loading from a URL
+  //
+  // Ends in the same loadRom() as the picker and the drop target; only the
+  // way the bytes are obtained differs. Note the honest distinction: a picked
+  // file never leaves the machine, whereas this asks the browser to download
+  // from wherever the user pointed it.
+  //====================================================================
+
+  var LS_URL_KEY = 'katam.lastRomUrl';
+
+  var urlInput = document.getElementById('romurl');
+  var urlBtn   = document.getElementById('romurlgo');
+  var fetching = false;
+
+  // localStorage throws outright when storage is disabled (private mode, some
+  // file:// contexts), so every access is guarded.
+  function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+
+  function mib(n) {
+    return n < 1048576 ? n + ' bytes' : (n / 1048576).toFixed(2) + ' MiB';
+  }
+
+  // Carries a "we already diagnosed this" flag so the catch below can tell our
+  // own failures apart from a raw fetch rejection.
+  function romError(msg) { var e = new Error(msg); e.diagnosed = true; return e; }
+
+  function nameFromUrl(parsed) {
+    var base = parsed.pathname.slice(parsed.pathname.lastIndexOf('/') + 1);
+    try { base = decodeURIComponent(base); } catch (e) { /* leave it encoded */ }
+    return base || parsed.hostname;
+  }
+
+  // Content-Type is no help here: hosts that serve a preview page in place of
+  // the file frequently mislabel it too. Sniff the bytes instead.
+  function looksLikeHtml(bytes) {
+    var head = '';
+    for (var i = 0; i < Math.min(bytes.length, 128); i++) head += String.fromCharCode(bytes[i]);
+    return /^\s*(<!doctype\s+html|<html|<head|<\?xml)/i.test(head);
+  }
+
+  // Streams the body so a 16 MiB download shows progress instead of hanging
+  // silently. Content-Length is absent whenever the response is chunked or
+  // compressed, so bytes-so-far is the fallback readout.
+  function readBody(res) {
+    var total = parseInt(res.headers.get('Content-Length') || '', 10);
+    if (!(total > 0)) total = 0;
+
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      log('response streams unavailable here — downloading without progress…', 'warn');
+      return res.arrayBuffer().then(function (buf) { return new Uint8Array(buf); });
+    }
+
+    var reader = res.body.getReader();
+    var chunks = [], got = 0, marked = 0, lastPaint = 0;
+
+    function step(r) {
+      if (r.done) {
+        var bytes = new Uint8Array(got), off = 0;
+        for (var i = 0; i < chunks.length; i++) { bytes.set(chunks[i], off); off += chunks[i].length; }
+        return bytes;
+      }
+      chunks.push(r.value);
+      got += r.value.length;
+
+      // The status span can repaint freely; the log pane must not be flooded,
+      // so it gets a line every 25% (or every 4 MiB with no Content-Length).
+      var now = (window.performance && performance.now) ? performance.now() : Date.now();
+      if (now - lastPaint > 100) {
+        lastPaint = now;
+        infoEl.textContent = total
+          ? 'downloading… ' + Math.floor(got * 100 / total) + '%'
+          : 'downloading… ' + mib(got);
+      }
+      var mark = total ? Math.floor(got * 4 / total) * 25 : Math.floor(got / (4 * 1048576)) * 4;
+      if (mark > marked) {
+        marked = mark;
+        log(total ? '  ' + mark + '% — ' + mib(got) + ' of ' + mib(total)
+                  : '  ' + mib(got) + ' downloaded');
+      }
+      return reader.read().then(step);
+    }
+    return reader.read().then(step);
+  }
+
+  function fetchRom(rawUrl) {
+    if (romClaimed) { log('a ROM is already loaded; reload the page to change it.', 'warn'); return; }
+    if (fetching)  { log('a download is already in progress.', 'warn'); return; }
+
+    var url = (rawUrl || '').trim();
+    if (!url) { log('enter a direct link to a .gba file first.', 'err'); return; }
+
+    var parsed = null;
+    try { parsed = new URL(url, location.href); } catch (e) { /* reported below */ }
+    if (!parsed || !/^https?:$/.test(parsed.protocol)) {
+      log('"' + url + '" is not an http(s) URL.', 'err');
+      return;
+    }
+
+    var name = nameFromUrl(parsed);
+    if (/\.(zip|7z|rar)$/i.test(name)) {
+      log('"' + name + '" is an archive; link the extracted .gba file instead.', 'err');
+      return;
+    }
+
+    // Same-origin requests are not subject to CORS at all, so the diagnosis
+    // for a failed fetch differs.
+    var crossOrigin = parsed.origin !== location.origin;
+
+    fetching = true;
+    urlBtn.disabled = true;
+    infoEl.textContent = 'downloading…';
+    log('downloading ' + parsed.href + ' …');
+
+    fetch(parsed.href).then(function (res) {
+      // Being able to read a status code at all means CORS already let us in.
+      if (!res.ok) {
+        throw romError('server returned HTTP ' + res.status +
+                       (res.statusText ? ' ' + res.statusText : '') +
+                       (res.status === 404 ? ' — the file is not at that address.'
+                        : res.status === 403 ? ' — the host refused the request.' : '.'));
+      }
+      return readBody(res);
+    }).then(function (bytes) {
+      if (!bytes.length) throw romError('the server sent an empty response.');
+      if (looksLikeHtml(bytes)) {
+        throw romError('that address returned a web page, not a ROM. "Share" links from ' +
+                       'file hosts serve an HTML preview page; use the direct download link ' +
+                       '(the one the page\'s own download button points at).');
+      }
+      log('downloaded ' + mib(bytes.length) + ' from ' + parsed.hostname + '.', 'ok');
+      infoEl.textContent = name + ' — ' + mib(bytes.length);
+      loadRom(bytes, name);
+    }).catch(function (e) {
+      infoEl.textContent = 'no ROM loaded';
+      if (e && e.diagnosed) { log('download failed: ' + e.message, 'err'); return; }
+
+      // A rejected fetch is deliberately opaque: no status, no body, and the
+      // same TypeError whether the request was blocked by CORS, failed DNS or
+      // died on the wire. A mode:'no-cors' probe is allowed to succeed even
+      // without CORS headers, so if it resolves the host is reachable and the
+      // missing header is the whole problem.
+      log('download failed: ' + ((e && e.message) || e), 'err');
+      if (!crossOrigin) {
+        log('the request never completed — check the address and your connection.', 'err');
+        return;
+      }
+      return fetch(parsed.href, { method: 'HEAD', mode: 'no-cors', cache: 'no-store' }).then(
+        function () {
+          log('this is a CORS problem: ' + parsed.hostname + ' is reachable but did not send ' +
+              'an "Access-Control-Allow-Origin" header, and a browser will not let this page ' +
+              'read a file from another site without it. Nothing on this page can override ' +
+              'that. Use a host that sends the header, put the file on this same origin, or ' +
+              'download it yourself and use the file picker.', 'err');
+        },
+        function () {
+          log(parsed.hostname + ' could not be reached at all: check the address, that the ' +
+              'name resolves, and your connection. (A missing "Access-Control-Allow-Origin" ' +
+              'header looks identical from here and is the other common cause — the server ' +
+              'hosting the file must send it for a cross-origin fetch to be readable.)', 'err');
+        });
+    }).then(function () {
+      fetching = false;
+      urlBtn.disabled = false;
+    });
+  }
+
+  function startUrl(u) {
+    u = (u || '').trim();
+    urlInput.value = u;
+    // Remembered even when the fetch fails: a wrong URL is usually a typo the
+    // user wants to correct rather than retype.
+    if (u) lsSet(LS_URL_KEY, u);
+    fetchRom(u);
+  }
+
+  urlBtn.addEventListener('click', function () { startUrl(urlInput.value); });
+  urlInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); startUrl(urlInput.value); }
+  });
+
+  // rom=<url> in the query string auto-starts. The hash form is accepted too
+  // and is the better one to share: fragments are never sent to a server, so
+  // the ROM's address stays out of Referer headers and third-party logs.
+  function romParam() {
+    var m = /[?&]rom=([^&]*)/.exec(location.search) || /[#&]rom=([^&]*)/.exec(location.hash);
+    if (!m) return '';
+    try { return decodeURIComponent(m[1]); }
+    catch (e) { log('the rom= parameter is not valid percent-encoding.', 'err'); return ''; }
+  }
+
+  function initRom() {
+    var auto = romParam();
+
+    // rom= is a request the player made by navigating here just now; a stored
+    // ROM is one they made on some earlier visit. The explicit one wins, and
+    // replaces the stored copy once it has loaded.
+    if (auto) {
+      log('rom= parameter found — starting the download.');
+      startUrl(auto);
+      // Nothing else to decide: this only lights up the "forget" button.
+      idbGet().then(function (rec) { setStored(!!(rec && rec.bytes)); },
+                    function ()    { setStored(false); });
+      return;
+    }
+
+    // Pre-filled only. A reload must never quietly pull 16 MiB off someone
+    // else's server; only rom= (which the user just navigated to) auto-loads.
+    var last = lsGet(LS_URL_KEY);
+    if (last) {
+      urlInput.value = last;
+      log('previous URL restored in the box above — press Load to fetch it.');
+    }
+
+    restoreStoredRom();
+  }
+
+  //====================================================================
+  // Input
+  //====================================================================
+
+  // GBA KEYINPUT bit order. We send "1 = pressed"; the C side inverts it for
+  // the active-low hardware register.
+  var A = 1 << 0, B = 1 << 1, SELECT = 1 << 2, START = 1 << 3,
+      RIGHT = 1 << 4, LEFT = 1 << 5, UP = 1 << 6, DOWN = 1 << 7,
+      BTN_R = 1 << 8, BTN_L = 1 << 9;
+
+  // KeyboardEvent.code -> button bit. Layout-independent, and lets two
+  // physical keys share one button (arrows + WASD, J/Z, K/X).
+  var KEYMAP = {
+    ArrowUp: UP,     KeyW: UP,
+    ArrowDown: DOWN, KeyS: DOWN,
+    ArrowLeft: LEFT, KeyA: LEFT,
+    ArrowRight: RIGHT, KeyD: RIGHT,
+    KeyJ: A, KeyZ: A,
+    KeyK: B, KeyX: B,
+    KeyQ: BTN_L,
+    KeyE: BTN_R,
+    Enter: START, NumpadEnter: START,
+    Backspace: SELECT, ShiftRight: SELECT
+  };
+
+  // Track held *codes*, not the mask, so releasing one of two keys bound to
+  // the same button doesn't clear it while the other is still down.
+  var held = Object.create(null);
+
+  // What the on-screen pads are holding, kept as its own value rather than
+  // folded into `held`. The two paths are live at the same time — a tablet
+  // with a keyboard, a laptop with a touchscreen — so neither may publish a
+  // mask of its own; the union of both is the only thing the C side ever
+  // sees, and a keyup must not be able to release a finger's button.
+  var touchMask = 0;
+
+  var lastMask = -1;
+
+  function pushMask() {
+    var mask = touchMask;
+    for (var code in held) mask |= KEYMAP[code];
+    if (mask === lastMask) return;
+    lastMask = mask;
+    // Guard: keys can be pressed before the wasm exports exist.
+    if (Module._PortSetKeys) Module._PortSetKeys(mask);
+  }
+
+  // A keystroke aimed at the URL box is not aimed at the game. Without this
+  // every "d" typed into it would also walk Kirby to the right, and Backspace
+  // would be swallowed by SELECT instead of deleting a character.
+  function typingInAField(e) {
+    var t = e.target;
+    return !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable));
+  }
+
+  window.addEventListener('keydown', function (e) {
+    if (typingInAField(e)) return;
+    var bit = KEYMAP[e.code];
+    if (bit === undefined) return;
+    e.preventDefault();                        // arrows/space must not scroll,
+                                               // Backspace must not navigate back
+    if (e.repeat) return;
+    held[e.code] = 1;
+    pushMask();
+  });
+
+  window.addEventListener('keyup', function (e) {
+    if (KEYMAP[e.code] === undefined) return;
+    e.preventDefault();
+    delete held[e.code];
+    pushMask();
+  });
+
+  //====================================================================
+  // On-screen touch controls
+  //====================================================================
+
+  var touchLayer = document.getElementById('touch');
+  var dpadEl     = document.getElementById('dpad');
+  var toggleBtn  = document.getElementById('touchtoggle');
+  var fsBtn      = document.getElementById('fullscreen');
+  var menuBtn    = document.getElementById('menubtn');
+  var sheetClose = document.getElementById('sheetclose');
+  var scrimEl    = document.getElementById('scrim');
+  var body       = document.body;
+
+  var TOUCH_BITS = { A: A, B: B, L: BTN_L, R: BTN_R, START: START, SELECT: SELECT };
+  var SEG_BITS   = { up: UP, down: DOWN, left: LEFT, right: RIGHT };
+
+  // Round pads are hit-tested as circles, oblong ones as boxes; the D-pad is
+  // deliberately not among either — it has its own sector test below.
+  var ROUND = { A: 1, B: 1 };
+
+  var padButtons = [];
+  var padNodes = touchLayer.querySelectorAll('[data-btn]');
+  for (var pi = 0; pi < padNodes.length; pi++) {
+    var name = padNodes[pi].getAttribute('data-btn');
+    padButtons.push({ el: padNodes[pi], bit: TOUCH_BITS[name], round: !!ROUND[name],
+                      cx: 0, cy: 0, rx: 1, ry: 1 });
+  }
+
+  // Arrow decorations, lit from the mask rather than hit individually.
+  var dpadSegs = [];
+  var segNodes = dpadEl.querySelectorAll('[data-seg]');
+  for (var si = 0; si < segNodes.length; si++) {
+    dpadSegs.push({ el: segNodes[si], bit: SEG_BITS[segNodes[si].getAttribute('data-seg')] });
+  }
+
+  // Fraction of the pad's radius that reports nothing, so a thumb resting in
+  // the middle doesn't chatter between neighbouring directions.
+  var DPAD_DEAD = 0.26;
+
+  // Eight 45° sectors, anticlockwise from east. Hit-testing the D-pad by
+  // angle instead of as four rectangles is the whole reason diagonals work:
+  // with rectangles the corners are either dead (no diagonals at all) or a
+  // separate fifth region a thumb has to find, whereas every path around the
+  // ring passes through a diagonal sector on its way to the next cardinal, so
+  // rolling gives up -> up+right -> right with no gap in between.
+  var DPAD_SECTORS = [
+    RIGHT, RIGHT | UP, UP, UP | LEFT, LEFT, LEFT | DOWN, DOWN, DOWN | RIGHT
+  ];
+
+  // The wedge that lights up, as a CSS angle: conic-gradient measures
+  // clockwise from twelve o'clock, the sector table anticlockwise from three.
+  var DPAD_DEG = [90, 45, 0, 315, 270, 225, 180, 135];
+  var lastSector = -1;               // writing --dir re-parses the declaration
+
+  //--------------------------------------------------------------------
+  // Geometry
+  //
+  // Measured into a cache instead of read per event, for two reasons. The
+  // dull one: getBoundingClientRect() inside a pointermove handler forces a
+  // layout on every millimetre of every finger, three fingers at 120 Hz.
+  // The sharp one: a pressed pad is scaled down by 6%, so measuring live
+  // would shrink the target under the very thumb that is holding it, and a
+  // thumb near the rim would chatter on and off as the button breathed.
+  //
+  // Every control is also given a slop margin: the area you can hit is a
+  // good deal larger than the area you can see, which is the single biggest
+  // difference between pads that feel cheap and pads that feel bought.
+  //--------------------------------------------------------------------
+
+  var PAD_SLOP  = 0.30;   // of the control's own half-size, added all round
+  var DPAD_SLOP = 0.14;   // less: it already fills its corner of the screen
+
+  var dpadGeom = null;    // {cx, cy, rHit, rDead}
+  var geomOk   = false;
+
+  function measurePads() {
+    // A display:none overlay measures as zeroes; mark the cache unusable
+    // rather than filling it with them. (offsetWidth, not offsetParent: a
+    // fixed-position element reports a null offsetParent even when it is
+    // perfectly visible.)
+    if (!touchLayer.offsetWidth) { geomOk = false; return; }
+
+    var d = dpadEl.getBoundingClientRect();
+    if (!d.width) { geomOk = false; return; }
+
+    var r = Math.min(d.width, d.height) / 2;
+    dpadGeom = {
+      cx: d.left + d.width / 2,
+      cy: d.top + d.height / 2,
+      rHit: r * (1 + DPAD_SLOP),
+      rDead: r * DPAD_DEAD
+    };
+
+    for (var i = 0; i < padButtons.length; i++) {
+      var p = padButtons[i];
+      var b = p.el.getBoundingClientRect();
+      p.cx = b.left + b.width / 2;
+      p.cy = b.top + b.height / 2;
+      p.rx = Math.max(1, b.width  / 2 * (1 + PAD_SLOP));
+      p.ry = Math.max(1, b.height / 2 * (1 + PAD_SLOP));
+    }
+    geomOk = true;
+  }
+
+  // Re-decides what every finger that is still down is holding, from where
+  // it last was and where the controls now are.
+  //
+  // This is the honest answer to "the buttons get stuck": a stuck button is
+  // a finger holding a control that has moved out from under it, and no
+  // pointer event will ever arrive to say so, because from the browser's
+  // point of view nothing happened — the finger did not move. Releasing
+  // everything would work but is heavy-handed: rotate the phone with a
+  // thumb on the D-pad and you should still be walking left afterwards, and
+  // this way you are.
+  function reevaluate() {
+    var changed = false;
+    for (var id in pointers) {
+      var p = pointers[id];
+      var bits = hitMask(p.x, p.y);
+      if (bits !== p.bits) { p.bits = bits; changed = true; }
+    }
+    if (changed) syncTouch();
+  }
+
+  // Called by fitScreen(), which already runs on every resize, rotation,
+  // fullscreen change and stage reflow — the exact set of events that can
+  // move a pad.
+  shell.hooks.onLayout = function () { measurePads(); reevaluate(); };
+
+  function inDpad(x, y) {
+    if (!geomOk) return false;
+    var dx = x - dpadGeom.cx, dy = y - dpadGeom.cy;
+    return dx * dx + dy * dy <= dpadGeom.rHit * dpadGeom.rHit;
+  }
+
+  function dpadMask(x, y) {
+    if (!inDpad(x, y)) return 0;
+    var dx = x - dpadGeom.cx, dy = y - dpadGeom.cy;
+    if (dx * dx + dy * dy < dpadGeom.rDead * dpadGeom.rDead) return 0;
+    // atan2 takes -dy because screen y grows downward and the sector table
+    // is written the way a compass reads.
+    var sector = (Math.round(Math.atan2(-dy, dx) / (Math.PI / 4)) + 8) % 8;
+    if (sector !== lastSector) {
+      lastSector = sector;
+      dpadEl.style.setProperty('--dir', DPAD_DEG[sector] + 'deg');
+    }
+    return DPAD_SECTORS[sector];
+  }
+
+  // Nearest control wins. With slop margins the inflated targets touch each
+  // other — between A and B, and along the L/Select/Start/R row — and
+  // "whichever centre is closer" is the only tie-break that behaves the way
+  // a thumb expects. Distances are normalised by each control's own size so
+  // a big pad does not out-reach a small one that the finger is actually on.
+  function padAt(x, y) {
+    if (!geomOk) return 0;
+    var bestBit = 0, best = Infinity;
+    for (var i = 0; i < padButtons.length; i++) {
+      var p = padButtons[i];
+      var nx = (x - p.cx) / p.rx;
+      var ny = (y - p.cy) / p.ry;
+      var d = p.round ? Math.sqrt(nx * nx + ny * ny) : Math.max(Math.abs(nx), Math.abs(ny));
+      if (d <= 1 && d < best) { best = d; bestBit = p.bit; }
+    }
+    return bestBit;
+  }
+
+  function hitMask(x, y) {
+    var m = dpadMask(x, y);
+    return m ? m : padAt(x, y);
+  }
+
+  //--------------------------------------------------------------------
+  // Pointer bookkeeping
+  //
+  // pointerId -> { bits, x, y }: what that finger is holding, which may be 0
+  // for a finger that has slid off everything but is still down, and where it
+  // was when we last heard from it. Recomputing the union from this map
+  // (rather than adding and subtracting bits) is what lets two fingers hold
+  // the same button without one release clearing it.
+  //
+  // The coordinates are kept because a finger that has not moved can still
+  // stop being on the button it was holding: rotate the phone, enter
+  // fullscreen, turn the pads on or off, and every pad is somewhere else
+  // while every finger is exactly where it was. See reevaluate().
+  //--------------------------------------------------------------------
+  var pointers = Object.create(null);
+  var pointerCount = 0;
+
+  function syncTouch() {
+    var m = 0, n = 0;
+    for (var id in pointers) { m |= pointers[id].bits; n++; }
+    touchMask = m;
+    pointerCount = n;
+    for (var i = 0; i < padButtons.length; i++) {
+      padButtons[i].el.classList.toggle('down', (m & padButtons[i].bit) !== 0);
+    }
+    var dir = 0;
+    for (var j = 0; j < dpadSegs.length; j++) {
+      var on = (m & dpadSegs[j].bit) !== 0;
+      dpadSegs[j].el.classList.toggle('on', on);
+      if (on) dir = 1;
+    }
+    dpadEl.classList.toggle('on', !!dir);
+    // Landscape fades the whole overlay back until it is being used.
+    body.classList.toggle('touching', n > 0);
+    pushMask();
+  }
+
+  // Absent on desktop and on iOS, and some builds throw instead of returning
+  // false, so the whole thing is wrapped once here. Short: this fires on
+  // every button press in a platformer, and anything longer reads as a fault.
+  function buzz(ms) {
+    if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { /* ignore */ } }
+  }
+
+  // Everything that has to be certain no pad is left held. The pointer is
+  // handed back explicitly as well as forgotten: a capture we still hold on
+  // a pointer we have stopped tracking would keep sending us events for a
+  // finger nobody is watching.
+  function releaseAllTouch() {
+    var any = false;
+    for (var id in pointers) {
+      any = true;
+      try { touchLayer.releasePointerCapture(parseInt(id, 10)); } catch (e) { /* already gone */ }
+    }
+    pointers = Object.create(null);
+    if (any || touchMask) syncTouch();
+  }
+
+  shell.releaseInput = function () {
+    held = Object.create(null);
+    releaseAllTouch();
+    pushMask();
+  };
+
+  //--------------------------------------------------------------------
+  // Pointer handlers
+  //
+  // Listening on window, not on the overlay: touch input implicitly captures
+  // the pointer to whatever element took the pointerdown, so move/up events
+  // keep arriving from that element no matter where the finger has gone. We
+  // want the opposite — coordinates decide what is held — so we take the
+  // events wherever they bubble to and hit-test them ourselves.
+  //--------------------------------------------------------------------
+
+  function padsLive() {
+    // Mirrors the one CSS rule that shows the overlay. A pad that is not on
+    // the screen must not answer to a finger that is over where it used to be.
+    return touchOn &&
+           body.classList.contains('rom-ready') &&
+           !body.classList.contains('crashed') &&
+           !body.classList.contains('sheet-open');
+  }
+
+  function onPointerDown(e) {
+    if (!padsLive()) return;
+    if (!geomOk) measurePads();
+    var bits = hitMask(e.clientX, e.clientY);
+    // A thumb that lands in the D-pad's dead centre holds nothing yet, but it
+    // has to be tracked anyway or rolling out of the dead zone would never
+    // register. Anywhere else, no bits means the touch was not ours: leave it
+    // alone so the menu button and anything else on the page still works.
+    if (!bits && !inDpad(e.clientX, e.clientY)) return;
+
+    e.preventDefault();                        // no scroll, no zoom, no synthetic mouse event
+
+    // Capture to the overlay itself.
+    //
+    // Left alone, the browser implicitly captures the pointer to whichever
+    // element the finger landed on. That is fine right up until something
+    // restyles or removes that element mid-press — a rotation, the sheet
+    // opening, the crash panel arriving, the pads being switched off — at
+    // which point the matching pointerup is delivered to nothing at all and
+    // the button is held until the page is reloaded. #touch outlives every
+    // one of those, and lostpointercapture below turns the remaining case
+    // (it gets hidden too) into a clean release rather than a stuck button.
+    try { touchLayer.setPointerCapture(e.pointerId); } catch (err) { /* not fatal */ }
+
+    pointers[e.pointerId] = { bits: bits, x: e.clientX, y: e.clientY };
+    if (bits) buzz(8);
+    syncTouch();
+  }
+
+  function onPointerMove(e) {
+    var p = pointers[e.pointerId];
+    if (!p) return;
+    e.preventDefault();
+    p.x = e.clientX;
+    p.y = e.clientY;
+    var bits = hitMask(e.clientX, e.clientY);
+    if (bits === p.bits) return;
+    if (bits && !p.bits) buzz(8);               // re-entry only; not while rolling the D-pad
+    p.bits = bits;
+    syncTouch();
+  }
+
+  function releasePointer(id) {
+    if (!(id in pointers)) return;
+    delete pointers[id];
+    syncTouch();
+  }
+
+  function onPointerUp(e) {
+    if (!(e.pointerId in pointers)) return;
+    e.preventDefault();
+    releasePointer(e.pointerId);
+  }
+
+  window.addEventListener('pointerdown',   onPointerDown, { passive: false });
+  window.addEventListener('pointermove',   onPointerMove, { passive: false });
+  window.addEventListener('pointerup',     onPointerUp,   { passive: false });
+  window.addEventListener('pointercancel', onPointerUp,   { passive: false });
+
+  // Fires when the capture goes away for any reason we did not ask for —
+  // notably the overlay itself being hidden with a finger still down.
+  touchLayer.addEventListener('lostpointercapture', function (e) {
+    releasePointer(e.pointerId);
+  });
+
+  //--------------------------------------------------------------------
+  // The other ways a finger can vanish.
+  //
+  // A phone does not always send pointerup. Backgrounding the app, the OS
+  // file chooser, a notification shade pulled down, a call arriving, the
+  // task switcher: all of these can take the page away between a pointerdown
+  // and its pointerup, and none of them reliably fires window blur on
+  // mobile. Anything that leaves the page in the background releases
+  // everything — the alternative is Kirby walking left for eternity.
+  //--------------------------------------------------------------------
+  //--------------------------------------------------------------------
+  // iOS: Touch Events, as well as Pointer Events.
+  //
+  // Everything above is Pointer Events, which is the right API and works
+  // everywhere else. On iOS Safari it is not sufficient, for two separate
+  // reasons, and the symptom of both is the same: a control that reads as
+  // held forever with no way to release it but reloading the page.
+  //
+  // 1. preventDefault() on pointerdown does not stop iOS's own gesture
+  //    recognisers. The callout, the selection loupe -- the magnifying glass
+  //    a double-tap-and-hold produces -- and double-tap zoom are decided at
+  //    the Touch Events layer, and a touchstart listener that calls
+  //    preventDefault() is what suppresses them. CSS gets most of the way
+  //    (touch-action: none, -webkit-touch-callout: none, user-select: none)
+  //    but not all of it.
+  //
+  // 2. Once a recogniser does take the touch, Safari can simply stop
+  //    delivering pointer events for it -- no pointerup, and no
+  //    pointercancel either. Every release path above is waiting for an
+  //    event that is never going to arrive, which is why the button stays
+  //    down until the page is reloaded.
+  //
+  // Preventing default on touchstart does not suppress pointer events; it
+  // suppresses the compatibility mouse events and the browser's own gesture
+  // handling, which is exactly what is wanted.
+  //--------------------------------------------------------------------
+  function blockTouchDefault(e) {
+    if (overStage(e.target)) e.preventDefault();
+  }
+  document.addEventListener('touchstart', blockTouchDefault, { passive: false });
+  document.addEventListener('touchmove',  blockTouchDefault, { passive: false });
+
+  // The backstop, and the part that actually unsticks a stuck control.
+  //
+  // TouchEvent.touches is every finger currently on the screen, for the whole
+  // document. When it reaches zero there is nothing touching the glass, so
+  // nothing can legitimately still be held -- whatever pointer events did or
+  // did not arrive. Releasing here cannot produce a false positive, and it
+  // gives the player a way out that needs no instructions: touch the screen
+  // once and let go, and everything clears.
+  //
+  // Keyboard state is deliberately untouched -- releaseAllTouch(), not
+  // shell.releaseInput() -- so a stray tap on a device with both does not
+  // drop a key someone is holding.
+  // TouchEvent.touches is the authority on what is actually on the glass, so
+  // use it to *remove* tracked pointers -- never to add one. Pruning can only
+  // clear a control, so a mistake here cannot invent a press.
+  //
+  // Two levels, because the reported failure is two fingers at once (a
+  // direction plus A or B, tapped quickly) leaving the direction stuck. That
+  // is a pointerup arriving with an id that no longer matches the pointerdown
+  // that started it -- iOS is known to do this under rapid multi-touch -- and
+  // no amount of id-matched bookkeeping recovers from it. Positions do.
+  //
+  // The tolerance is loose on purpose: a finger can travel between the last
+  // pointermove we saw and this touch event. If a stale entry happens to sit
+  // near a live finger it survives, but it is then holding the same region
+  // that finger is holding anyway, so nothing is visibly wrong.
+  var STALE_RADIUS = 60;
+
+  function reconcileTouches(e) {
+    if (!e.touches) return;
+    if (e.touches.length === 0) { releaseAllTouch(); return; }
+
+    var dropped = false;
+    for (var id in pointers) {
+      var p = pointers[id], live = false;
+      for (var i = 0; i < e.touches.length; i++) {
+        var t = e.touches[i];
+        if (Math.abs(t.clientX - p.x) <= STALE_RADIUS
+         && Math.abs(t.clientY - p.y) <= STALE_RADIUS) { live = true; break; }
+      }
+      if (live) continue;
+      delete pointers[id];
+      try { touchLayer.releasePointerCapture(parseInt(id, 10)); } catch (err) { /* gone */ }
+      dropped = true;
+    }
+    if (dropped) syncTouch();
+  }
+  window.addEventListener('touchstart',  reconcileTouches, { passive: true });
+  window.addEventListener('touchmove',   reconcileTouches, { passive: true });
+  window.addEventListener('touchend',    reconcileTouches, { passive: true });
+  window.addEventListener('touchcancel', reconcileTouches, { passive: true });
+
+  window.addEventListener('blur', function () { shell.releaseInput(); });
+  window.addEventListener('pagehide', function () { shell.releaseInput(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) shell.releaseInput();
+  });
+  // Rotation deliberately does *not* release: fitScreen() re-measures and
+  // reevaluate() works out what each finger is now on, so a thumb that is
+  // still over the D-pad after the phone turns keeps walking.
+
+  //--------------------------------------------------------------------
+  // Browser gestures we do not want anywhere near the game.
+  //--------------------------------------------------------------------
+
+  function overStage(node) {
+    while (node && node.nodeType === 1) {
+      // Two panels sit *inside* the stage and are ordinary page UI rather
+      // than part of the picture: the ROM curtain and the crash report.
+      // Checked before the stage itself, because they are descendants of it.
+      //
+      // Everything blockTouchDefault() exists to suppress is something they
+      // need. preventDefault() on touchstart takes the selection gesture,
+      // the scroll, and -- the one that made this a bug report -- the
+      // synthesised click, so on iOS the crash panel's own Copy and Reload
+      // buttons received nothing at all, and the report could be neither
+      // scrolled nor highlighted. Both panels are only ever up when there is
+      // no game running under them, so nothing here can strand a held pad.
+      if (node.id === 'crash' || node.id === 'curtain') return false;
+      if (node.id === 'touch' || node.id === 'screen-wrap') return true;
+      node = node.parentNode;
+    }
+    return false;
+  }
+
+  // A long press on a pad otherwise raises the selection/callout menu, and a
+  // long press on the canvas offers to save the picture.
+  document.addEventListener('contextmenu', function (e) {
+    if (overStage(e.target)) e.preventDefault();
+  });
+
+  // WebKit honours neither user-scalable=no nor, for pinch, touch-action, so
+  // these non-standard gesture events are the only way to keep two fingers on
+  // the D-pad and A from zooming the page out from under them. Scoped to the
+  // stage so the sheet's text stays pinchable.
+  // The first user gesture, forwarded once so audio can start.  Browsers
+  // refuse to open an AudioContext before one.
+  //
+  // Capture phase, and pointerdown rather than click: on a phone the first
+  // gesture is almost always a finger landing on a pad, onPointerDown calls
+  // preventDefault() for those, and taps on the pads never produce a useful
+  // click target.  A capture-phase listener is guaranteed to see it first.
+  function firstGesture() {
+    window.removeEventListener('pointerdown', firstGesture, true);
+    window.removeEventListener('keydown', firstGesture, true);
+    try {
+      if (Module.portUserGesture) Module.portUserGesture();
+    } catch (e) { /* audio is optional; never break input over it */ }
+  }
+  window.addEventListener('pointerdown', firstGesture, true);
+  window.addEventListener('keydown', firstGesture, true);
+
+  function blockGesture(e) { if (overStage(e.target)) e.preventDefault(); }
+  document.addEventListener('gesturestart',  blockGesture, { passive: false });
+  document.addEventListener('gesturechange', blockGesture, { passive: false });
+  document.addEventListener('dblclick', function (e) {
+    if (overStage(e.target)) e.preventDefault();
+  }, { passive: false });
+
+  //--------------------------------------------------------------------
+  // Showing and hiding the pads, and the two page layouts
+  //--------------------------------------------------------------------
+
+  var LS_TOUCH_KEY = 'katam.touchControls';
+  var touchOn = false;
+
+  // Immersive: the picture takes the window and the page's own controls go
+  // into a sheet that is closed until asked for.
+  //
+  // This is the structural half of the fix for taps falling through the pads
+  // onto the page. It used to be that in landscape the bar — the file picker
+  // label, five buttons and a URL field — sat directly underneath the pads,
+  // live and hit-testable, because the overlay is pointer-events:none
+  // everywhere except on a pad. Every tap that missed a pad by a few pixels
+  // landed on a button instead, and the worst of them opened the OS file
+  // chooser, which takes the page away mid-press and is exactly how a
+  // direction ends up held forever. Now there is simply nothing under there.
+  var mqCompact = window.matchMedia('(pointer: coarse), (max-width: 900px)');
+
+  function syncMode() {
+    var immersive = touchOn || mqCompact.matches;
+    body.classList.toggle('immersive', immersive);
+    if (!immersive) setSheet(false);           // the sheet is a small-screen idea
+    shell.refit();
+  }
+
+  function sheetOpen() { return body.classList.contains('sheet-open'); }
+
+  function setSheet(open) {
+    open = !!open;
+    if (open === sheetOpen()) return;
+    body.classList.toggle('sheet-open', open);
+    menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    // The pads are hidden while the sheet is up; a finger on one at that
+    // moment must not take its button with it.
+    if (open) releaseAllTouch();
+    // Re-measure once the sheet has finished sliding: until then the pads are
+    // display:none and measure as nothing.
+    setTimeout(measurePads, 300);
+  }
+
+  menuBtn.addEventListener('click', function () { setSheet(!sheetOpen()); });
+  sheetClose.addEventListener('click', function () { setSheet(false); });
+  scrimEl.addEventListener('click', function () { setSheet(false); });
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && sheetOpen()) { e.preventDefault(); setSheet(false); }
+  });
+
+  function setTouch(on, remember) {
+    touchOn = !!on;
+    body.classList.toggle('touch-on', touchOn);
+    toggleBtn.textContent = 'Touch controls: ' + (touchOn ? 'on' : 'off');
+    toggleBtn.setAttribute('aria-pressed', touchOn ? 'true' : 'false');
+    if (!touchOn) releaseAllTouch();           // never leave a pad stuck down
+    if (remember) lsSet(LS_TOUCH_KEY, touchOn ? '1' : '0');
+    syncMode();                                // the reserved band changes the stage
+    setTimeout(measurePads, 0);                // after the layout settles
+  }
+
+  function touchWanted() {
+    var saved = lsGet(LS_TOUCH_KEY);
+    if (saved === '1' || saved === '0') return saved === '1';
+    // A coarse pointer means fingers; the width test catches the small
+    // screens whose browser insists it has a mouse anyway.
+    var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    return !!coarse || window.innerWidth < 820;
+  }
+
+  toggleBtn.addEventListener('click', function () { setTouch(!touchOn, true); });
+
+  if (mqCompact.addEventListener) mqCompact.addEventListener('change', syncMode);
+  else if (mqCompact.addListener) mqCompact.addListener(syncMode);
+
+  //--------------------------------------------------------------------
+  // Fullscreen
+  //
+  // Browser chrome costs a phone a third of its screen. The whole document
+  // goes fullscreen rather than the canvas alone, so the pads come with it.
+  //--------------------------------------------------------------------
+  var fsRoot = document.documentElement;
+
+  function fsActive() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  function syncFs() {
+    fsBtn.textContent = fsActive() ? 'Exit fullscreen' : 'Fullscreen';
+    // Entering fullscreen moves every pad; leaving it moves them back.
+    releaseAllTouch();
+    shell.refit();
+  }
+
+  fsBtn.addEventListener('click', function () {
+    setSheet(false);                           // nobody wants the menu over a fullscreen game
+    if (fsActive()) {
+      var exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) exit.call(document);
+      return;
+    }
+    // iOS Safari only ever shipped the prefixed form, and on iPhone (as
+    // opposed to iPad) it is missing from everything but <video> — so say so,
+    // and point at the one thing that does work there.
+    var req = fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen;
+    if (!req) {
+      log('this browser will not let the page go fullscreen. On iPhone, use ' +
+          'Share → Add to Home Screen and launch it from there instead.', 'warn');
+      return;
+    }
+    var r = req.call(fsRoot);
+    if (r && r['catch']) r['catch'](function (e) { log('fullscreen refused: ' + reason(e), 'warn'); });
+  });
+
+  document.addEventListener('fullscreenchange', syncFs);
+  document.addEventListener('webkitfullscreenchange', syncFs);
+
+  setTouch(touchWanted(), false);
+  syncMode();
+  syncFs();
+
+  log('ready — this port needs your own Kirby & The Amazing Mirror ROM.');
+  initRom();
+})();
+</script>
+
+<script>
+//======================================================================
+// Save data.
+//
+// The game writes its file into the 64 KiB of cartridge SRAM the port
+// reserves inside wasm linear memory, and that memory dies with the tab.
+// This block gives it somewhere to live: one record per ROM, in the same
+// IndexedDB database that already remembers the ROM itself.
+//
+// Three questions, and where each is answered:
+//
+//   *When to write.* platform/sram.c calls Module.portSramDirty() from the
+//   one function every save in the game passes through, so a change is
+//   noticed when it happens rather than discovered later. Debounced,
+//   because a single in-game save is a dozen of those calls inside a few
+//   milliseconds — and re-checked on a slow timer as a backstop.
+//
+//   *Which save.* Keyed by the ROM. A player who loads a different game
+//   must neither inherit this one's file nor overwrite it.
+//
+//   *When to read it back.* Not from here. The C side asks for the bytes
+//   the first time the game touches save memory; the long note at the top
+//   of platform/sram.c explains why that is the only safe moment.
+//
+// Placed after the ROM block because it uses the IndexedDB helpers that
+// block exposes. Nothing here runs before that: every path that reaches
+// shell.saveForRom starts from a database or network event, and the
+// default in Module._shell keeps even a hypothetical early call harmless.
+//======================================================================
+(function () {
+  var shell = Module._shell;
+  var log   = shell.log;
+
+  // Save memory, at the address the port reserves for it. A literal, like
+  // the ROM base and the IWRAM globals above, and for the same reason: the
+  // GBA map is reserved inside wasm linear memory at fixed addresses, so
+  // there is no exported symbol for the page to look up. Relocated from the
+  // hardware's 0x0E000000 by tools/portify.py — GBA_SRAM_BASE in
+  // platform/port/port.h is the definition this must agree with.
+  var SRAM_BASE = 0x09000000;
+  var SRAM_SIZE = 0x10000;               // 64 KiB — exactly a GBA .sav file
+
+  // Long enough that one in-game save is one write; short enough that a tab
+  // killed without warning loses nothing the player would notice.
+  var WRITE_DELAY_MS = 600;
+
+  // The backstop scan. src/save.c is the only thing in the game that touches
+  // save memory today, and it goes through the SRAM library, so the dirty
+  // hook cannot miss a write. This is for the day that stops being true —
+  // a DMA into the region, a future decompiled routine writing it directly.
+  // 64 KiB every five seconds is a rounding error next to one frame of the
+  // scanline renderer, and it is skipped entirely while the tab is hidden.
+  var SCAN_MS = 5000;
+
+  var exportBtn = document.getElementById('saveexport');
+  var importEl  = document.getElementById('savefile');
+  var deleteBtn = document.getElementById('saveforget');
+  var infoEl    = document.getElementById('saveinfo');
+
+  var romKey   = '';        // identity of the ROM now running; '' until there is one
+  var romLabel = '';        // ...and something human-readable about it
+  var baseName = 'katam';   // what an exported file gets called
+
+  var pending  = null;      // stored bytes, waiting for the C side to ask for them
+  var stored   = false;     // is there a record for this ROM right now?
+  var armed    = false;     // has the C side told us what save memory holds?
+  var stopped  = false;     // the player deleted it — do not write it back
+  var broken   = false;     // storage is unusable; say so once, not every time
+  var scanNoted = false;
+
+  var timer    = 0;
+  var writing  = false;
+  var queued   = false;
+  var savedSum = 0;         // checksum of what storage holds
+  var savedAt  = 0;
+
+  function reason(e) { return (e && e.message) || String(e || 'unknown error'); }
+
+  // Null whenever save memory is not addressable — before the runtime is up,
+  // and after a growth would have detached the view (the port builds with
+  // ALLOW_MEMORY_GROWTH=0, so this is belt and braces).
+  function heap() {
+    try {
+      var h = (typeof Module !== 'undefined') && Module.HEAPU8;
+      return (h && h.length >= SRAM_BASE + SRAM_SIZE) ? h : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // FNV-1a over the region. Never compared against anything but another run
+  // of itself, so all that matters is that it is cheap and that a changed
+  // byte changes it.
+  function sum() {
+    var h = heap();
+    if (!h) return 0;
+    var v = 0x811c9dc5;
+    for (var i = SRAM_BASE, end = SRAM_BASE + SRAM_SIZE; i < end; i++) {
+      v = Math.imul(v ^ h[i], 16777619);
+    }
+    return v >>> 0;
+  }
+
+  // A copy, not a view: what goes into IndexedDB must not be a window onto
+  // memory the game is still writing.
+  function snapshot() {
+    var h = heap();
+    return h ? new Uint8Array(h.subarray(SRAM_BASE, SRAM_BASE + SRAM_SIZE)) : null;
+  }
+
+  //--------------------------------------------------------------------
+  // Which ROM is this?
+  //
+  // The cartridge header carries a 12-byte title at 0xA0, a four-letter game
+  // code at 0xAC and a version at 0xBC. That is nearly enough — but every
+  // dump of this game shares all three, and a translation patch or a ROM hack
+  // is emphatically a different game as far as a save file is concerned. So
+  // the key is the header *and* a hash of the whole image. Two FNV-1a
+  // accumulators over 16 MiB cost about 20 ms, once, while the ROM is being
+  // mapped and the player is already waiting.
+  //--------------------------------------------------------------------
+
+  function hex8(v) {
+    var s = (v >>> 0).toString(16);
+    while (s.length < 8) s = '0' + s;
+    return s;
+  }
+
+  // Header fields are fixed-width and space- or NUL-padded; anything that is
+  // not printable ASCII is not part of the name.
+  function ascii(bytes, from, to) {
+    var s = '';
+    for (var i = from; i < to && i < bytes.length; i++) {
+      var c = bytes[i];
+      if (c >= 0x20 && c < 0x7f) s += String.fromCharCode(c);
+    }
+    return s.replace(/\s+$/, '');
+  }
+
+  function identify(bytes) {
+    var a = 0x811c9dc5, b = 0x84222325;
+    for (var i = 0; i < bytes.length; i++) {
+      var v = bytes[i];
+      a = Math.imul(a ^ v, 16777619);
+      b = Math.imul(b ^ v, 2166136261);
+    }
+    var code = ascii(bytes, 0xAC, 0xB0) || '????';
+    return {
+      key:   code + '-' + (bytes.length > 0xBC ? bytes[0xBC] : 0) + '-' +
+             bytes.length.toString(16) + '-' + hex8(a) + hex8(b),
+      title: ascii(bytes, 0xA0, 0xAC),
+      code:  code
+    };
+  }
+
+  //--------------------------------------------------------------------
+  // The readout
+  //--------------------------------------------------------------------
+
+  function ago(t) {
+    var s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 60)    return 'just now';
+    if (s < 3600)  return Math.round(s / 60) + ' min ago';
+    if (s < 86400) return Math.round(s / 3600) + ' h ago';
+    return Math.round(s / 86400) + ' d ago';
+  }
+
+  function syncUi() {
+    exportBtn.disabled = !romKey;
+    deleteBtn.disabled = !stored;
+    infoEl.textContent =
+      !romKey ? 'no ROM loaded'
+      : broken  ? 'not kept — this browser has no storage for it'
+      : stopped ? 'deleted — nothing more is written until you reload'
+      : stored  ? 'kept in this browser' + (savedAt ? ' · ' + ago(savedAt) : '')
+      : 'nothing saved yet';
+  }
+
+  //--------------------------------------------------------------------
+  // Writing
+  //--------------------------------------------------------------------
+
+  function storeSave(bytes, checksum) {
+    return shell.idb.put(shell.idb.saveStore, romKey, {
+      bytes: bytes,
+      key:   romKey,
+      rom:   romLabel,
+      size:  bytes.length,
+      saved: Date.now()
+    }).then(function () {
+      stored   = true;
+      savedSum = checksum;
+      savedAt  = Date.now();
+      syncUi();
+      return true;
+    }, function (e) {
+      // Quota exhausted, private browsing, a database another tab is
+      // upgrading. The game is unaffected — the save is in memory, and the
+      // export button still produces a file — so this warns once and then
+      // stays out of the way.
+      if (!broken) {
+        broken = true;
+        log('your save cannot be kept in this browser (' + reason(e) + '). The game is ' +
+            'unaffected, but it will be lost when this tab closes — use "Export save…" ' +
+            'to keep a copy.', 'warn');
+      }
+      syncUi();
+      return false;
+    });
+  }
+
+  function flush() {
+    if (timer) { clearTimeout(timer); timer = 0; }
+    if (!armed || stopped || !romKey) return;
+    // One transaction at a time. A second in-game save landing mid-write is
+    // remembered rather than dropped, and runs once this one has finished.
+    if (writing) { queued = true; return; }
+
+    var now = sum();
+    if (now === savedSum) return;      // nothing has changed since storage last agreed
+
+    var bytes = snapshot();
+    if (!bytes) return;
+
+    writing = true;
+    storeSave(bytes, now).then(function () {
+      writing = false;
+      if (queued) { queued = false; flush(); }
+    });
+  }
+
+  function schedule() {
+    if (!armed || stopped || timer) return;
+    timer = setTimeout(function () { timer = 0; flush(); }, WRITE_DELAY_MS);
+  }
+
+  //--------------------------------------------------------------------
+  // The two hooks platform/sram.c calls
+  //--------------------------------------------------------------------
+
+  // Called once, synchronously, from the first save-memory access the game
+  // makes. Everything about the restore has to happen inside this call: by
+  // the time it returns the game is already reading the bytes.
+  Module.portSramRestore = function (ptr, size) {
+    armed = true;
+    var applied = false;
+    var h = heap();
+
+    if (h && pending && pending.length) {
+      h.set(pending.subarray(0, Math.min(size, pending.length)), ptr);
+      applied = true;
+    }
+    pending = null;
+
+    // Whatever is in save memory now is exactly what storage holds — or, if
+    // there was nothing to restore, the zeroed region PortMemInit left. Either
+    // way it is the baseline every later comparison is made against, and
+    // taking it here is what stops an empty region being written over a
+    // perfectly good stored save.
+    savedSum = sum();
+    syncUi();
+    return applied;
+  };
+
+  Module.portSramDirty = function () { schedule(); };
+
+  //--------------------------------------------------------------------
+  // Backstops
+  //--------------------------------------------------------------------
+
+  setInterval(function () {
+    // `broken` is in here so a browser that cannot store anything does not
+    // checksum and copy 64 KiB every five seconds for the rest of the
+    // session, retrying a write that has already been reported as impossible.
+    // A real change still tries again: the dirty hook and pagehide both go
+    // straight to flush().
+    if (!armed || stopped || broken || timer || writing || document.hidden) return;
+    if (sum() === savedSum) return;
+    if (!scanNoted) {
+      scanNoted = true;
+      log('save memory changed without going through the SRAM library — ' +
+          'writing it out anyway.', 'warn');
+    }
+    flush();
+  }, SCAN_MS);
+
+  // A tab going away. `beforeunload` is deliberately not used: it is
+  // unreliable on iOS and never fires at all when the OS kills a backgrounded
+  // tab. These two only narrow the gap — the real defence is that the write
+  // above has already happened within WRITE_DELAY_MS of the change.
+  //
+  // Neither can wait for IndexedDB to finish, so a write started here may not
+  // land. That is the reason the debounce is short rather than clever.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) flush();
+  });
+  window.addEventListener('pagehide', function () { flush(); });
+
+  //--------------------------------------------------------------------
+  // The player's own copy
+  //--------------------------------------------------------------------
+
+  function download(bytes, filename) {
+    // A blob URL: created here, revoked here, never fetched from anywhere.
+    // Nothing on this page makes an external request and this is no exception.
+    var url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    // Revoking in the same turn cancels the download it just started on some
+    // browsers, so the URL is given time to be used.
+    setTimeout(function () { URL.revokeObjectURL(url); }, 20000);
+  }
+
+  exportBtn.addEventListener('click', function () {
+    // Live memory once the game has touched save memory, because that is the
+    // truth; the stored record before then, because that is all there is.
+    var bytes = armed ? snapshot() : pending;
+    if (!bytes) {
+      log('there is no save to export yet — the game has not written one and ' +
+          'none is stored for this ROM.', 'warn');
+      return;
+    }
+    download(bytes, baseName + '.sav');
+    log('exported ' + bytes.length + ' bytes to ' + baseName + '.sav — a plain SRAM ' +
+        'image, the same format an emulator reads.', 'ok');
+  });
+
+  function applyImport(bytes, name) {
+    stopped = false;
+
+    if (armed && heap()) {
+      // The game is running and has read save memory at least once. Nothing
+      // caches the SRAM image, so overwriting it is safe — but the menus the
+      // game has already built from the old contents are not rebuilt until it
+      // goes back and reads again, so say what to do.
+      heap().set(bytes, SRAM_BASE);
+      log('save imported from ' + name + '. Reload the page — or return to the ' +
+          'file-select screen — for the game to read it.', 'ok');
+      // Through flush() rather than storing directly, so an in-flight write
+      // from a save the game made a moment ago cannot land on top of this one.
+      flush();
+    } else {
+      // Nothing is armed, so no flush can be racing us.
+      pending = bytes;
+      log('save imported from ' + name + ' — the game will read it when it starts.', 'ok');
+      storeSave(bytes, 0);
+    }
+  }
+
+  importEl.addEventListener('change', function (e) {
+    var file = e.target.files[0];
+    e.target.value = '';                       // allow re-picking the same file
+    if (!file) return;
+    if (!romKey) {
+      log('load a ROM first: a save file belongs to a particular game, and ' +
+          'until there is one there is nothing to attach it to.', 'err');
+      return;
+    }
+
+    file.arrayBuffer().then(function (buf) {
+      var src = new Uint8Array(buf);
+      if (!src.length) { log(file.name + ' is empty.', 'err'); return; }
+      if (src.length > SRAM_SIZE) {
+        log(file.name + ' is ' + src.length + ' bytes; save memory is ' + SRAM_SIZE +
+            '. Using the first ' + SRAM_SIZE + ' bytes.', 'warn');
+      } else if (src.length < SRAM_SIZE) {
+        log(file.name + ' is ' + src.length + ' bytes, short of the ' + SRAM_SIZE +
+            '-byte save memory. Loading it and zeroing the rest.', 'warn');
+      }
+      // Always exactly the size of the region: a short file left partly
+      // unwritten would mix two saves together, which is worse than either.
+      var bytes = new Uint8Array(SRAM_SIZE);
+      bytes.set(src.subarray(0, Math.min(src.length, SRAM_SIZE)));
+      applyImport(bytes, file.name);
+    }, function (err) {
+      log('could not read ' + file.name + ': ' + reason(err), 'err');
+    });
+  });
+
+  deleteBtn.addEventListener('click', function () {
+    if (!romKey) return;
+    deleteBtn.disabled = true;
+    shell.idb.del(shell.idb.saveStore, romKey).then(function () {
+      stored  = false;
+      savedAt = 0;
+      // And stop writing. Deleting a file that the next in-game save would put
+      // straight back is not deleting it, and this matches what "Forget stored
+      // ROM" does: what you asked to be rid of stays gone until you come back.
+      stopped = true;
+      if (timer) { clearTimeout(timer); timer = 0; }
+      syncUi();
+      log('stored save deleted. Nothing more is written until you reload the page.', 'ok');
+    }, function (e) {
+      syncUi();
+      log('could not delete the stored save: ' + reason(e), 'err');
+    });
+  });
+
+  //--------------------------------------------------------------------
+  // Called by the ROM loader, once the bytes are mapped and before the game
+  // is let go. Resolves whatever happens.
+  //--------------------------------------------------------------------
+
+  // Write immediately rather than waiting for the debounce. Used by the crash
+  // handler, where the game is dead and the player is about to reload.
+  shell.flushSave = function () { flush(); };
+
+  shell.saveForRom = function (bytes, name) {
+    var id;
+    try {
+      id = identify(bytes);
+    } catch (e) {
+      log('could not identify this ROM (' + reason(e) + ') — saves will not be kept ' +
+          'for it.', 'warn');
+      return Promise.resolve();
+    }
+
+    romKey   = id.key;
+    romLabel = id.title ? id.title + ' [' + id.code + ']' : id.code;
+    baseName = ((name || '').split(/[\\/]/).pop().split(/[?#]/)[0] || 'katam')
+               .replace(/\.(gba|agb|bin)$/i, '') || 'katam';
+    syncUi();
+
+    return shell.idb.get(shell.idb.saveStore, romKey).then(function (rec) {
+      if (rec && rec.bytes && rec.bytes.length) {
+        pending = new Uint8Array(rec.bytes);
+        stored  = true;
+        savedAt = rec.saved || 0;
+        log('save found for this ROM (' + romLabel + ')' +
+            (savedAt ? ', last written ' + ago(savedAt) : '') +
+            ' — the game will see it.', 'ok');
+      } else {
+        stored = false;
+        log('no save stored for this ROM yet — one is kept as soon as the game writes it.');
+      }
+      syncUi();
+    }, function (e) {
+      // The ROM block reports its own storage failure; this one is about the
+      // save, and it is the more expensive of the two to be quiet about.
+      broken = true;
+      stored = false;
+      log('saves cannot be kept in this browser (' + reason(e) + ') — progress will last ' +
+          'only as long as this tab stays open. "Export save…" still gives you a file.', 'warn');
+      syncUi();
+    });
+  };
+
+  syncUi();
+})();
+</script>
+
+<script>
+//======================================================================
+// Multiplayer
+//
+// The link cable is a transport-agnostic seam in the port -- see
+// platform/port/mp.h and docs/MULTIPLAYER.md. This block is the page's half
+// of it: a handful of named calls, in the same style as the save hooks above,
+// so nothing here has to know a wasm export name.
+//
+// Two ways in.
+//
+//   katamMultiplayer.loopback(n)  attaches the port's own same-process
+//                                 transport: n units on one cable, n-1 of
+//                                 them synthetic. No network, nothing to
+//                                 configure, and it is what proves the seam.
+//
+//   katamMultiplayer.attach(t)    attaches a transport written in JavaScript.
+//                                 `t` provides open/close/poll/exchange; the
+//                                 shapes are below and in mp.c.
+//
+// This is deliberately not wired to any button. The game cannot reach its own
+// link lobby yet -- that needs the MultiBoot probe, which is not implemented
+// (docs/MULTIPLAYER.md says exactly what is missing) -- so a control here
+// would promise something the game does not yet do. The API is here so that
+// whoever writes the transport does not also have to change the port.
+//======================================================================
+(function () {
+  'use strict';
+
+  function heap16() {
+    try { return Module.HEAPU8 ? new Uint16Array(Module.HEAPU8.buffer) : null; }
+    catch (e) { return null; }
+  }
+
+  window.katamMultiplayer = {
+    // n units on the cable, this one included. 2..4.
+    loopback: function (n) {
+      if (!Module._PortMpUseLoopback) return false;
+      return !!Module._PortMpUseLoopback(n || 2);
+    },
+
+    // Which slot this unit occupies on the loopback cable; 0 makes it the one
+    // that clocks the cable. Call before loopback().
+    loopbackSelfId: function (id) {
+      if (Module._PortMpLoopbackSelfId) Module._PortMpLoopbackSelfId(id | 0);
+    },
+
+    // A transport of your own.
+    //
+    //   open(players)     -> truthy to accept
+    //   close()
+    //   poll(linkPtr)     four bytes at linkPtr: up, selfId, players, error.
+    //                     Called once a frame, before that frame's transfers.
+    //                     A networked transport collects a frame of peer data
+    //                     here.
+    //   exchange(word, p) -> truthy if the transfer happened. Write four u16
+    //                     at p, one per slot, 0xFFFF for an empty one. Called
+    //                     up to 16 times a frame and has to answer at once, so
+    //                     serve it out of what poll() collected. Returning
+    //                     falsy stalls the cable for that slot, which is what
+    //                     a real cable does when a unit is late.
+    attach: function (transport, players) {
+      if (!Module._PortMpUseJs) return false;
+      Module.portMp = transport;
+      return !!Module._PortMpUseJs(players || 2);
+    },
+
+    detach: function () { if (Module._PortMpDetach) Module._PortMpDetach(); },
+
+    // What crossed, into the page log via Module.portDiag.
+    report: function () { if (Module._PortMpReport) Module._PortMpReport(); },
+
+    // Helpers for writing a transport in JS, so a page does not have to
+    // reimplement the little-endian pokes.
+    writeLink: function (ptr, up, selfId, players, error) {
+      var h = Module.HEAPU8;
+      if (!h) return;
+      h[ptr] = up ? 1 : 0;
+      h[ptr + 1] = selfId | 0;
+      h[ptr + 2] = players | 0;
+      h[ptr + 3] = error ? 1 : 0;
+    },
+    writeSlots: function (ptr, words) {
+      var h = heap16();
+      if (!h) return;
+      for (var i = 0; i < 4; i++)
+        h[(ptr >> 1) + i] = (words && words[i] !== undefined) ? words[i] : 0xFFFF;
+    },
+  };
+})();
+</script>
+
+{{{ SCRIPT }}}
+
+</body>
+</html>
