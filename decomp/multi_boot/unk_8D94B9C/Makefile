@@ -250,7 +250,7 @@ tidymodern:
 include graphics_file_rules.mk
 
 baserom.gba: ../../baserom.gba
-	@dd if=$< of=$@ skip=14240668 count=125548 iflag=skip_bytes,count_bytes status=none
+	@tail -c +14240669 $< | head -c 125548 > $@ || test -s $@
 
 %.s:   ;
 %.png: ;

@@ -224,7 +224,7 @@ baserom.gba: baserom.gba.lz
 	@$(GFX) $< $@
 
 baserom.gba.lz: $(ROOT_DIR)/baserom.gba
-	@dd if=$< of=$@ skip=14224668 count=16000 iflag=skip_bytes,count_bytes status=none
+	@tail -c +14224669 $< | head -c 16000 > $@ || test -s $@
 
 syms: $(SYM)
 
