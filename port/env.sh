@@ -12,4 +12,4 @@ export KATAM_DECOMP=$R/decomp EMSDK=$R/build/emsdk BUILD=$R/build/web
 export MAKEFLAGS=-j4
 mkdir -p "$TMPDIR"
 # The port's Makefile sets BUILD itself, so it has to be given on the command line.
-pmake() { make -C "$R/third_party/katam-port" BUILD="$BUILD" EMSDK="$EMSDK" KATAM_DECOMP="$KATAM_DECOMP" "$@"; }
+pmake() { make -C "$R/katam-port" BUILD="$BUILD" EMSDK="$EMSDK" KATAM_DECOMP="$KATAM_DECOMP" "$@"; }

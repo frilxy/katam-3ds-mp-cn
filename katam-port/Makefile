@@ -77,7 +77,7 @@ OBJDIR   := $(BUILD)/obj
 DBG_CFLAG := -g0
 endif
 
-INCLUDES := -I$(PORT_SRC)/include -I$(GENERATED) -Iplatform -I../../port
+INCLUDES := -I$(PORT_SRC)/include -I$(GENERATED) -Iplatform -I../port
 
 # The generated headers replace declarations that used to live in the game's
 # own headers, so they have to be in scope before anything else is parsed.
@@ -160,7 +160,7 @@ all: $(TARGET)
 sync:
 	@echo "  SYNC    $(KATAM_DECOMP)"
 	python3 tools/portify.py --decomp $(KATAM_DECOMP) --out $(PORT_SRC)
-	python3 ../../port/core/tools/thumb2c.py --decomp $(KATAM_DECOMP) --tree $(PORT_SRC) --out $(PORT_SRC)/src/port_asm.c
+	python3 ../port/core/tools/thumb2c.py --decomp $(KATAM_DECOMP) --tree $(PORT_SRC) --out $(PORT_SRC)/src/port_asm.c
 	python3 tools/gen_ram_symbols.py \
 	    --linker-script $(KATAM_DECOMP)/linker.ld \
 	    --tree $(PORT_SRC) --out $(GENERATED)/port/ram_symbols.h \
@@ -172,9 +172,9 @@ sync:
 	    --out-tables $(GENERATED)/rom_fn_tables.c \
 	    --map $(KATAM_DECOMP)/katam.map --elf $(KATAM_DECOMP)/katam.elf \
 	    --rom $(ROM)
-	python3 ../../port/core/tools/struct_rule.py $(PORT_SRC)
-	patch -d $(PORT_SRC) -p1 -s -F0 -V none < ../../port/patches/wide-rule.patch
-	patch -d $(PORT_SRC) -p1 -s -F0 -V none < ../../port/patches/paints.patch
+	python3 ../port/core/tools/struct_rule.py $(PORT_SRC)
+	patch -d $(PORT_SRC) -p1 -s -F0 -V none < ../port/patches/wide-rule.patch
+	patch -d $(PORT_SRC) -p1 -s -F0 -V none < ../port/patches/paints.patch
 
 # --- the GBA struct layout table ------------------------------------------
 # platform/port/gba_layout.h is committed: the size and every member offset of

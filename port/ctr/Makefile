@@ -10,7 +10,7 @@
 # Shared sources are compiled in place; nothing is copied.
 
 R     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
-PORT  := $(R)/third_party/katam-port
+PORT  := $(R)/katam-port
 DEC   := $(R)/decomp
 WEB   := $(R)/build/web
 HERE  := $(R)/port/ctr

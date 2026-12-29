@@ -6,7 +6,7 @@
 R := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
 WEB := $(R)/build/web
 OBJ := $(WEB)/obj
-PORT := $(R)/third_party/katam-port
+PORT := $(R)/katam-port
 O := $(R)/build/core
 MAKEFLAGS += -j4
 export TMPDIR := $(R)/tmp/core

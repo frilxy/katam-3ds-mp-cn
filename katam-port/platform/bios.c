@@ -15,7 +15,7 @@
 #include "port/port.h"
 #include "gba/gba.h"
 #include "main.h"
-#include "../../../port/core/bios_math.c"
+#include "../../port/core/bios_math.c"
 
 /* C linkage for the 64-bit builds.
  *

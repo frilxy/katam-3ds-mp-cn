@@ -20,7 +20,7 @@ MAKEFLAGS += -j4
 SEEDS  ?= 20000
 FIRST  ?= 1
 FRAMES ?= $(wildcard $(T)/*.rec)
-KP     := $(R)/third_party/katam-port/platform
+KP     := $(R)/katam-port/platform
 # Called directly, not through /usr/bin, whose wrapper may update a cache outside this folder.
 CLT    := /Library/Developer/CommandLineTools
 CC     := $(CLT)/usr/bin/clang -isysroot $(CLT)/SDKs/MacOSX.sdk
