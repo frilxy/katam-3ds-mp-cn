@@ -75,58 +75,60 @@
 1809 wait lobby
 2009 shot lobby 13j_host
 2014 touch 238 210
-2022 wait local
-2042 B
-2050 wait multi
-2070 touch 160 129
-2078 wait main
-2098 touch 160 69
-2106 wait saves
-2129 A
-2138 wait game
-2288 shot game 12_play_single
-2293 touch 238 210
-2313 shot paused 13_leave_single
-2318 touch 82 210
-2326 wait saves
-2356 shot saves 13k_saves
-2361 X
-2362 wait edit
-2382 shot edit 23_edit
-2387 DOWN
-2395 DOWN
-2403 A
-2423 shot edit 24_delete
-2428 B
-2448 B
-2449 wait saves
-2459 B
-2460 wait main
-2520 touch 160 129
-2528 wait settings
-2548 shot settings 14_settings
-2553 touch 160 69
-2573 shot settings 15_picture
-2596 touch 160 129
-2631 shot settings 16_speed_test
-2636 touch 160 210
-2676 shot settings 16b_speed_result
-2681 touch 160 210
-2701 touch 160 99
-2709 wait link
-2729 shot link 17_link_off
-2734 touch 160 69
-2754 shot link 18_link_on
-2854 shot link 19_number
-2859 touch 82 210
-2879 shot link 20_link_connected
-2884 touch 160 84
-2892 wait forget
-2912 shot forget 21_forget
-2917 touch 238 210
-2925 wait link
-2945 B
-2965 B
-2973 wait main
-2993 shot main 22_main_end
-2998 touch 160 212
+2034 shot lobby 13j_leave_lobby
+2044 touch 95 147
+2052 wait local
+2072 B
+2080 wait multi
+2100 touch 160 129
+2108 wait main
+2128 touch 160 69
+2136 wait saves
+2159 A
+2168 wait game
+2318 shot game 12_play_single
+2323 touch 238 210
+2343 shot paused 13_leave_single
+2348 touch 82 210
+2356 wait saves
+2386 shot saves 13k_saves
+2391 X
+2392 wait edit
+2412 shot edit 23_edit
+2417 DOWN
+2425 DOWN
+2433 A
+2453 shot edit 24_delete
+2458 B
+2478 B
+2479 wait saves
+2489 B
+2490 wait main
+2550 touch 160 129
+2558 wait settings
+2578 shot settings 14_settings
+2583 touch 160 69
+2603 shot settings 15_picture
+2626 touch 160 129
+2661 shot settings 16_speed_test
+2666 touch 160 210
+2706 shot settings 16b_speed_result
+2711 touch 160 210
+2731 touch 160 99
+2739 wait link
+2759 shot link 17_link_off
+2764 touch 160 69
+2784 shot link 18_link_on
+2884 shot link 19_number
+2889 touch 82 210
+2909 shot link 20_link_connected
+2914 touch 160 84
+2922 wait forget
+2942 shot forget 21_forget
+2947 touch 238 210
+2955 wait link
+2975 B
+2995 B
+3003 wait main
+3023 shot main 22_main_end
+3028 touch 160 212
