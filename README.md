@@ -43,12 +43,27 @@ Find people to play with, or leave a suggestion: [discord.gg/RMhdr37mXd](https:/
   and is tested against it frame by frame.
 - **Old and New 3DS** play together. A New 3DS has the smoother picture online.
 
-## Play
+## Setup
 
-You need a 3DS with Luma3DS and your own dump of the USA version of the game.
+You need a 3DS with Luma3DS and your own dump of the **USA** version of the game.
 
-- Install, menus and buttons: [ctr/README.md](ctr/README.md)
-- Hosting a game over the internet: [server/README.md](server/README.md)
+1. Check your dump. Its SHA-1 is `274b102b6d940f46861a92b4e65f89a51815c12c`.
+2. Copy it to the SD card as `/3ds/katam/katam.gba`.
+3. Install the `.cia` with FBI and start it from the HOME Menu. If the ROM is missing or a different one, the
+   app says so.
+
+Sound, menus, buttons and multiplayer: [ctr/README.md](ctr/README.md).
+
+## Hosting a server
+
+Play over the internet needs a server that one of you runs on a computer. Local play needs none.
+
+1. Run `python3 katam_server.py` from [`server/`](server/). It needs Python 3.8 or newer and nothing else.
+2. Forward **UDP port 27885** on the host's router to that computer. The other players forward nothing.
+3. Give the others your public IP address. They type it on the 3DS under **Multiplayer**, **Internet**.
+
+If the host cannot forward a port, `katam_direct.py` connects two homes without it. Every step, also for
+Linux and rented servers: [server/README.md](server/README.md).
 
 ## Game data
 
