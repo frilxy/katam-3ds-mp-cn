@@ -672,12 +672,13 @@ static bool find_place(Box *b, int by, int count, int far) {
 }
 
 #define TAG_AIR 2 // pixels kept free left and right of a name
-static void draw_tag(int slot, int mid, int above, int below) { // rows just above and below of what it names
+static void draw_tag(int slot, int mid, int above, int below, bool low) { // rows just above and below of what it names; low: the lower of two rows of heads
     int w = m.tag_w[slot], x = mid - w / 2;
     if (!w) return;
     x = x < 2 ? 2 : x > 318 - w ? 318 - w : x;
     Box b = {x, 0, w, TAG_H};
-    for (int k = 0; k < 4; k++) {
+    b.y = below;
+    for (int k = low && find_place(&b, 1, busy_count, 2 * TAG_H) ? 4 : 0; k < 4; k++) { // low: right below, or else as everybody
         b.y = k % 2 ? below : above - TAG_H;
         if (find_place(&b, k % 2 ? 1 : -1, k < 2 ? busy_count : busy_signs, k < 2 ? 48 : WIN_H)) break;
     }
@@ -779,7 +780,7 @@ static void draw_area(void) {
         if (!show[s].on || show[s].arrow) continue;
         Box b = framed(known.kirby[s].index);
         Point p = to_screen(b.x + b.w / 2, b.y);
-        draw_tag(s, p.x, p.y - 4, p.y + b.h + 4);
+        draw_tag(s, p.x, p.y - 4, p.y + b.h + 4, s / 2 && shares_room(s)); // the lower row of heads: the name below the room
     }
 }
 
@@ -796,6 +797,13 @@ static bool world_head(int slot, Point *p) {
     return true;
 }
 
+static bool world_group(int slot) { // as in world_head(): several heads around one place
+    int n = 0;
+    Point q;
+    for (int o = 0; o < MAP_PLAYERS && together(); o++) n += known.kirby[o].area == known.kirby[slot].area && world_spot(o, &q);
+    return n > 1;
+}
+
 static void draw_world(void) {
     Point p;
     for (int n = 0; n <= MAP_PLAYERS; n++) {
@@ -807,7 +815,7 @@ static void draw_world(void) {
         if (world_head(s, &p)) keep_free(head_box(s, p));
     busy_signs = busy_count;
     for (int s = 0; s < MAP_PLAYERS; s++)
-        if (world_head(s, &p)) draw_tag(s, p.x, p.y - HAT_H, p.y + 1);
+        if (world_head(s, &p)) draw_tag(s, p.x, p.y - HAT_H, p.y + 1, s / 2 && world_group(s));
 }
 
 // Every head stands on the same line of its row, whatever it wears; text is level with the body.

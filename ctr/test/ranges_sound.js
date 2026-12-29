@@ -8,7 +8,9 @@ const [, , file, wasm, out] = process.argv;
 process.env.KATAM_ROM = path.resolve(file);
 process.env.KATAM_CORE = path.join(ROOT, 'build/game3ds/host');
 const { Core } = require(ROOT + '/port/core/tests/core.js');
-const ROM = 0x08000000, SIZE = 0x1000000, SOUNDS = 7, MUSIC = 12000, OTHER = 600; // blocks; the music goes round in less than half of it
+const ROM = 0x08000000, SIZE = 0x1000000, MUSIC = 12000, OTHER = 600; // blocks; the music goes round in less than half of it
+
+const SOUNDS = /typedef enum \{([^}]*)\} MenuSound;/.exec(fs.readFileSync(path.join(__dirname, '../source/app.h'), 'utf8'))[1].split(',').length - 1; // all of them, without MENU_SOUNDS
 
 function play(c, take) {
     const m = c.m, ptr = m._malloc(4);
