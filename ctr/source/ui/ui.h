@@ -37,7 +37,7 @@ typedef struct {
 } UiButton;
 typedef struct {
     bool present, cpu, local;
-    bool starts; // is the one who presses START
+    bool starts; // is the host, who presses START
     char tag[MAP_TAG_MAX + 1];
     int16_t ping_ms; // -1 = not known
     uint8_t colour;  // of the Kirby and the name, see name_colour()

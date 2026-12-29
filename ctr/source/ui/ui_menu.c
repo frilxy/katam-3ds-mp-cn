@@ -125,7 +125,7 @@ static void saves(UiView *v, const Menu *m) {
     v->first = m->first, v->total = 1 + m->list->count;
     save_text(v, menu_save(m, m->cursor), true);
     if (m->list->unreadable) SET(alert, "Can't read the SD card.");
-    else if (m->list->incomplete) SET(alert, "SD card full. Not all saves can be shown.");
+    else if (m->list->incomplete) SET(alert, "The SD card is full. Some saves are missing here.");
 }
 
 static void save_edit(UiView *v, const Menu *m) {
@@ -162,6 +162,7 @@ static void lobby(UiView *v, const Menu *m, const UiState *s) {
     button(v, 0, 'S', "Begin", !l->can_start || starting);
     button(v, 1, 'B', "Leave", false);
     button(v, 2, 'E', "Collection", !m->room || starting);
+    if (m->ask_leave) ui_ask(v, "Leave the lobby?", "This closes it for everyone.", "Yes", "No", m->ask_cursor);
 }
 
 static void settings(UiView *v, const UiState *s) {
@@ -256,16 +257,16 @@ void ui_over(UiView *v, const UiOver *o) {
     begin(v, UI_OVER, UI_ICON_NOTICE, "");
     ui_ask(v, LEAVE_QUESTION, leaving(o), "Yes", "No", o->cursor);
     v->ask = o->ask;
-    if (o->waiting < 0) SET(below, "Reconnecting...");
-    if (o->waiting > 0 && o->lobby) {
+    const bool say = o->notice && *o->notice; // that the game stands still is on the top screen, too
+    if (o->waiting < 0 && !say) SET(below, "Reconnecting...");
+    if (o->waiting > 0 && !say && o->lobby) {
         const int i = o->waiting - 1;
         SET(before, "Waiting for");
         SET(player[i].tag, "%s", o->lobby->player[i].tag);
         v->player[i].colour = o->lobby->player[i].colour;
         SET(news[i], "...");
     }
-    if (o->waiting) return;
-    if (!o->notice || !*o->notice) return;
+    if (!say) return;
     if (o->trouble) SET(alert, "%s", o->notice);
     else if (!o->dropped) SET(below, "%s", o->notice);
     for (int i = 0; i < APP_PLAYERS && o->dropped && o->lobby; i++) {

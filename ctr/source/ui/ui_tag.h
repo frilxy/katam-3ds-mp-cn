@@ -23,3 +23,8 @@ typedef struct {
 // Returns the number of quads, to be drawn in this order.
 #define TAG_QUADS 8
 int tag_layout(const TagHead head[4], bool enlarged, Rect view, Rect seen, MapQuad out[TAG_QUADS]);
+
+// While the game stands still, at the top of the picture: "Waiting for NAME...", or "Reconnecting..." with who = -1. The name
+// is the one of the last tag_set(). Returns the number of quads.
+#define TAG_WAITING_QUADS 3
+int tag_waiting(int who, Rect seen, MapQuad out[TAG_WAITING_QUADS]);

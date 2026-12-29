@@ -66,7 +66,7 @@ In the lobby, SELECT opens the Collection Room of the save that was picked. A sp
 in the game, until you close the app.
 
 Everyone needs the same version of this app and the same ROM.
-There is no HOME Menu and no sleep mode in multiplayer. Touch the door on the map to leave. If somebody leaves or drops out,
+There is no HOME Menu and no sleep mode in multiplayer, from the lobby on. Touch the door on the map to leave. If somebody leaves or drops out,
 the CPU takes over that Kirby, and its name changes to "CPU". If that was the player whose save it is, you can play on over the internet, but nothing is saved from then on.
 
 ## Buttons

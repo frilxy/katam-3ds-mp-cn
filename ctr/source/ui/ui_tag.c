@@ -9,9 +9,15 @@ static uint16_t *texels;
 static char shown[4][NAMETAG_MAX + 1];
 static uint8_t width[4][2], paint[4];
 
+enum { SAY_X = 152 }; // beside the large names, which are up to 133 wide
 static Box place(int slot, int large) {
-    return large ? (Box){0, 4 * ROW_SMALL + slot * ROW_LARGE, 160, ROW_LARGE} : (Box){0, slot * ROW_SMALL, 160, ROW_SMALL};
+    return large ? (Box){0, 4 * ROW_SMALL + slot * ROW_LARGE, SAY_X, ROW_LARGE} : (Box){0, slot * ROW_SMALL, 160, ROW_SMALL};
 }
+// While the game stands still: "Waiting for", the large name, "..." and "Reconnecting...", beside the names.
+enum { SAY_FOR, SAY_DOTS, SAY_OWN, SAYS };
+static const char *const say[SAYS] = {"Waiting for", "...", "Reconnecting..."};
+static uint8_t say_w[SAYS];
+static Box say_place(int i) { return (Box){SAY_X, 4 * ROW_SMALL + i * ROW_LARGE, TAG_TEX_W - SAY_X, ROW_LARGE}; }
 static Box pointer(int slot, bool up) { return (Box){200 + slot * 8, up * 8, POINT_W, POINT_H}; }
 
 static void dot(int x, int y, uint16_t c) {
@@ -53,6 +59,7 @@ void tag_init(uint16_t *t) {
     memset(width, 0, sizeof width);
     memset(paint, 0xFF, sizeof paint);
     for (int s = 0; s < 4; s++) draw_pointer(s);
+    for (int i = 0; i < SAYS; i++) say_w[i] = (uint8_t)(font_draw_to(dot, FONT_TEXT, say_place(i).x + 1, say_place(i).y + 1, say[i], RGB5(31, 31, 31), EDGE) + 2);
 }
 
 bool tag_set(const char *const tag[4], const uint8_t paints[4]) {
@@ -123,6 +130,23 @@ int tag_layout(const TagHead head[4], bool large, Rect view, Rect seen, MapQuad 
         Box b = place(s, large), p = pointer(s, t.under);
         out[n++] = (MapQuad){.x = (int16_t)t.tip, .y = (int16_t)t.tip_y, .w = POINT_W, .h = POINT_H, .u = (uint16_t)p.x, .v = (uint16_t)p.y};
         out[n++] = (MapQuad){.x = (int16_t)t.x, .y = (int16_t)moved, .w = (uint16_t)t.w, .h = (uint16_t)t.h, .u = (uint16_t)b.x, .v = (uint16_t)b.y};
+    }
+    return n;
+}
+
+int tag_waiting(int who, Rect seen, MapQuad out[TAG_WAITING_QUADS]) {
+    enum { DOWN = 12, SPACE_W = 3 }; // from the upper edge; of a space, beside the edges of the letters
+    const int part[TAG_WAITING_QUADS] = {who < 0 ? SAY_OWN : SAY_FOR, -1, SAY_DOTS};
+    int w[TAG_WAITING_QUADS], all = 0, n = who < 0 ? 1 : TAG_WAITING_QUADS;
+    if (who >= 4 || (who >= 0 && !width[who][1])) return 0;
+    for (int i = 0; i < n; i++) w[i] = part[i] < 0 ? width[who][1] : say_w[part[i]], all += w[i];
+    if (n > 1) all += SPACE_W - 1; // the dots stand as close to the name as in one word
+    int x = (int)(seen.x + (seen.w - (float)all) / 2), y = (int)seen.y + DOWN;
+    for (int i = 0; i < n; i++) {
+        const Box b = part[i] < 0 ? place(who, 1) : say_place(part[i]);
+        if (i == 2) x--;
+        out[i] = (MapQuad){.x = (int16_t)x, .y = (int16_t)y, .w = (uint16_t)w[i], .h = ROW_LARGE, .u = (uint16_t)b.x, .v = (uint16_t)b.y};
+        x += w[i] + (i ? 0 : SPACE_W);
     }
     return n;
 }

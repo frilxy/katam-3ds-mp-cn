@@ -35,7 +35,7 @@ const uint16_t *app_framebuffer(void) { return fb; }
 
 bool app_init(const AppInit *in, char *err, size_t err_size) {
     if (in->sram && in->sram_size != SRAM_SIZE) {
-        snprintf(err, err_size, "The save file has the wrong size.");
+        snprintf(err, err_size, "This save is damaged.");
         return false;
     }
     memset(&st, 0, sizeof st);

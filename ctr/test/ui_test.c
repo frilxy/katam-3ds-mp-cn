@@ -401,6 +401,35 @@ static void check_keys(void) {
 }
 
 static int free_h(void) { return view.button[2].label[0] ? BUTTON_TOP - GAP - BUTTON_H : BUTTON_TOP; } // above the buttons
+// "Waiting for NAME..." and "Reconnecting..." on the top screen: whole, in the middle, and spaced as one sentence.
+static void check_waiting(void) {
+    static uint16_t tex[TAG_TEX_W * TAG_TEX_H];
+    static const char *const name[] = {"Ann", "Mr. Yellow_9", "gjpqy-Lime", "WWWWWWWWWWWW"};
+    static const Rect seen[] = {{0, 0, 400, 240}, {20, 0, 360, 240}, {80, 40, 240, 160}};
+    tag_init(tex), tag_set(name, NULL);
+    for (int who = -1; who < 4; who++)
+        for (int k = 0; k < 3; k++) {
+            MapQuad q[TAG_WAITING_QUADS];
+            const int n = tag_waiting(who, seen[k], q);
+            int from = 999, to = -1, last = -1;
+            expect(n == (who < 0 ? 1 : 3), "the waiting: its parts");
+            for (int i = 0; i < n; i++) {
+                int x0 = 999, x1 = -1;
+                expect(q[i].u + q[i].w <= TAG_TEX_W && q[i].v + q[i].h <= TAG_TEX_H, "the waiting: inside its texture");
+                for (int y = 0; y < q[i].h; y++)
+                    for (int x = 0; x < q[i].w; x++)
+                        if (tag_texel(tex, q[i].u + x, q[i].v + y) & 1) x0 = x < x0 ? x : x0, x1 = x > x1 ? x : x1;
+                expect(x0 <= 1 && x1 >= q[i].w - 2 && q[i].y == q[0].y, "the waiting: nothing cut off, all on one line");
+                x0 += q[i].x, x1 += q[i].x;
+                if (i) expect(i == 1 ? x0 - last >= 3 && x0 - last <= 6 : x0 - last >= -1 && x0 - last <= 2, "the waiting: spaces");
+                from = x0 < from ? x0 : from, last = to = x1;
+            }
+            expect(near(from + to, (int)(2 * seen[k].x + seen[k].w) - 1) && from >= seen[k].x && to < seen[k].x + seen[k].w && q[0].y == (int)seen[k].y + 12, "the waiting: in the middle");
+        }
+    tag_set((const char *const[4]){NULL}, NULL);
+    expect(!tag_waiting(2, seen[0], (MapQuad[TAG_WAITING_QUADS]){{0}}), "nobody of that name");
+}
+
 // The names in the colours of the spray paints: a new colour alone draws a name again, all 24 are light enough for letters
 // with a dark edge, and no two are alike. dir: the 24 names below each other, on the blue of a window and on grey.
 static void check_name_colours(const char *dir) {
@@ -662,7 +691,7 @@ static void check_looks(const char *name) {
             int slot = 0;
             for (int left = i; slot < 4; slot++)
                 if (view.player[slot].present && !--left) break;
-            expect(s.x1 < LEFT + 28 && s.x0 >= LEFT && s.y0 >= 36 + slot * PITCH && s.y1 < 36 + slot * PITCH + 24, "a Kirby in the lobby");
+            expect(s.x1 < LEFT + 25 && s.x0 >= LEFT && s.y0 >= 36 + slot * PITCH && s.y1 < 36 + slot * PITCH + 24, "a Kirby in the lobby");
         }
     }
 }
@@ -1003,10 +1032,10 @@ static void check_over(const char *dir) {
             UiOver o = {.lobby = kind == 3 ? NULL : &l, .ask = ask, .cursor = ask && kind == 3 ? 1 : -1, .hosting = kind == 5, .saving = kind == 6};
             if (kind >= 1 && kind <= 3) o.notice = say[kind - 1], o.trouble = kind != 2;
             if (kind >= 4 && kind < 11) o.notice = "x", o.dropped = (uint8_t)((kind - 3) << 1), o.cpu_mask = o.dropped;
-            if (kind == 11) o.waiting = -1, o.notice = say[0], o.trouble = true; // comes before all others
+            if (kind == 11) o.waiting = -1;
             if (kind == 12) o.waiting = 4;
             if (kind == 14) o.notice = say[3], o.trouble = true; // and then leaving does not stop the saving: there is none
-            if (kind == 13) o.waiting = 2, o.notice = "x", o.dropped = 4;
+            if (kind == 13) o.waiting = 2, o.notice = "x", o.dropped = 4; // that comes first: the waiting is on the top screen, too
             snprintf(name, sizeof name, "30_over_%02d%s", kind, ask ? "_asked" : "");
             ui_over(&view, &o);
             run(3);
@@ -1110,6 +1139,7 @@ int main(int n, char **arg) {
     m.save_id = list.entry[0].id, m.save = list.entry[0]; SHOT("04b_lobby_chosen");
     m.save_id = SAVE_NEW; SHOT("04c_lobby_new");
     m.save_id = 1, m.save = longest.entry[0]; SHOT("04d_lobby_longest");
+    m.ask_leave = true, m.ask_cursor = 1; ui_from_menu(&view, &m, &s), run(20), save(arg[2], "04e_lobby_ask"), check_texts("04e"), m.ask_leave = false;
     m.save_id = 0;
     m.host = false;
     lobby = (NifLobby){.player = {{true, "Ann", 17, 0, NIF_OWN_COLOUR, 0}, {true, "Mr. Yellow_9", 124, 0, NIF_OWN_COLOUR, 0}, {true, "gjpqy-Lime", 31, 0, NIF_OWN_COLOUR, 0}, {true, "WWWWWWWWWWWW", 1188, 0, NIF_OWN_COLOUR, 0}}, .local_slot = 1};
@@ -1176,7 +1206,7 @@ int main(int n, char **arg) {
     s.number = 482913, s.number_early = true; SHOT("09b_number_early"); s.number_early = false; SHOT("09_number");
     s.number = -1; m.screen = SCR_FORGET; SHOT("10_forget");
     menu_message(&m, SCR_ONLINE, "The server has a different version."); SHOT("11_notice");
-    menu_init(&m); m.cursor = 2; s.alert = "Can't save the settings.\nIs the SD card full or locked?"; SHOT("12_alert"); s.alert = NULL;
+    menu_init(&m); m.cursor = 2; s.alert = "Can't save the settings.\nIs the SD card full or locked?"; SHOT("12_alert"); s.alert = "No sound. Press L + D-Pad down + SELECT, then Miscellaneous options, Dump DSP firmware."; SHOT("12b_alert_long"); s.alert = NULL;
     ui_page(&view, "Speed test", "Step 3 of 6: playing back 12 frames", NULL, "Cancel"); view.icon = UI_ICON_SETTINGS; view.progress = 47; run(20); save(arg[2], "13_speedtest"); check_looks("13_speedtest");
     ui_page(&view, "Speed test", "Classic view: PASS, 8 frames (target 12)\nWide view: FAIL, 8 frames do not fit\nHeavy rooms, 12: classic 3/3, wide 3/3\nPage at address 0: yes\nFile: /3ds/katam/speedtest.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14_speedresult"); check_looks("14_speedresult");
     ui_page(&view, "Speed test as an Old 3DS", "Classic view: not even 2 frames back fit\nWide view: not even 2 frames back fit\nHeavy rooms, 4: classic 0/3, wide 0/3\nPage at address 0: yes\nA real Old 3DS can only be slower.\nFile: /3ds/katam/speedtest-old3ds.txt", "Back", NULL); view.icon = UI_ICON_SETTINGS; run(20); save(arg[2], "14b_speedresult_old"); check_looks("14b_speedresult_old");
@@ -1227,25 +1257,26 @@ int main(int n, char **arg) {
         expect(font_has(FONT_TEXT, one) && font_has(FONT_SMALL, one), one);
     }
     check_letters();
+    check_waiting();
     check_titles();
     // The longest messages of the program, each where it can appear.
     static const char *const message[] = {
         "The server has a different version.",
         "WWWWWWWWWWWW has a different version.",
-        "That didn't work. Is the SD card full?",
+        "Can't write to the SD card. Is it full?",
         "Is the SD card full or locked?",
         "This is the Europe version. Only the USA version works.\n\n/3ds/katam/katam.gba",
         "You need a recent Luma3DS with the plugin loader off (L + D-Pad down + SELECT).\n\nROM and save 0x08000000+0x1010000: svcControlMemory failed E0A01BF5"};
     static const char *const notice[] = {
         "The game didn't close properly last time.\nReport: /3ds/katam/diag",
         "No sound. Press L + D-Pad down + SELECT, then Miscellaneous options, Dump DSP firmware.",
-        "SD card full. Not all saves can be shown."};
+        "The SD card is full. Some saves are missing here."};
     static const char *const in_play[] = {
         "Can't save.\nIs the SD card full, locked or missing?", "No saving without WWWWWWWWWWWW.", "No HOME Menu in multiplayer."};
     static const char *const title[] = {"Not saved", "Startup problem", "ROM problem"};
-    static const char *const report[] = {"Saving...", "Saved", "Not saved", "Not in this build", "Report problem"};
+    static const char *const report[] = {"Saving...", "Saved", "Not saved", "Not available", "Report problem"};
     for (size_t i = 0; i < sizeof message / sizeof *message; i++)
-        ui_page(&view, title[i % 3], message[i], "Try again", "Leave anyway"), run(1), check_texts(message[i]);
+        ui_page(&view, title[i % 3], message[i], "Try again", "Leave anyway"), view.button[1].key = 'X', run(1), check_texts(message[i]);
     for (size_t i = 0; i < sizeof notice / sizeof *notice; i++)
         s.alert = notice[i], ui_from_menu(&view, &m, &s), run(1), check_texts(notice[i]);
     s.alert = NULL;

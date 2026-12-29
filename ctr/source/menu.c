@@ -113,8 +113,8 @@ void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t 
 
 // --- Games nearby ----------------------------------------------------------------------
 
-void menu_near(Menu *m, const NifNear *games, int count) {
-    if (m->screen != SCR_NEAR) return;
+bool menu_near(Menu *m, const NifNear *games, int count) {
+    if (m->screen != SCR_NEAR) return false;
     const bool on_game = m->cursor < m->nears;
     const uint32_t id = on_game ? m->near[m->cursor].id : 0;
     if (count > NIF_NEAR_MAX) count = NIF_NEAR_MAX;
@@ -124,6 +124,7 @@ void menu_near(Menu *m, const NifNear *games, int count) {
     m->cursor = count > 0 ? count : 0;      // Back, also if the chosen game is gone: another one must not take its place
     for (int i = count - 1; i >= 0; i--)
         if (m->near_chosen ? on_game && games[i].id == id : games[i].fit == NIF_NEAR_FITS) m->cursor = i;
+    return on_game != (m->cursor < m->nears) || (on_game && m->near[m->cursor].id != id);
 }
 
 const char *menu_near_value(const NifNear *n, char *out, size_t size) {
@@ -193,13 +194,23 @@ static void star_on(Menu *m, int id, int otherwise) {
     keep_in_sight(m);
 }
 
+// Where the star begins: on the save played last, before a lobby on the last one that was played together. A new game that
+// was left before it was saved is not in the list, so it is the new one again.
+static int first_star(const Menu *m) {
+    if (m->unborn) return 0;
+    for (int i = 0; m->saves_for != SAVES_PLAY && i < m->list->count; i++)
+        if (m->list->entry[i].who[0]) return i + 1;
+    return 1;
+}
+
 void menu_saves(Menu *m, const SaveList *l) {
     const bool first = !m->list;
     m->list = l;
     m->save_busy = false;
     if (m->save_id > 0 && menu_save_by(m, m->save_id)) m->save = *menu_save_by(m, m->save_id);
     else if (m->save_id > 0) m->save_id = 0; // deleted
-    if (m->screen == SCR_SAVES) star_on(m, m->saves_for == SAVES_LOBBY ? m->save_id : 0, first ? 1 : m->cursor); // else on the one played last
+    if (m->screen == SCR_SAVES) star_on(m, m->saves_for == SAVES_LOBBY ? m->save_id : 0, first ? first_star(m) : m->cursor);
+    if (m->screen == SCR_SAVES) m->unborn = false;
 }
 
 void menu_save_done(Menu *m, const SaveList *l, SaveResult r, int made) {
@@ -210,7 +221,7 @@ void menu_save_done(Menu *m, const SaveList *l, SaveResult r, int made) {
     go(m, SCR_SAVES);
     star_on(m, m->save_do == SAVE_COPY && r == SAVE_DONE ? made : m->save_edit, m->list_row);
     if (r != SAVE_DONE)
-        menu_message(m, SCR_SAVES, r == SAVE_NOT_READ ? "Can't read the SD card." : r == SAVE_IS_DAMAGED ? "This save is damaged." : "That didn't work. Is the SD card full?");
+        menu_message(m, SCR_SAVES, r == SAVE_NOT_READ ? "Can't read the SD card." : r == SAVE_IS_DAMAGED ? "This save is damaged." : "Can't write to the SD card. Is it full?");
 }
 
 static unsigned save_do(Menu *m, SaveDo what) {
@@ -222,6 +233,7 @@ static unsigned save_do(Menu *m, SaveDo what) {
 
 static unsigned connect_by(Menu *m, NifWay way) {
     m->way = way;
+    m->ask_leave = false;
     if (way != NIF_LOCAL_HOST) m->save_id = 0; // nothing is chosen by itself: a group must not end up in the wrong save
     go(m, SCR_CONNECTING);
     return ACT_CONNECT;
@@ -314,14 +326,21 @@ static unsigned choose(Menu *m, Config *cfg) {
     }
 }
 
+// Yes or No to a question, by the star or by B. 1 = Yes, 0 = No, -1 = not answered yet.
+static int answer(Menu *m, unsigned keys) {
+    if (keys & (MK_LEFT | MK_RIGHT)) m->ask_cursor = !(keys & MK_LEFT);
+    if (keys & MK_B || (keys & MK_A && m->ask_cursor)) return 0;
+    return keys & MK_A ? 1 : -1;
+}
+
 // The list of saves and the page about one, also while a lobby is open behind them.
 static unsigned saves_update(Menu *m, Config *cfg, unsigned keys) {
     const int rows = menu_rows(m, cfg);
     if (m->save_busy) return 0;
     if (m->ask_delete) {
-        if (keys & (MK_LEFT | MK_RIGHT)) m->ask_cursor = !(keys & MK_LEFT);
-        if (keys & MK_B || (keys & MK_A && m->ask_cursor)) m->ask_delete = false;
-        else if (keys & MK_A) return save_do(m, SAVE_DELETE);
+        const int yes = answer(m, keys);
+        if (yes == 1) return save_do(m, SAVE_DELETE);
+        if (yes == 0) m->ask_delete = false;
         return 0;
     }
     if (keys & MK_B) {
@@ -362,10 +381,12 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
     if (menu_in_lobby(m)) {
         const bool behind = m->screen != SCR_CONNECTING && m->screen != SCR_LOBBY; // the list, or a message about it
         if (net == NIF_ERROR || net == NIF_OFF) {
+            m->ask_leave = false;
             menu_message(m, origin(m), net == NIF_ERROR ? net_error : "The game has ended.");
             return ACT_LEAVE;
         }
         if (net == NIF_PLAYING) {
+            m->ask_leave = false;
             go(m, SCR_GAME);
             return ACT_PLAY_ONLINE;
         }
@@ -374,7 +395,18 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
             go(m, net == NIF_CONNECTING ? SCR_CONNECTING : SCR_LOBBY);
             return 0;
         }
+        if (m->ask_leave) {
+            const int yes = answer(m, keys);
+            if (yes >= 0) m->ask_leave = false;
+            if (yes != 1) return 0;
+            to_origin(m);
+            return ACT_LEAVE;
+        }
         if (keys & MK_B) {
+            if (m->way == NIF_LOCAL_HOST && m->guests && net != NIF_CONNECTING) { // it ends for them too
+                m->ask_leave = true, m->ask_cursor = 1;
+                return 0;
+            }
             to_origin(m);
             return ACT_LEAVE;
         }
@@ -406,6 +438,7 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
 
 unsigned menu_text(Menu *m, Config *cfg, TextKind kind, const char *text) {
     bool go_on = kind == TEXT_TAG && m->go_on_after_tag;
+    const bool first = !cfg->server[0];
     const char *why = "";
     NetAddr a;
     m->go_on_after_tag = false;
@@ -426,7 +459,8 @@ unsigned menu_text(Menu *m, Config *cfg, TextKind kind, const char *text) {
     }
     if (kind == TEXT_SERVER) {
         netaddr_format(&a, cfg->server);
-        m->cursor = 0; // on "Connect"
+        m->cursor = 0; // on "Connect", and the first address is typed for nothing else
+        go_on = first && m->screen == SCR_ONLINE;
     } else {
         strcpy(cfg->tag, text);
     }
@@ -445,6 +479,7 @@ int menu_sound(const Menu *was, const Menu *now, const Config *cfg, unsigned key
     }
     if (keys & MK_X && moved) return MENU_OK;
     if (was->ask_delete != now->ask_delete) return now->ask_delete ? MENU_OK : MENU_BACK;
+    if (was->ask_leave != now->ask_leave) return now->ask_leave ? MENU_OK : MENU_BACK;
     if (keys & MK_A && (was->screen == SCR_NEAR || was->screen == SCR_SAVES || was->screen == SCR_SAVE_EDIT) && !was->save_busy) return MENU_ERROR; // greyed out
     if (keys & (MK_START | MK_SELECT) && was->screen == SCR_LOBBY) return actions ? MENU_OK : MENU_ERROR;
     if (!rows || moved) return -1;

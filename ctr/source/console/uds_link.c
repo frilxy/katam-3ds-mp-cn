@@ -236,7 +236,7 @@ static void work(void) {
             on = rc >= 0;
             failed = 0;
             if (!on) {
-                tell(t.turn, UDS_ERROR, "Can't use local wireless. Is wireless switched on?", rc);
+                tell(t.turn, UDS_ERROR, "Can't use local wireless. Is it switched on?", rc);
                 wait_turn(t.turn, UINT32_MAX);
                 continue;
             }
@@ -468,7 +468,7 @@ static void look_at_status(void) {
         for (int i = 0; i < NODES - 1; i++)
             if (l.out[i].to && !(others >> (l.out[i].to - 1) & 1)) l.out[i].to = 0, l.out[i].f.len = 0;
         l.mask = others;
-        if (now.status == USYS_ST_NONE) lost("Lost the wireless connection.");
+        if (now.status == USYS_ST_NONE) lost("Connection lost.");
     } else {
         bool there = now.status != USYS_ST_NONE && (now.mask & 1);
         if (there) l.seen_host = true;
@@ -481,7 +481,7 @@ void uds_link_poll(void) {
     ended(0);
     if (!is_open() || l.lost) return;
     if (GET(errors) >= FETCH_ERRORS) {
-        lost("Lost the wireless connection.");
+        lost("Connection lost.");
         return;
     }
     if (usys_status_changed() || l.status_due) look_at_status();

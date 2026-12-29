@@ -127,7 +127,7 @@ void nif_poll(uint64_t now_ms) {
     } else if (n.state == NIF_STARTING && t > 1000) {
         set(NIF_PLAYING);
     } else if (n.state == NIF_PLAYING && port == 8 && t > 10000) {
-        fail("Lost the connection to the server.");
+        fail("Connection lost.");
     }
 }
 

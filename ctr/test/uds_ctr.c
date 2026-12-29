@@ -84,7 +84,7 @@ static void pictures(void) {
         "Now look at the other console.",
         "There and back: 133 ms, 99% 150 ms\nBy a thread: 25.5 ms, 99% 37.5 ms\nLost: 10.0% from the host, 10.0% to it\nGame slower: host 0.92 ms, guest 1.96\n"
         "Losses from 180 frames a second on\nLid not done, HOME not done, asleep not done",
-        "Can't use local wireless. Is wireless switched on? (C8A113EA)",
+        "Can't use local wireless. Is it switched on? (C8A113EA)",
     };
     static UiView v;
     const MapInput none = {0};

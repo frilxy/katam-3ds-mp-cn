@@ -58,9 +58,9 @@ void platform_test_event(APT_HookType type) { on_apt(type, NULL); }
 void platform_hooks_init(void) { aptHook(&cookie, on_apt, NULL); }
 void platform_hooks_exit(void) { aptUnhook(&cookie); }
 
-void platform_set_online(bool session, bool in_game) {
+void platform_set_online(bool session) {
     aptSetSleepAllowed(!session);
-    aptSetHomeAllowed(!in_game);
+    aptSetHomeAllowed(!session);
 }
 
 static bool take(bool *flag) {
@@ -137,7 +137,7 @@ bool ask_server(char *out, size_t size, const char *current) {
     swkbdInit(&kb, SWKBD_TYPE_NUMPAD, 2, (int)size - 1);
     swkbdSetNumpadKeys(&kb, '.', ':');
     swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
-    return ask(&kb, out, size, current, "Server address");
+    return ask(&kb, out, size, current, "Address, like 203.0.113.5");
 }
 
 static SwkbdCallbackResult check_save_name(void *user, const char **message, const char *typed, size_t len) {

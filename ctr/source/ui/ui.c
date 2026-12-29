@@ -18,7 +18,8 @@ enum {
     BUTTON_H = 30,
     BUTTON_W = (BLOCK_W - GAP) / 2,     // two fill the block; one alone is as wide, in the middle
     BUTTON_Y = H - SPACE - BUTTON_H,    // all else on the bottom screen is centred above it, with or without buttons
-    STAR_IN = 16, KIRBY_IN = 28,        // room for them at the left end of a bar, within the block
+    STAR_IN = 16, KIRBY_IN = 25,        // room for them at the left end of a bar, within the block
+    KIRBY_X = SPACE - 3,                // of his picture, so that he himself begins at the edge of the block
     STAR_UP = 11,                       // the star is at the upper tip of its bar, both as in the original
     STAGE_Y = BAR_H + SPACE,            // the top screen between the banner and the ground
     STAGE_H = GROUND - SPACE - STAGE_Y,
@@ -356,7 +357,7 @@ static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
     const char *shown = p->present || p->tag[0] ? p->tag : p->cpu ? "CPU" : "Waiting...";
     value_text(t, name, shown, !p->present ? PALE : p->local ? SUN : WHITE_, false);
     int right = name.x + name.w - 5; // as far from the edge as all values
-    if (p->present && p->starts) draw_key(t, right -= START_W, y + (BAR_H - KEY_H) / 2, 'S', false), right -= 5;
+    if (p->present && p->starts) font_draw(t, FONT_TEXT, right -= font_width(FONT_TEXT, "Host"), name.y + 2, "Host", WHITE_, -1), right -= 8;
     // Your own name is yellow; the word is there too if the name leaves room for it.
     if (p->present && p->local && name.x + 5 + font_width(FONT_TEXT, shown) + 8 + font_width(FONT_TEXT, "You") <= right)
         font_draw(t, FONT_TEXT, right - font_width(FONT_TEXT, "You"), name.y + 2, "You", SUN, -1);
@@ -421,6 +422,8 @@ static const Box lobby_window = {SPACE, STAGE_Y + PEOPLE_H + SPACE, WIDE_W, FOOT
 static Box alert_box(void) { // where the Kirbys walk
     if (now.kind == UI_LOBBY) return lobby_window;
     int h = set_text(now.alert, BLOCK_W, PAD, 4).h;
+    enum { LOGO_END = 137 };
+    if (now.kind == UI_TITLE) return (Box){(TOP_W - BLOCK_W) / 2, LOGO_END + (FOOT_Y - LOGO_END - h) / 2, BLOCK_W, h};
     return (Box){(TOP_W - BLOCK_W) / 2, FOOT_Y - SPACE - h, BLOCK_W, h};
 }
 
@@ -530,10 +533,12 @@ static void draw_middle(void) {
 // ui_list() puts them in place. In the menus the question is part of the page.
 
 enum {
-    ASK_BUTTON_W = 100, ASK_H = FRAME_PAD + INK + GAP + INK + SPACE + BUTTON_H + FRAME_PAD, ASK_Y = (H - ASK_H) / 2,
+    ASK_BUTTON_W = 100, ASK_H = FRAME_PAD + INK + GAP + INK + SPACE + BUTTON_H + FRAME_PAD, ASK_Y = (H - ASK_H) / 2, 
+    ROWS_OFF = 3, // so much lower, so that its frame does not end where a row of the list does
     NOTICE_AT = 136, WHO_H = 18, WHO_W = 24, NOTICE_PAD = 8, // WHO: the line of a player, and the small Kirby in it
 };
 enum { MAP_TOP = 24, MAP_END = 200 }; // the map between its bars
+static int ask_y(void) { return now.kind == UI_OVER ? ASK_Y : ASK_Y + ROWS_OFF; }
 static bool over_new[2]; // the question, the notice: the texture does not have it yet
 
 static Box ask_button(int i, int y) { return (Box){LOW_W / 2 + (i ? STAR_IN : -STAR_IN - ASK_BUTTON_W), y + ASK_H - FRAME_PAD - BUTTON_H, ASK_BUTTON_W, BUTTON_H}; }
@@ -608,7 +613,7 @@ static void draw_low(void) {
     for (int i = 0; i < now.rows; i++) draw_row(i);
     if (now.total > now.rows) scroll_mark();
     for (int i = 0; i < UI_BUTTONS; i++) button(i);
-    if (now.ask) shade(LOW), draw_question(ASK_Y);
+    if (now.ask) shade(LOW), draw_question(ask_y());
 }
 
 // --- Small changes, so that a new ping or a press costs little while the game runs -------
@@ -628,7 +633,7 @@ static void clean(Box b) {
 static void redraw(int choice) {
     if (choice == UI_NOTHING || choice == UI_BESIDE) return;
     if (now.ask) {
-        button_at(&now.question.answer[choice - UI_BUTTON], choice - UI_BUTTON, ask_button(choice - UI_BUTTON, ASK_Y));
+        button_at(&now.question.answer[choice - UI_BUTTON], choice - UI_BUTTON, ask_button(choice - UI_BUTTON, ask_y()));
         dirty_from[LOW] = 0, dirty_to[LOW] = H;
         return;
     }
@@ -770,8 +775,8 @@ static int under(const MapInput *t) {
     if (now.kind == UI_OVER && (!now.ask || over_new[0])) return UI_NOTHING;
     if (now.ask) {
         for (int i = 0; i < UI_PAIR; i++)
-            if (now.question.answer[i].label[0] && in_box(ask_button(i, ASK_Y), t)) return UI_BUTTON + i;
-        return in_box((Box){SPACE, ASK_Y, BLOCK_W, ASK_H}, t) ? UI_NOTHING : UI_BESIDE;
+            if (now.question.answer[i].label[0] && in_box(ask_button(i, ask_y()), t)) return UI_BUTTON + i;
+        return in_box((Box){SPACE, ask_y(), BLOCK_W, ASK_H}, t) ? UI_NOTHING : UI_BESIDE;
     }
     for (int i = 0; i < now.rows; i++)
         if (in_box(row_box(i), t)) return UI_ROW + i;
@@ -906,7 +911,7 @@ static bool star_shown(void) { return !now.ask && now.rows && now.cursor >= 0 &&
 
 static void list_star(UiList *l) { // at an answer
     if (now.question.cursor < 0 || held != UI_NOTHING) return;
-    const Box b = ask_button(now.question.cursor, ASK_Y);
+    const Box b = ask_button(now.question.cursor, ask_y());
     add(l, SPR, cell(SHOT_STAR + star_shot()), b.x - STAR_IN, b.y - STAR_UP, false);
 }
 
@@ -932,7 +937,7 @@ static void list_spray(UiList *l, int s) {
     static const uint8_t shown[9] = {0, 0, 1, 1, 2, 2, 3, 3, 3};
     const int t = spray[s] - 1; // from 1 on
     if (t < 1 || !now.player[s].present) return;
-    add(l, SPR, cloud_box(s, shown[(t - 1) % 9]), SPACE - 2 + 16 - 8 + swing[(t - 1) % 15], STAGE_Y - 8 + s * PITCH + 20 - 8 - 9 + 18 * t / SPRAYED, false);
+    add(l, SPR, cloud_box(s, shown[(t - 1) % 9]), KIRBY_X + 16 - 8 + swing[(t - 1) % 15], STAGE_Y - 8 + s * PITCH + 20 - 8 - 9 + 18 * t / SPRAYED, false);
 }
 
 UiList ui_list(bool bottom) {
@@ -952,7 +957,7 @@ UiList ui_list(bool bottom) {
     if (!rom_art || (now.alert[0] && now.kind != UI_LOBBY)) return l;
     for (int s = 0; s < MAP_PLAYERS; s++) {
         if (now.kind == UI_LOBBY) {
-            if (now.player[s].present) add(&l, SPR, kirby_cell(s, shot_of(s)), SPACE - 2, STAGE_Y - 8 + s * PITCH, false);
+            if (now.player[s].present) add(&l, SPR, kirby_cell(s, shot_of(s)), KIRBY_X, STAGE_Y - 8 + s * PITCH, false);
             continue;
         }
         add(&l, SPR, kirby_cell(s, shot_of(s)), walker[s].x - 16, FEET - 28 + s % 2 * 4, walker[s].dir < 0);

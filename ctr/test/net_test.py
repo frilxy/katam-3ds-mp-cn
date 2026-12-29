@@ -22,7 +22,7 @@ ERRORS = {
     "tag": "This name isn't allowed.",
     "other": "The server refused the connection: Because of the test",
     "silent": "No answer from the server.",
-    "lost": "Lost the connection to the server.",
+    "lost": "Connection lost.",
     "closed": "The server was closed.",
     "memory": "Not enough memory. Restart the console.",
     "save": "The host's save is damaged.",
@@ -426,6 +426,40 @@ def short_break(how):
     return "all three play on, %d new sockets" % len(news)
 
 
+def host_changes():
+    """The host goes while the lobby is open: the next one is told so, the other one who it is, and the game starts."""
+    g = Game()
+    gone = g.join("Peer1", players=5)
+    for i in range(2):
+        g.join("Peer%d" % (i + 2), players=2 + (i == 0), frames=300)
+    time.sleep(3)
+    gone.kill()
+    time.sleep(7) # in a lobby a silent player is held for 5 s
+    g.join("Peer4", players=3, frames=300)
+    outs, log = g.finish(60)
+    healthy(outs[1:], log)
+    said = [re.findall(r"^NOTICE (.*)$", o, re.M) for o in outs[1:]]
+    # Peer4 gets the free place, the first one, and with it the start. That can come before the others have shown the message.
+    expect([x[:1] for x in said] == [["You're the host now."], ["Peer2 is the host now."], []], "told who the host is: %s" % said, outs, log)
+    expect(all(x[1:] in ([], ["Peer4 is the host now."]) for x in said), "and of nothing else: %s" % said, outs, log)
+    expect(all("REPLAY" in o and " 0 wrong" in o for o in outs[1:]), "and the game starts", outs, log)
+    return "told, and the game started"
+
+
+def host_gone_in_start():
+    """The same while the save of the first host is on its way."""
+    g = Game()
+    g.join("Quitter", players=3, quit_start=1)
+    for i in range(2):
+        g.join("Peer%d" % (i + 2), players=2, frames=300, save=20 + i)
+    outs, log = g.finish(60)
+    healthy(outs[1:], log)
+    said = [re.findall(r"^NOTICE (.*)$", o, re.M) for o in outs[1:]]
+    expect(said == [["You're the host now."], ["Peer2 is the host now."]], "told who the host is: %s" % said, outs, log)
+    expect(all("save 20\n" in o and "REPLAY" in o and " 0 wrong" in o for o in outs[1:]), "and the game starts with the save of the new one", outs, log)
+    return "told, and the game started"
+
+
 def start_cancelled():
     g = Game()
     g.join("Peer1", players=2, frames=600)
@@ -539,6 +573,8 @@ CASES = [
     ("one socket dead for good", short_break, ("socket",), {}),
     ("one socket dead, only up", short_break, ("up",), {}),
     ("10 s of nothing, then late", short_break, ("late",), {}),
+    ("host changes", host_changes, (), {}),
+    ("host gone in the start", host_gone_in_start, (), {}),
     ("start cancelled", start_cancelled, (), {}),
     ("4 games in a row", games_in_a_row, (), {}),
     ("server restarted", server_restarts, (signal.SIGINT,), {}),

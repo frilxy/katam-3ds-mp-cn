@@ -149,4 +149,11 @@ void ui_draw_tags(const char *const tag[4], const uint8_t colour[4], const TagHe
     for (int i = 0; i < n; i++) draw_quad(&q[i], &tex[TAGS]);
 }
 
+void ui_draw_waiting(int who, PicturePlace place) {
+    MapQuad q[TAG_WAITING_QUADS];
+    if (!ready || !place.drawn.w) return;
+    int n = tag_waiting(who, place.seen, q);
+    for (int i = 0; i < n; i++) draw_quad(&q[i], &tex[TAGS]);
+}
+
 UiTimes ui_draw_times(void) { return times; }

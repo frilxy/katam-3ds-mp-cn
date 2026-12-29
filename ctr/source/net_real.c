@@ -54,6 +54,7 @@ static struct {
     bool save_seen, save_bad; // the received one was checked; it cannot be used
     char tag[APP_PLAYERS][NIF_TAG_MAX + 1]; // last known, also of players who left
     int host;        // whose save is being shared
+    int leader;      // the host of the lobby, slot + 1, 0 = not known
     bool uploaded;   // it is ours
     bool has_treasures; // what this console chose in the lobby, also before it has joined
     uint8_t treasures[NIF_TREASURES], colour;
@@ -226,6 +227,12 @@ static const char *ended(void) { // the server or the host said goodbye
     return is_local ? host[why] : server[why];
 }
 
+static const char *new_host(int slot) {
+    if (slot == kn_client_slot(&s.client)) snprintf(n.error_text, sizeof n.error_text, "You're the host now.");
+    else snprintf(n.error_text, sizeof n.error_text, "%s is the host now.", n.tag[slot]);
+    return n.error_text;
+}
+
 static void update_state(void) {
     const kn_client *c = &s.client;
     if (n.state == NIF_OFF || n.state == NIF_ERROR) return;
@@ -235,21 +242,29 @@ static void update_state(void) {
     switch (c->state) {
     case KN_IDLE:
     case KN_JOINING: n.state = NIF_CONNECTING; break;
-    case KN_LOBBY_JOINED:
+    case KN_LOBBY_JOINED: {
+        const int to = kn_client_leader(c);
+        const bool other = n.leader && to >= 0 && to + 1 != n.leader; // the one before has left
         if (n.state == NIF_STARTING) {
             n.notice = bits(c->lobby.present_mask) < 2
                            ? "The other players left."
-                       : n.uploaded && kn_client_leader(c) != kn_client_slot(c)
+                       : other ? new_host(to)
+                       : n.uploaded && to != kn_client_slot(c)
                            ? "Another player is the host now."
                            : "Couldn't start the game.";
             n.uploaded = false;
+        } else if (other) {
+            n.notice = new_host(to);
         }
+        n.leader = to + 1;
         n.state = NIF_LOBBY;
         break;
+    }
     case KN_REQUESTING:
     case KN_UPLOADING:
     case KN_DOWNLOADING:
         // Another player's start can overtake ours. Then it is their save after all.
+        if (!n.leader) n.leader = kn_client_leader(c) + 1; // joined just before the start
         if (n.state != NIF_STARTING || (n.uploaded && c->state == KN_DOWNLOADING)) n.host = kn_client_leader(c);
         if (c->state != KN_REQUESTING) n.uploaded = c->state == KN_UPLOADING;
         n.state = NIF_STARTING;
@@ -260,10 +275,10 @@ static void update_state(void) {
         break;
     case KN_REFUSED: fail(refusal()); break;
     case KN_TIMED_OUT:
-        if (is_local) fail(c->slot == KN_SLOT_NONE ? "No answer."
-                                                   : "Lost the connection to the host.");
+        if (is_local) fail(c->slot == KN_SLOT_NONE ? "No answer from the host."
+                                                   : "Connection lost.");
         else fail(c->slot == KN_SLOT_NONE ? "No answer from the server."
-                                     : "Lost the connection to the server.");
+                                     : "Connection lost.");
         break;
     case KN_SERVER_ENDED:
         fail(ended());

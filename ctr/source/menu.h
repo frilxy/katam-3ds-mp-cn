@@ -61,9 +61,12 @@ typedef struct {
     SaveDo save_do;
     bool save_busy; // the card is at work: buttons do not count
     bool ask_delete;
-    int ask_cursor; // 0 = Yes
+    bool ask_leave; // the lobby of a local host, which ends for the guests too
+    int ask_cursor; // of either question: 0 = Yes
+    bool unborn;    // the new save that was just played has never been written
     bool host;      // this player starts, and has the save that is played. Set it before each menu_update()
     bool room;      // the collection room can be opened. Set it as well
+    bool guests;    // others are in the lobby. Set it as well
 } Menu;
 
 void menu_init(Menu *m);
@@ -73,7 +76,9 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
 // Keyboard result for ACT_ASK_SERVER, _TAG or _NAME. text NULL = cancelled.
 unsigned menu_text(Menu *m, Config *cfg, TextKind kind, const char *text);
 void menu_message(Menu *m, Screen back_to, const char *text);
-void menu_near(Menu *m, const NifNear *games, int count); // for each picture of SCR_NEAR: what nif_scan_list() says
+// For each picture of SCR_NEAR: what nif_scan_list() says. True: the star stands on something else now, so a button pressed
+// in this picture was not meant for it.
+bool menu_near(Menu *m, const NifNear *games, int count);
 void menu_near_text(const Menu *m, char *out, size_t size); // about the chosen game
 const char *menu_near_value(const NifNear *n, char *out, size_t size);
 #define MENU_LIST_ROWS 6

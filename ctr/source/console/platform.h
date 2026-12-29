@@ -13,7 +13,7 @@ u64 platform_ms(void); // steady clock for the network code; never enters the si
 // is left at once so the others can carry on.
 void platform_hooks_init(void);
 void platform_hooks_exit(void);
-void platform_set_online(bool session, bool in_game);
+void platform_set_online(bool session);
 bool platform_resumed(void); // true once after a suspend or sleep
 bool platform_cut_off(void); // true once if a session had to be left that way
 

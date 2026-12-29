@@ -1300,6 +1300,18 @@ static void test_menu_local(void) {
     menu_saves(&m, &l);
     CHECK(m.cursor == 1 && DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == ACT_CONNECT && m.save_id == 2 && !strcmp(menu_chosen(&m)->name, "Save 2"));
     CHECK(m.way == NIF_LOCAL_HOST && m.screen == SCR_CONNECTING && DO(0, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
+    // With guests in it: a question that begins on No, and never one that nobody can answer.
+    m.guests = m.host = m.room = true;
+    CHECK(DO(MK_B, NIF_LOBBY) == 0 && m.ask_leave && m.ask_cursor == 1 && DO(MK_START | MK_SELECT, NIF_LOBBY) == 0 && m.ask_leave);
+    CHECK(DO(MK_A, NIF_LOBBY) == 0 && !m.ask_leave && m.screen == SCR_LOBBY && DO(MK_B, NIF_LOBBY) == 0 && DO(MK_B, NIF_LOBBY) == 0 && !m.ask_leave && m.screen == SCR_LOBBY);
+    CHECK(DO(MK_B, NIF_STARTING) == 0 && DO(MK_LEFT, NIF_STARTING) == 0 && !m.ask_cursor);
+    Menu asked = m;
+    CHECK(DO(MK_A, NIF_LOBBY) == ACT_LEAVE && !m.ask_leave && m.screen == SCR_LOCAL && m.cursor == 0);
+    m = asked;
+    CHECK(DO(0, NIF_ERROR) == ACT_LEAVE && !m.ask_leave && m.screen == SCR_MESSAGE);
+    m = asked;
+    CHECK(DO(0, NIF_PLAYING) == ACT_PLAY_ONLINE && m.screen == SCR_GAME && !m.ask_leave);
+    m = asked, m.ask_leave = m.guests = m.host = m.room = false;
     CHECK(DO(MK_B, NIF_LOBBY) == ACT_LEAVE && m.screen == SCR_LOCAL && m.cursor == 0);
     m.cursor = 1, c.tag[0] = 0;
     CHECK(DO(MK_A, NIF_OFF) == ACT_ASK_TAG && menu_text(&m, &c, TEXT_TAG, "Me") == ACT_SAVE_CONFIG && m.screen == SCR_NEAR && m.nears == -1 && menu_rows(&m, &c) == 1);
@@ -1307,18 +1319,18 @@ static void test_menu_local(void) {
     CHECK(strstr(text, "Looking for games"));
     menu_near(&m, all, 0);
     CHECK(menu_rows(&m, &c) == 1 && m.cursor == 0);
-    menu_near(&m, all, 1); // only one that does not fit: the cursor stays on "Back"
+    CHECK(!menu_near(&m, all, 1)); // only one that does not fit: the cursor stays on "Back"
     CHECK(menu_rows(&m, &c) == 2 && m.cursor == 1);
-    menu_near(&m, all, 4);
+    CHECK(menu_near(&m, all, 4) && !menu_near(&m, all, 4)); // A pressed in this picture was meant for "Back"
     CHECK(menu_rows(&m, &c) == 5 && m.cursor == 1); // on the first that fits
     CHECK(DO(MK_DOWN, NIF_OFF) == 0 && m.cursor == 2 && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_NEAR);
     menu_near_text(&m, text, sizeof text);
     CHECK(!text[0]); // full: the row says it
     menu_near(&m, all, 4);
     CHECK(DO(MK_DOWN, NIF_OFF) == 0 && m.cursor == 3);
-    menu_near(&m, cleo_gone, 3);
+    CHECK(!menu_near(&m, cleo_gone, 3));
     CHECK(m.cursor == 2 && m.near[m.cursor].id == 8); // the cursor goes with its game
-    menu_near(&m, dora_gone, 2);
+    CHECK(menu_near(&m, dora_gone, 2));
     CHECK(m.cursor == 2); // it is gone: "Back", not another game
     menu_near(&m, all, 4);
     CHECK(m.cursor == 4);
@@ -1366,6 +1378,13 @@ static void test_menu_saves(void) {
     CHECK(DO(MK_UP, NIF_OFF) == 0 && DO(MK_X, NIF_OFF) == 0 && m.screen == SCR_SAVES && DO(MK_A, NIF_OFF) == ACT_PLAY_SINGLE && m.save_id == SAVE_NEW && !menu_chosen(&m));
     CHECK(menu_game_over(&m, false, "Broken.") == 0 && m.screen == SCR_MESSAGE && DO(MK_A, NIF_OFF) == ACT_LOOK && m.screen == SCR_SAVES);
     menu_saves(&m, &l);
+    CHECK(m.cursor == 1);
+    m.unborn = true; // left before it was saved: the star is on the new one again, once
+    CHECK(menu_game_over(&m, false, NULL) == ACT_LOOK);
+    menu_saves(&m, &l);
+    CHECK(!m.cursor && !m.unborn && DO(MK_B, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == ACT_LOOK);
+    menu_saves(&m, &l);
+    CHECK(m.cursor == 1);
     // A new name.
     m.cursor = 4;
     CHECK(DO(MK_X, NIF_OFF) == 0 && m.screen == SCR_SAVE_EDIT && m.save_edit == 27 && m.cursor == 0 && menu_rows(&m, &c) == 4);
@@ -1410,6 +1429,11 @@ static void test_menu_saves(void) {
     // In a lobby, where the session goes on behind the list.
     menu_init(&m);
     m.screen = SCR_LOBBY, m.host = true;
+    strcpy(l.entry[4].who, "Ann and Ben"); // the last one that was played together
+    CHECK(DO(MK_A, NIF_LOBBY) == ACT_LOOK);
+    menu_saves(&m, &l);
+    CHECK(m.cursor == 5 && DO(MK_B, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
+    l.entry[4].who[0] = 0;
     CHECK(DO(MK_A, NIF_LOBBY) == ACT_LOOK && m.screen == SCR_SAVES && menu_in_lobby(&m));
     menu_saves(&m, &l);
     CHECK(DO(MK_DOWN, NIF_LOBBY) == 0 && DO(MK_A, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY && m.save_id == 29);
@@ -1455,7 +1479,7 @@ static void test_menu(void) {
     CHECK(menu_text(&m, &c, TEXT_SERVER, "nope") == 0 && m.screen == SCR_MESSAGE);
     CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_ONLINE && m.cursor == 0);
     CHECK(menu_text(&m, &c, TEXT_SERVER, NULL) == 0 && m.screen == SCR_ONLINE && m.cursor == 0 && menu_rows(&m, &c) == 2);
-    CHECK(menu_text(&m, &c, TEXT_SERVER, "9.8.7.6:27885") == ACT_SAVE_CONFIG && !strcmp(c.server, "9.8.7.6"));
+    CHECK(menu_text(&m, &c, TEXT_SERVER, "9.8.7.6:27885") == (ACT_SAVE_CONFIG | ACT_ASK_TAG) && !strcmp(c.server, "9.8.7.6"));
     menu_row_text(&m, &c, 0, row, sizeof row);
     CHECK(!strcmp(row, "Connect to 9.8.7.6") && m.cursor == 0 && menu_rows(&m, &c) == 3);
     CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == ACT_ASK_SERVER); // "Edit address"
@@ -1464,6 +1488,12 @@ static void test_menu(void) {
     CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_SERVER && menu_text(&m, &c, TEXT_SERVER, "9.8.7.6") == ACT_SAVE_CONFIG && m.cursor == 0);
     CHECK(UP(MK_A, NIF_OFF) == ACT_ASK_TAG); // first time: a tag is needed
     CHECK(menu_text(&m, &c, TEXT_TAG, "Me") == (ACT_SAVE_CONFIG | ACT_CONNECT) && m.screen == SCR_CONNECTING);
+    {
+        Menu first = {.screen = SCR_ONLINE};
+        Config none = c;
+        none.server[0] = 0; // the first address: goes on by itself, one that is changed does not
+        CHECK(menu_text(&first, &none, TEXT_SERVER, "9.8.7.6") == (ACT_SAVE_CONFIG | ACT_CONNECT) && first.screen == SCR_CONNECTING);
+    }
     CHECK(UP(0, NIF_CONNECTING) == 0 && UP(MK_START, NIF_CONNECTING) == 0);
     CHECK(UP(0, NIF_LOBBY) == 0 && m.screen == SCR_LOBBY);
     CHECK(menu_update(&m, &c, MK_START, NIF_LOBBY, false, "") == 0);

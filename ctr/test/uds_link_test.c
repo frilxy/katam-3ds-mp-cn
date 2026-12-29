@@ -219,7 +219,7 @@ static void alone(void) {
     __atomic_store_n(&trouble.pull, -9, __ATOMIC_RELAXED); // the hardware was taken away: not after the first error, but soon
     CHECK(wait_for(UDS_ERROR, 300) == UDS_HOSTING && !uds_relay_recv(&addr, p, 100));
     CHECK(wait_for(UDS_ERROR, 3000) == UDS_ERROR && !uds_relay_recv(&addr, p, 100));
-    wrong("Lost the wireless connection");
+    wrong("Connection lost");
     CHECK(uds_link_event(&e) && e.kind == UDS_ENDED && !uds_link_event(&e));
     free_again();
 

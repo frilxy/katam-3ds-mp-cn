@@ -33,7 +33,7 @@ typedef struct {
     const char *notice; // NULL or "" = none
     bool trouble;       // it is about a problem
     uint8_t dropped;    // it is about these players, bit by slot
-    int waiting;        // the game stands still, and this comes before other notices: slot + 1, or -1 = the own connection is gone
+    int waiting;        // the game stands still, which is told when there is no other notice: slot + 1, or -1 = the own connection is gone
 } UiOver;
 void ui_over(UiView *v, const UiOver *o); // what lies over the map
 void ui_leave(UiView *v, const UiOver *o); // the same question as a page, where there is no map

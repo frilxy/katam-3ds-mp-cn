@@ -46,7 +46,7 @@ static u64 net_closing_since;
 
 static u64 platform_ms(void) { return (u64)now * 17; }
 static bool platform_resumed(void) { bool v = resumed; resumed = false; return v; }
-static void platform_set_online(bool a, bool b) { (void)a, (void)b; }
+static void platform_set_online(bool a) { (void)a; }
 static bool network_used(unsigned who) { return network & who; }
 static const char *network_up(unsigned who) { network |= who; return NULL; }
 static void network_down(unsigned who) { network &= ~who; }

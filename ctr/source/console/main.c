@@ -86,11 +86,12 @@ static void notice(const char *s) { tell(s), notice_trouble = true; }
 static const char save_trouble[] = "Can't save.\nIs the SD card full, locked or missing?";
 static const char no_longer_same[] = "Out of sync, saving is off.\nLeave and start again.";
 static char unsaved[60]; // why nothing is saved, for the rest of this game. "": it is
+static u64 unsaved_until; // it is told for a while, and again with the question whether to leave
 static bool save_lost; // since a save could not be written, until one was
 
 static const char *current_notice(void) {
     if (platform_ms() < notice_until) return notice_text;
-    if (menu.screen == SCR_GAME) return save_lost ? save_trouble : unsaved[0] ? unsaved : NULL;
+    if (menu.screen == SCR_GAME) return save_lost ? save_trouble : unsaved[0] && platform_ms() < unsaved_until ? unsaved : NULL;
     return last_run && menu.screen == SCR_MAIN ? last_run : sound_notice;
 }
 
@@ -199,7 +200,7 @@ static u32 page(const char *title, const char *body, const char *a, const char *
     static UiView v;
     u32 keys = (a ? KEY_A : 0) | (b ? b_key : 0) | more;
     ui_page(&v, title, body, a, b);
-    if (b && b_key == KEY_START) v.button[a ? 1 : 0].key = 'S';
+    if (b && b_key != KEY_B) v.button[a ? 1 : 0].key = b_key == KEY_X ? 'X' : 'S';
     if (help) snprintf(v.help, sizeof v.help, "%s", help);
     while (aptMainLoop()) {
 #ifdef AUTOTEST
@@ -211,7 +212,7 @@ static u32 page(const char *title, const char *body, const char *a, const char *
         if (k) return page_answer(k);
         MapInput t = finger();
         unsigned m = show_view(&v, &t, 0);
-        k = ((m & MK_A ? KEY_A : 0) | (m & MK_B ? KEY_B : 0) | (m & MK_START ? KEY_START : 0)) & keys;
+        k = ((m & MK_A ? KEY_A : 0) | (m & MK_B ? KEY_B : 0) | (m & MK_START ? KEY_START : 0) | (m & MK_X ? KEY_X : 0)) & keys;
         if (k) return page_answer(k);
     }
     return 0;
@@ -388,7 +389,8 @@ static struct {
     u32 swallowed; // buttons that answered and are still down: not for the game
     bool log_view; // on the bottom screen: the log instead of the map. Every game begins with the map
     SaveEntry save; // the save that is played. id 0: it is on another console, and nothing is written here
-    bool unborn;    // a new save that is not on the card yet
+    bool unborn;    // a new save that is not on the card yet, for a game alone
+    bool new_save;  // the same, also as a host
     int leader;     // online: the slot of the player who has it
     SaveTrack track;
     uint8_t *saved, *copy, *past; // past: online only
@@ -608,7 +610,7 @@ static void begin_read(void) {
     if (begin.chosen != SAVE_NEW) r = savelist_load(SAVE_DIR, begin.chosen, begin.data);
     if (r == SAVE_DONE && begin.online && !save_for_session(begin.data)) r = SAVE_IS_DAMAGED;
     begin.trouble = r == SAVE_DONE ? NULL : r == SAVE_IS_DAMAGED ? "This save is damaged." : r == SAVE_NOT_READ
-                  ? "Can't read the save. Check the SD card." : "That didn't work. Is the SD card full?";
+                  ? "Can't read the save. Check the SD card." : "Can't write to the SD card. Is it full?";
 }
 
 static void begin_save(bool online, void (*then)(void)) {
@@ -784,7 +786,7 @@ static void end_session(void) {
     nif_leave();
     if (!net_closing) net_closing_since = platform_ms();
     net_closing = true;
-    platform_set_online(false, false);
+    platform_set_online(false);
 }
 
 // After a rollback the other Kirbys glide to their corrected place. Drawing only; the tags follow.
@@ -807,6 +809,7 @@ static void play_start(bool online) {
     u64 t = svcGetSystemTick();
     menu_music_stop(); // it uses the memory of the game
     memset(&g, 0, sizeof g);
+    last_view.ask = false; // it fades out, and nobody can answer any more
     g.online = online;
     g.drag_y = -1;
     g.tapped = -1;
@@ -821,7 +824,7 @@ static void play_start(bool online) {
     NifStart st;
     if (ok && online) {
         ok = nif_start_info(&st);
-        if (!ok) snprintf(err, sizeof err, "%s", nif_last_error()[0] ? nif_last_error() : "The game ended before it started.");
+        if (!ok) snprintf(err, sizeof err, "%s", nif_last_error()[0] ? nif_last_error() : "Couldn't start the game.");
         nif_lobby(&g.lobby);
         dropped_begin(&g.dropped);
         g.waiting = (Waiting){0}, g.waits = 0;
@@ -834,13 +837,13 @@ static void play_start(bool online) {
             in.player_mask = st.player_mask, in.local_slot = (uint8_t)st.local_slot, in.colour = st.colour;
             g.leader = g.lobby.leader_slot;
             ui_kirbys(st.colour, 0);
-            if (g.leader == st.local_slot) g.save = begin.save, name_players();
+            if (g.leader == st.local_slot) g.save = begin.save, g.new_save = begin.chosen == SAVE_NEW, name_players();
         }
     } else if (ok) {
         ok = !begin.trouble;
         if (!ok) snprintf(err, sizeof err, "%s", begin.trouble), saves_known = false;
         g.save = begin.save, g.save.who[0] = 0;
-        g.unborn = begin.chosen == SAVE_NEW;
+        g.unborn = g.new_save = begin.chosen == SAVE_NEW;
         if (!g.unborn) in.sram = g.copy, in.sram_size = size;
         in.one_file = SKIP_FILE_SELECT;
 #ifdef AUTOTEST
@@ -873,7 +876,7 @@ static void play_start(bool online) {
     playing = true;
     last_run = NULL;
     diag_play(&in);
-    platform_set_online(online, online);
+    platform_set_online(online);
     sound_start(app_audio_rate());
     g.fps_since = svcGetSystemTick();
     app_wide_set(cfg.picture == PICTURE_WIDE);
@@ -907,7 +910,7 @@ static bool submit_save(void) {
     if (g.unborn && !save_has_game(g.copy)) return true;
     g.save.when = time(NULL);
     if (!writer_submit_save(SAVE_DIR, &g.save, g.copy)) return false;
-    g.unborn = false;
+    g.unborn = g.new_save = false;
     return true;
 }
 
@@ -931,7 +934,7 @@ static void write_or_ask(void) {
         if (!writer_failed() && taken) return;
         if (g.online) net_close_now(); // nobody polls while a page is up
         menu_sound_play(MENU_ERROR);
-        if (!(page("Not saved", "Is the SD card full or locked?", "Try again", "Leave anyway", KEY_B, NULL, 0) & KEY_A)) return;
+        if (!(page("Not saved", "Is the SD card full or locked?", "Try again", "Leave anyway", KEY_X, NULL, 0) & KEY_A)) return;
     }
 }
 
@@ -994,6 +997,7 @@ static void play_stop(const char *why) {
     g.saved = g.copy = g.past = NULL;
     fade_begin(&menu_fade, false);
     menu_music_start(rom, rom_size);
+    menu.unborn = g.new_save;
     game_over(g.online, why);
 }
 
@@ -1011,7 +1015,7 @@ static const char *report_label(void) {
     case DIAG_REPORT_SAVING: return "Saving...";
     case DIAG_REPORT_SAVED: return "Saved";
     case DIAG_REPORT_FAILED: return "Not saved";
-    default: return "Not in this build";
+    default: return "Not available";
     }
 }
 
@@ -1047,6 +1051,9 @@ static void draw_nametags(PicturePlace place) {
         head[i] = (TagHead){p.x + dx, p.y + dy, p.visible};
     }
     ui_draw_tags(tag, colour, head, place);
+    // Not in the moment in which the CPU has taken over already.
+    if (g.waits < 0 || (g.waits && people_here(&g.lobby, g.net.cpu_mask) >> (g.waits - 1) & 1))
+        ui_draw_waiting(g.waits > 0 ? g.waits - 1 : -1, place); // the player looks here, not at the bottom screen
 }
 
 static UiOver over_now(void) {
@@ -1060,6 +1067,7 @@ static UiOver over_now(void) {
 static void ask_to_leave(void) {
     menu_sound_play(MENU_OK);
     g.asking = true, g.answer = 1;
+    if (unsaved_until < platform_ms() + 8000) unsaved_until = platform_ms() + 8000;
 }
 
 // Without a map: the players and two buttons, or the question. black > 0: the picture is fading.
@@ -1244,6 +1252,8 @@ static bool simulate(uint32_t flags) {
         if (g.net.desyncs && !g.track.stopped) { // the consoles play different games: none of them is the group's any more
             savetrack_stop(&g.track);
             snprintf(unsaved, sizeof unsaved, "%s", no_longer_same);
+            unsaved_until = platform_ms() + 12000;
+            menu_sound_play(MENU_ERROR);
             save_lost = false;
             g.header_age = 0;
         }
@@ -1341,6 +1351,7 @@ static void people_step(void) {
     g.waits = waits == WAITING_OWN ? -1 : waits + 1;
     if (!unsaved[0] && g.leader >= 0 && g.leader != l.local_slot && !(people_here(&l, g.net.cpu_mask) >> g.leader & 1)) {
         snprintf(unsaved, sizeof unsaved, "No saving without %s.", l.player[g.leader].tag);
+        unsaved_until = platform_ms() + 14000; // the news that the player is gone comes first and takes 6 s of it
         g.header_age = 0;
     }
     if (!dropped_news(&g.dropped, &g.lobby, g.net.cpu_mask, said, sizeof said)) return;
@@ -1376,6 +1387,12 @@ static void judge_rollbacks(void) {
     *j = (Judged){.since = platform_ms(), .had = *l};
 }
 
+static void home_refused(void) { // for each refresh with a session
+    if (!aptCheckHomePressRejected()) return;
+    tell("No HOME Menu in multiplayer.");
+    g.header_age = 0;
+}
+
 // One refresh. False when the game has ended and the menu takes over.
 static bool play_refresh(void) {
     diag_timer_start(DIAG_T_IDLE);
@@ -1386,7 +1403,7 @@ static bool play_refresh(void) {
     if (g.online && nif_state() != NIF_PLAYING) {
         char why[160];
         snprintf(why, sizeof why, "%s",
-                 platform_cut_off() ? "You dropped out because the game was suspended." : nif_last_error());
+                 platform_cut_off() ? "Connection lost." : nif_last_error());
         play_stop(why[0] ? why : "The game has ended.");
         return false;
     }
@@ -1482,10 +1499,7 @@ static bool play_refresh(void) {
     if (savetrack_poll(&g.track, frame_now(), frame_confirmed(), sram_version(), app_sram()) &&
         submit_save())
         savetrack_written(&g.track);
-    if (aptCheckHomePressRejected()) {
-        tell("No HOME Menu in multiplayer.");
-        g.header_age = 0;
-    }
+    home_refused();
     leave = bottom_buttons() || leave;
     bool end = g.over.from && g.net.confirmed >= g.over.from; // the same on every console
     if (!g.online && app_session_over && app_session_over()) leave = true; // back to the list of saves
@@ -1582,6 +1596,7 @@ static void room_refresh(void) {
         draw_play(true);
         video_end();
     }
+    home_refused();
     room_paint();
     if (shut) room_close("collection room closed by the session: colour, state of the session");
     else if (app_session_over() || g.tapped >= 0 || g.asking) room_close("collection room left: colour, state of the session");
@@ -1635,17 +1650,18 @@ static void speed_step(void) { // for each round of run()
     if (now) tell("Running as slow as an Old 3DS.");
 }
 
-static void near_step(void) { // for each picture of the menus
+// For each picture of the menus. True: the list has changed under the star.
+static bool near_step(void) {
     static const uint8_t build[16] = BUILD_ID;
     if (near_on && menu.screen != SCR_NEAR && menu.screen != SCR_CONNECTING) near_end();
-    if (menu.screen != SCR_NEAR) return;
+    if (menu.screen != SCR_NEAR) return false;
     NifNear games[NIF_NEAR_MAX];
     if (!near_on && !net_closing && rom_at == ROM_READY && link_out_of_the_way(0)) {
         const char *why = nif_scan_start(rom_sha1, build);
         near_on = !why;
-        if (why) menu_message(&menu, SCR_LOCAL, why);
+        if (why) menu_message(&menu, SCR_LOCAL, why), menu.back_row = 1;
     }
-    menu_near(&menu, games, near_on ? nif_scan_list(games) : -1);
+    return menu_near(&menu, games, near_on ? nif_scan_list(games) : -1);
 }
 
 static void connect_now(void) {
@@ -1673,7 +1689,7 @@ static void connect_now(void) {
     memcpy(c.rom_sha1, rom_sha1, sizeof c.rom_sha1);
     c.max_rollback = slow() ? OLD_ROLLBACK : 0;
     c.told_rollback = slow() ? OLD_TOLD : 0;
-    platform_set_online(true, false);
+    platform_set_online(true);
     nif_connect(&c, platform_ms()); // a failure shows up as NIF_ERROR
     nif_set_colour(my_colour);
 }
@@ -1788,6 +1804,8 @@ static bool menu_frame(void) {
     if (sprayed && platform_ms() >= sprayed_at + 200) menu_sound_play(MENU_SPRAY), sprayed_at = platform_ms(); // one for all who are sprayed at once
     static const uint8_t nothing[NIF_TREASURES];
     if (menu_in_lobby(&menu)) nif_set_treasures(menu.save_id > 0 ? menu.save.treasures : menu.save_id == SAVE_NEW ? nothing : NULL);
+    menu.guests = false;
+    for (int i = 0; i < APP_PLAYERS; i++) menu.guests |= lobby.player[i].present && i != lobby.local_slot;
     menu.room = lobby.has_treasures && app_room_colour && !begin.data; // begin: the game is about to start
     input_scan();
     static Combo combo; // held on the way into the menu or by habit, it neither begins the game nor opens anything
@@ -1798,6 +1816,7 @@ static bool menu_frame(void) {
                  (d & KEY_START ? MK_START : 0) | (d & KEY_SELECT ? MK_SELECT : 0) | (d & KEY_X ? MK_X : 0) | (d & KEY_LEFT ? MK_LEFT : 0) | (d & KEY_RIGHT ? MK_RIGHT : 0);
     const char *closed = nif_missing();
     platform_cut_off(); // the menu explains a closed session by itself
+    home_refused();
     diag_news();
     // Taps came with the last picture. They count for what it showed.
     static unsigned tapped;
@@ -1811,7 +1830,7 @@ static bool menu_frame(void) {
     else if (!on_question && tapped_on == menu.screen) k |= tap;
     unsigned a = 0;
     const Menu was = menu;
-    near_step();
+    if (near_step()) k &= ~MK_A; // it was meant for what stood there before
     if (last_view.kind != UI_BLACK) saves_ahead();
     if (menu.screen == SCR_ONLINE && closed) menu_message(&menu, SCR_MULTI, closed);
     else if (menu.screen == SCR_LOCAL && nif_local_missing()) menu_message(&menu, SCR_MULTI, nif_local_missing()), menu.back_row = 1;
