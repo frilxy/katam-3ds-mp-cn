@@ -23,7 +23,7 @@ class Core {
         const c = new Core();
         c.log = [];
         c.m = await create({ ...options, log: (s) => { c.log.push(s); if (log) log(s); } });
-        rom = rom || fs.readFileSync(process.env.KATAM_ROM || path.join(ROOT, 'third_party/katam/baserom.gba'));
+        rom = rom || fs.readFileSync(process.env.KATAM_ROM || path.join(ROOT, 'decomp/baserom.gba'));
         c.m.HEAPU8.set(rom, 0x08000000);
         const p = sram ? c.m._malloc(sram.length) : 0;
         if (sram) c.m.HEAPU8.set(sram, p);
@@ -147,7 +147,7 @@ let syms;
 function symbol(a) {
     if (!syms) {
         syms = require('child_process').execFileSync('/usr/bin/env', ['arm-none-eabi-nm', '-n',
-            path.join(ROOT, 'third_party/katam/katam.elf')], { maxBuffer: 1 << 26,
+            path.join(ROOT, 'decomp/katam.elf')], { maxBuffer: 1 << 26,
             env: { ...process.env, PATH: process.env.PATH + ':/opt/devkitpro/devkitARM/bin' } }).toString().split('\n')
             .map((l) => l.split(' ')).filter((l) => /^0[23]/.test(l[0]) && !/^\$|^\./.test(l[2] || '$'))
             .map((l) => [parseInt(l[0], 16), l[2]]);

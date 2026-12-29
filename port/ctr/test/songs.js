@@ -75,7 +75,7 @@ if (require.main !== module) return;
 
 (async () => {
     const [first = 0, last = 626, short = 900, long = 3600] = process.argv.slice(2).map(Number);
-    const names = fs.readFileSync(ROOT + '/third_party/katam/sound/song_table.inc', 'latin1').split('\n').map((l) => /^\s*song (\w+)/.exec(l)).filter(Boolean).map((m) => m[1]);
+    const names = fs.readFileSync(ROOT + '/decomp/sound/song_table.inc', 'latin1').split('\n').map((l) => /^\s*song (\w+)/.exec(l)).filter(Boolean).map((m) => m[1]);
     const r = await Ref.open(), c = await Core.open(), s = new Sound(r, c), table = at('gSongTable');
     const sum = { entries: 0, empty: 0, silent: [], silentThere: [], before: [], tone: 0, toneMusic: 0, differ: [], types: new Map(), running: 0, frames: 0 };
     for (let n = first; n <= last && n < names.length; n++) {

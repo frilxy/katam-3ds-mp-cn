@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
 const ROOT = path.resolve(__dirname, '../../..');
-const rom = fs.readFileSync(process.env.KATAM_ROM || path.join(ROOT, 'third_party/katam/baserom.gba'));
+const rom = fs.readFileSync(process.env.KATAM_ROM || path.join(ROOT, 'decomp/baserom.gba'));
 const PROPS = 0x089331AC, INFO = 0x08D6499C, PALS = 0x08D63288, MAPS = 0x08D64520, KINDS = 0x08D63330, LAYERS = 0x08D63C28, ATTR = 0x082D88B8;
 const u8 = (a) => rom[a - 0x08000000], u16 = (a) => rom.readUInt16LE(a - 0x08000000), u32 = (a) => rom.readUInt32LE(a - 0x08000000);
 const inRom = (a) => a >= 0x08000000 && a < 0x08000000 + rom.length;

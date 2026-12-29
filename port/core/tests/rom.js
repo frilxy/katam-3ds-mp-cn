@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs'), path = require('path');
 const { Core, fn, ROOT } = require('./core.js');
-const katam = path.join(ROOT, 'third_party/katam');
+const katam = path.join(ROOT, 'decomp');
 
 // Functions and data objects of the original program, by address.
 function symbols() {

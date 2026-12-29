@@ -8,7 +8,7 @@ export TMPPREFIX=$R/tmp/core/zsh            # zsh here-documents ignore TMPDIR
 export EM_CACHE=$R/build/emcache
 export NODE_COMPILE_CACHE= NODE_DISABLE_COMPILE_CACHE=1 NODE_REPL_HISTORY=
 export PYTHONDONTWRITEBYTECODE=1
-export KATAM_DECOMP=$R/third_party/katam EMSDK=$R/build/emsdk BUILD=$R/build/web
+export KATAM_DECOMP=$R/decomp EMSDK=$R/build/emsdk BUILD=$R/build/web
 export MAKEFLAGS=-j4
 mkdir -p "$TMPDIR"
 # The port's Makefile sets BUILD itself, so it has to be given on the command line.

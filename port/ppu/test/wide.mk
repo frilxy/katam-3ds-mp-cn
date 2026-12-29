@@ -68,7 +68,7 @@ wide-scan: $(W)/katam-wide-scan.wasm
 # The cycle model: node test/wide_record.js FILE, then make wide-sim SCENES=FILE.
 SCENES ?= $(wildcard $(T)/*.scenes)
 wide-sim: $(B)/armsim $(B)/sim_wide$(OPT).elf
-	$(B)/armsim -wide $(B)/sim_wide$(OPT).elf $(R)/third_party/katam/baserom.gba $(SCENES)
+	$(B)/armsim -wide $(B)/sim_wide$(OPT).elf $(R)/decomp/baserom.gba $(SCENES)
 $(B)/sim_wide$(OPT).elf: test/sim_wide.c ppu_wide.c ppu_fast.c $(HDRS)
 	$(ARMCC) $(ARMF) $(OPT) -DPPU_FORMAT=1 -fno-tree-loop-distribute-patterns -nostdlib -nostartfiles -Wl,-Ttext=0x100000,-e,sim_entry test/sim_wide.c ppu_wide.c -lgcc -o $@
 # The same for all that a frame costs outside the game: capture, self-check, noting the sprites.
@@ -79,7 +79,7 @@ CTRF := -O2 -g0 $(ARMF) -mword-relocations -mstructure-size-boundary=32 -fno-sho
     -include port/prelude.h -include port/ram_symbols.h -include port/rom_data.h
 SIMO := $(addprefix $(W)/arm/,ppu_fast.o ppu_wide.o ppu_capture.o ppu_port.o ppu_wide_game.o ppu_wide_screens.o ppu_screen.o ppu_wide_around.o ppu_paints.o sim_frame.o video_conv.o)
 wide-frame-sim: $(B)/armsim $(W)/arm/frame.elf
-	$(B)/armsim -frame $(W)/arm/frame.elf $(R)/third_party/katam/baserom.gba $(SCENES)
+	$(B)/armsim -frame $(W)/arm/frame.elf $(R)/decomp/baserom.gba $(SCENES)
 $(W)/arm/frame.elf: $(SIMO)
 	@$(ARMCC) $(ARMF) -nostartfiles -Wl,-Ttext=0x100000,-e,sim_entry $^ -o $@
 # The model knows no floating point registers.

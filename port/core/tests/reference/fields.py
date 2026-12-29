@@ -12,7 +12,7 @@ from pathlib import Path
 
 R = Path(__file__).resolve().parents[4]
 OUT = R / 'build/reference'
-GAME = R / 'third_party/katam'
+GAME = R / 'decomp'
 TOOL = os.environ.get('DEVKITARM', '/opt/devkitpro/devkitARM') + '/bin/arm-none-eabi-'
 CC = [TOOL + 'gcc', '-mthumb', '-g', '-w', '-fno-short-enums', '-std=gnu99', '-fgnu89-inline', '-DMODERN=1',
       '-I', str(GAME / 'include'), '-x', 'c', '-c', '-', '-o']

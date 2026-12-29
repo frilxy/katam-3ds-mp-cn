@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# From fresh third_party/katam (built) and third_party/katam-port trees to a ready core:
+# From a built decomp/ and a fresh third_party/katam-port tree to a ready core:
 # patches katam-port, generates build/web/port-src and build/web/generated, builds the node test program.
 set -e
 . "$(cd "$(dirname "$0")" && pwd)/env.sh"
 [ -n "${KATAM_SETUP_LOCKED:-}" ] || KATAM_SETUP_LOCKED=1 exec "$R/port/locked.sh" "$R/port/setup.sh" "$@" # others read the generated trees
 P=$R/third_party/katam-port PATCH=$R/port/patches/katam-port.patch
-[ -f "$KATAM_DECOMP/katam.elf" ] || { echo "build third_party/katam first"; exit 1; }
+[ -f "$KATAM_DECOMP/katam.elf" ] || { echo "build decomp/ first"; exit 1; }
 mkdir -p "$EMSDK/upstream/bin"
 EM=$(cd "$(dirname "$(command -v emcc)")" && cd "$(dirname "$(readlink emcc || echo emcc)")/../libexec" && pwd)
 [ -e "$EMSDK/upstream/emscripten" ] || ln -s "$EM" "$EMSDK/upstream/emscripten"

@@ -4,7 +4,7 @@
 #   make -f test/ranges.mk run      loads the ROM with the program's own threads, in the emulator
 #   make -f test/ranges.mk check    only tests it: fails if the menu reads anything outside it
 # Needs `make -C ../port/ctr soundhost` and node.
-ROM       ?= $(firstword $(wildcard ../third_party/katam/baserom.gba))
+ROM       ?= $(firstword $(wildcard ../decomp/baserom.gba))
 HOSTCC    ?= clang
 PYTHON    ?= python3
 BINARYEN  ?= $(dir $(realpath $(shell command -v emcc)))../libexec/binaryen/bin

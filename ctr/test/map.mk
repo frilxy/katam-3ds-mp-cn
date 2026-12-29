@@ -5,7 +5,7 @@
 #                                    screen, in an emulator or on a console, and measures the time
 #   make -f test/map.mk run          builds that and runs it in the emulator
 # Needs the headless build of the game: port/core/tests/core.js and build/core.
-ROM    ?= $(firstword $(wildcard ../third_party/katam/baserom.gba))
+ROM    ?= $(firstword $(wildcard ../decomp/baserom.gba))
 HOSTCC ?= clang
 TMP    ?= ../tmp/ctr-map
 STATES := $(TMP)/states

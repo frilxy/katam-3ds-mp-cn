@@ -57,7 +57,7 @@ const text = (w) => `alike ${w.alike.toFixed(3)}, level ${w.level.toFixed(2)}, t
 (async () => {
     const [, , kind, one, two, three] = process.argv, r = await Ref.open(), c = await Core.open(), s = new Sound(r, c), w = new Wave(r, c);
     if (kind === 'songs' || kind === 'over') {
-        const names = fs.readFileSync(ROOT + '/third_party/katam/sound/song_table.inc', 'latin1').split('\n').map((l) => /^\s*song (\w+)/.exec(l)).filter(Boolean).map((m) => m[1]);
+        const names = fs.readFileSync(ROOT + '/decomp/sound/song_table.inc', 'latin1').split('\n').map((l) => /^\s*song (\w+)/.exec(l)).filter(Boolean).map((m) => m[1]);
         const table = at('gSongTable'); const over = kind === 'over', start = (n) => { r.call('m4aSongNumStart', n); c.m._SndDo(0, n, 0, 0); };
         let bad = 0, played = 0, least = [2, ''];
         for (let n = +(one || 0); n <= +(two || 626) && n < names.length; n++) {

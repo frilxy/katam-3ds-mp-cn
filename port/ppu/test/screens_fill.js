@@ -7,7 +7,7 @@
 process.env.WIDE_BUILD = process.env.WIDE_BUILD || 'build/ppu/screens';
 const fs = require('fs'), path = require('path'), { execFile, execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '../../..'), DIR = path.join(ROOT, 'build/ppu/fill');
-const rom = fs.readFileSync(path.join(ROOT, 'third_party/katam/baserom.gba'));
+const rom = fs.readFileSync(path.join(ROOT, 'decomp/baserom.gba'));
 const r32 = (a) => rom.readUInt32LE(a - 0x08000000), r16 = (a) => rom.readUInt16LE(a - 0x08000000);
 
 // ---- The artwork as palette numbers ---------------------------------------------------------------

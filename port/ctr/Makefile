@@ -11,7 +11,7 @@
 
 R     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
 PORT  := $(R)/third_party/katam-port
-DEC   := $(R)/third_party/katam
+DEC   := $(R)/decomp
 WEB   := $(R)/build/web
 HERE  := $(R)/port/ctr
 # SAN=1: the test program with alignment and NULL checks, in a folder of its own.

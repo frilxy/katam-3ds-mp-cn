@@ -52,7 +52,7 @@ class Wide extends core.Core {
     static async open(on = 1, save = null) {
         const c = new Wide(), s = process.env.SCAN ? scan(c) : null;
         c.m = await create({ ...(s && s.options), log: (t) => { if (process.env.LOG) console.log(t); } });
-        const rom = fs.readFileSync(process.env.KATAM_ROM || path.join(ROOT, 'third_party/katam/baserom.gba'));
+        const rom = fs.readFileSync(process.env.KATAM_ROM || path.join(ROOT, 'decomp/baserom.gba'));
         c.m.HEAPU8.set(rom, 0x08000000);
         c.m._WideTestInit(on);
         c.m._WideTestRule(process.env.ORIGINAL ? 0 : 1); // ORIGINAL=1: the game creates and removes objects by the original view

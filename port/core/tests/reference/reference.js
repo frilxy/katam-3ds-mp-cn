@@ -6,7 +6,7 @@ const createGba = require(path.join(ROOT, 'build/reference/gba.js'));
 const FIELDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'build/reference/fields.json')));
 const NM = (process.env.DEVKITARM || '/opt/devkitpro/devkitARM') + '/bin/arm-none-eabi-nm';
 
-const symbols = execFileSync(NM, ['-n', path.join(ROOT, 'third_party/katam/katam.elf')], { maxBuffer: 1 << 28 })
+const symbols = execFileSync(NM, ['-n', path.join(ROOT, 'decomp/katam.elf')], { maxBuffer: 1 << 28 })
     .toString().split('\n').map((l) => l.split(' ')).filter((l) => l.length === 3 && !/^[$.]/.test(l[2]));
 const address = new Map(symbols.map((l) => [l[2], parseInt(l[0], 16)]));
 const code = symbols.filter((l) => /^08/.test(l[0]) && /[tT]/.test(l[1])).map((l) => [parseInt(l[0], 16), l[2]]);
@@ -24,7 +24,7 @@ const FRAME_CYCLES = 280896;
 class Ref {
     static async open(sram, setup) {
         const r = new Ref(), m = r.m = await createGba();
-        m.HEAPU8.set(fs.readFileSync(path.join(ROOT, 'third_party/katam/katam.gba')), m._gba_rom());
+        m.HEAPU8.set(fs.readFileSync(path.join(ROOT, 'decomp/katam.gba')), m._gba_rom());
         r.base = [0, 1, 2, 3, 4, 5, 6].map((i) => m._gba_mem(i));
         m.HEAPU8.fill(0xFF, r.base[6], r.base[6] + 0x10000);
         if (sram) m.HEAPU8.set(sram.subarray(0, 0x10000), r.base[6]);

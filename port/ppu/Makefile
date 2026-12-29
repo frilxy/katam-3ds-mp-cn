@@ -28,7 +28,7 @@ CC     := $(CLT)/usr/bin/clang -isysroot $(CLT)/SDKs/MacOSX.sdk
 export ASAN_OPTIONS := abort_on_error=0
 export UBSAN_OPTIONS := abort_on_error=0
 export TSAN_OPTIONS := abort_on_error=0
-INC    := -I. -Itest -Itest/shim -I$(KP) -I$(R)/third_party/katam/include
+INC    := -I. -Itest -Itest/shim -I$(KP) -I$(R)/decomp/include
 # The platform files use anonymous GBA types and block comments with /* inside.
 CF     := -std=gnu11 -g -Wall -Wextra -Wno-comment -Wno-sign-compare $(INC) -include test/shim/map.h
 SAN    := -O1 -fsanitize=address,undefined -fno-sanitize-recover=all
