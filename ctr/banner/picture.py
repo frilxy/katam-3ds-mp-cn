@@ -94,6 +94,15 @@ def carried_on(picture, reach=24):
     return [[p or (0, 0, 0) for p in row] for row in out]
 
 
+def enlarged(picture, least=480):
+    """Pixel art made of whole squares, so that outlines and texture keep its pixels: every pixel
+    repeated until the longer side has at least this many. Larger pictures stay as they are."""
+    times = -(-least // max(len(picture), len(picture[0])))
+    if times < 2:
+        return picture
+    return [[p for p in row for _ in range(times)] for row in picture for _ in range(times)]
+
+
 def resized(rows, width, height):
     """Lanczos, any number of channels, results not rounded. Transparency must be premultiplied."""
     def weights(old, new):

@@ -4,7 +4,7 @@
 # make -f ctr/banner/Makefile test          show that the checks find faults, such as those that freeze a console
 # make -f ctr/banner/Makefile same KNOWN=x.cgfx    rebuild a model known to work from its parts and compare
 #
-# Needs Python 3 (nothing installed with it), ffmpeg and bannertool. The logo, the song and
+# Needs Python 3 (nothing installed with it), ffmpeg and bannertool. The logo (a mirror), the song and
 # the icon are not in the repository. Without them the build says so and uses generated art.
 HERE := $(dir $(lastword $(MAKEFILE_LIST)))
 ROOT := $(abspath $(HERE)../..)
@@ -12,7 +12,7 @@ ROOT := $(abspath $(HERE)../..)
 PYTHON     ?= python3
 FFMPEG     ?= ffmpeg
 BANNERTOOL ?= $(ROOT)/third_party/bannertool/bannertool
-LOGO       ?= $(ROOT)/KAtM_logo.webp
+LOGO       ?= $(ROOT)/KAtM_mirror.png
 SONG       ?= $(ROOT)/kirby_theme.mp3
 ICON       ?= $(ROOT)/KAtM_icon.png
 BANNER     ?= 3d

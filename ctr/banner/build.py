@@ -27,7 +27,7 @@ def make_parts(args, out):
     subprocess.run([sys.executable, args.art, out], check=True)  # icon.png, banner.png, banner.wav
     if args.logo:
         raw = picture.read(args.logo, args.ffmpeg)
-        logo = picture.without_specks(raw)
+        logo = picture.enlarged(picture.without_specks(raw))
         if not args.flat:
             (out / "model.cgfx").write_bytes(extrude.make(logo))
         picture.png(out / "banner.png", images.flat(logo))

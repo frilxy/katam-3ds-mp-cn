@@ -12,15 +12,16 @@ import cgfx
 import picture
 
 WIDTH = 23.0  # of the logo; more than 27 has been seen cut off at the sides while it turns
+HEIGHT = 16.0  # at most: a logo nearly as high as wide would not leave the room check.py asks for
 LIFT = 1.6  # of its middle. The camera looks level from a height of 1
-THICKNESS = 2.0
+THICKNESS = 1.3
 TEXTURE = (256, 256)
 SWATCH = 8  # texels; the bottom row of the texture holds one swatch per wall colour
 INSET = 0.8  # pixels the outline runs inside the logo's edge
 STRAIGHT = 0.4  # pixels an outline may be off when points along it are left out
 SMALLEST = 60  # square pixels; smaller holes are closed
 SHADE = 0.8  # of the walls against the logo's rim, so that the depth shows
-INK = (24, 42, 116)  # for walls whose rim is too dark for that
+INK = (147, 64, 0)  # for walls whose rim is too dark for that: deep gold
 
 
 def softened(rows):
@@ -187,7 +188,7 @@ def build(logo):
     rows = TEXTURE[1] - SWATCH
     texels = picture.resized(colours, TEXTURE[0], rows)
     swatches = []
-    scale = WIDTH / width
+    scale = min(WIDTH / width, HEIGHT / height)
 
     def place(p):
         return (p[0] - width / 2) * scale, (p[1] + height / 2) * scale

@@ -19,8 +19,8 @@ BANNERTOOL ?= ../third_party/bannertool/bannertool
 PYTHON     ?= python3
 HOSTCC     ?= clang
 
-TITLE   := Kirby & the Amazing Mirror
-ABOUT   := $(TITLE)\nGame Boy Advance
+TITLE   := Amazing Mirror 3DS
+ABOUT   := $(TITLE)
 AUTHOR  := nyannurs
 GAME    ?= # 1 = the real game
 AUTO    ?= # 1 = driven by a script
@@ -191,12 +191,12 @@ cia: $(if $(filter release,$(KIND)),lib-check banner-check) $(OUT)/$(NAME).cia
 	$(if $(filter release,$(KIND)),@$(PYTHON) tools/release.py add $(OUT)/$(NAME).cia \
 		$$(sed -n 's/^#define BUILD_ID_TEXT "\(.*\)"/\1/p' $(OUT)/build_id.h))
 
-# The banner of a release must be the one with the logo, not the one made without it.
-BANNER_SHA1 := 6872307b21825c7f03aab6b5675b45963fb5dca3
+# The banner of a release must be the one with the mirror and the song, not the one made without them.
+BANNER_SHA1 := 33708d30192ffd9869d5ac66ae923ade3d28503f
 .PHONY: banner-check
 banner-check: $(ART)/banner.bnr
 	@echo "$(BANNER_SHA1)  $(ART)/banner.bnr" | shasum -c - > /dev/null 2>&1 || \
-		{ echo "banner.bnr is not the expected one: no release. If the logo or song changed, set BANNER_SHA1."; exit 1; }
+		{ echo "banner.bnr is not the expected one: no release. If the mirror or the song changed, set BANNER_SHA1."; exit 1; }
 
 $(if $(filter release,$(KIND)),$(OUT)/$(NAME).elf: | lib-check)
 $(OUT)/$(NAME).cia: $(OUT)/$(NAME).elf $(OUT)/$(NAME).smdh $(ART)/banner.bnr meta/app.rsf tools/check_cia.py tools/set_version.py $(wildcard romfs/*)
