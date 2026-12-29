@@ -39,6 +39,9 @@
 //   200 wait measured      ... until the speed test has its results and only the graphics chip is left
 //   200 wait tested        ... until all of the speed test is over
 //   120 shot lobby name   both screens to sdmc:/3ds/katam/shots/name_{top,bottom}.bmp
+//   80 film on            for a video: both screens of every refresh from now on, as they lie in memory, in film-N.raw, and the
+//                         game's sound in film.pcm. "film off" ends it. About 0.5 MB a refresh: delete the files when they are cut
+//   0 film game 4500 5400  the same while the game is in these frames of its own; up to 16 of these
 //
 // The first word after "shot" is the screen that must be on. On "game" the game
 // must also have run, and its picture changed, since the picture before; "paused"
@@ -98,6 +101,11 @@ static int drag; // pixels down per frame, while a drag lasts
 static char typed[64], shot[40];
 static struct { int room, x, y; bool stay; } ending, apart;
 static int glides_wanted, glide_shot;
+static FILE *film, *film_pcm;
+static bool film_on;
+static struct { u32 from, to; } film_range[16];
+static int film_ranges;
+static u32 film_refresh, film_written;
 
 // Kept in memory during play: writing to the card would disturb what is measured.
 static char waiting[8000];
@@ -407,6 +415,9 @@ void input_scan(void) {
         else if (sscanf(w, "apart %d %d %d", &apart.room, &apart.x, &apart.y) == 3) {}
         else if (sscanf(w, "glide %d", &glides_wanted) == 1) glide_shot = 0;
         else if (!strcmp(w, "black")) count_black = true;
+        else if (!strcmp(w, "film on")) film_on = true;
+        else if (!strcmp(w, "film off")) film_on = false;
+        else if (film_ranges < 16 && sscanf(w, "film game %lu %lu", &film_range[film_ranges].from, &film_range[film_ranges].to) == 2) film_ranges++;
         else if (!strcmp(w, "title")) autotest_title = true;
         else if (!strcmp(w, "stats")) stats();
         else if (!strncmp(w, "picture ", 8)) {
@@ -455,6 +466,50 @@ bool autotest_typed(char *out, size_t size) {
     log_line(any ? "keyboard answered" : "keyboard cancelled");
     typed[0] = 0;
     return any;
+}
+
+// Film. A record is 'FILM', the refresh, the game frame, 1 in a game, then the top and the bottom screen, 3 bytes a dot, columns
+// from the left, each from the bottom up. Sound: 'SND ', the game frame, the number of stereo samples, the samples.
+
+static bool filming(void) {
+    if (film_on) return true;
+    if (strcmp(on, "game")) return false;
+    for (int i = 0; i < film_ranges; i++)
+        if (play_frames >= film_range[i].from && play_frames < film_range[i].to) return true;
+    return false;
+}
+
+// Copied first: written straight from the screen's memory, an emulator stores pages of something else.
+static u32 film_screen(gfxScreen_t screen, u8 *to) {
+    u16 h, w;
+    gfxScreenSwapBuffers(screen, false); // see save_screen()
+    const u8 *fb = gfxGetFramebuffer(screen, GFX_LEFT, &h, &w);
+    gfxScreenSwapBuffers(screen, false);
+    GSPGPU_InvalidateDataCache(fb, (u32)w * h * 3);
+    memcpy(to, fb, (u32)w * h * 3);
+    return (u32)w * h * 3;
+}
+
+static void film_frame(void) {
+    film_refresh++;
+    if (!filming()) return;
+    if (film && film_written % 1000 == 0) fclose(film), film = NULL; // no file over 2 GB
+    if (!film) {
+        char path[60];
+        snprintf(path, sizeof path, DIR "film-%lu.raw", film_written / 1000);
+        film = fopen(path, "wb");
+        if (!film) return;
+        setvbuf(film, NULL, _IOFBF, 32768); // a record goes to the card in one piece
+    }
+    static u8 *record;
+    if (!record) record = malloc(16 + (400 + 320) * 240 * 3);
+    if (!record) return;
+    const u32 head[4] = {0x4D4C4946, film_refresh, play_frames, !strcmp(on, "game")};
+    memcpy(record, head, 16);
+    u32 n = 16 + film_screen(GFX_TOP, record + 16);
+    n += film_screen(GFX_BOTTOM, record + n);
+    fwrite(record, 1, n, film);
+    film_written++;
 }
 
 static void save_screen(gfxScreen_t screen, const char *suffix) {
@@ -523,6 +578,7 @@ static void look_for_glide(void) {
 void autotest_after_frame(void) {
     if (count < 0) load();
     trace_frame();
+    film_frame();
     look_for_glide();
     if (!shot[0]) return;
     mkdir(DIR "shots", 0777);
@@ -537,9 +593,16 @@ void autotest_after_frame(void) {
 void autotest_note(const char *s) { log_line(s); } // not written during play: that takes 40 ms
 void autotest_end(void) {
     trace_write();
+    if (film) fclose(film);
+    if (film_pcm) fclose(film_pcm);
     log_line("end"), flush(); }
 
 void autotest_sound(const int16_t *stereo, size_t n) {
+    if (film_ranges || film_on) { // all of the game's sound: what is cut from it is decided later
+        if (!film_pcm) film_pcm = fopen(DIR "film.pcm", "wb");
+        const u32 head[3] = {0x20444E53, next_game_frame, (u32)n};
+        if (film_pcm) fwrite(head, 1, sizeof head, film_pcm), fwrite(stereo, 4, n, film_pcm);
+    }
     for (size_t i = 0; i < n * 2; i++)
         if (abs(stereo[i]) > loudest) loudest = abs(stereo[i]);
 }
