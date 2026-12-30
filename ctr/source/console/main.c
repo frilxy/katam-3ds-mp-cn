@@ -84,8 +84,8 @@ static void tell(const char *s) {
 }
 static void notice(const char *s) { tell(s), notice_trouble = true; }
 
-static const char save_trouble[] = "Can't save.\nIs the SD card full, locked or missing?";
-static const char no_longer_same[] = "Out of sync, saving is off.\nLeave and start again.";
+static const char save_trouble[] = "无法保存。\n请检查 SD 卡是否已插入、已满或锁定。";
+static const char no_longer_same[] = "联机失步，无法保存。\n请退出后重试。";
 static char unsaved[60]; // why nothing is saved, for the rest of this game. "": it is
 static u64 unsaved_until; // it is told for a while, and again with the question whether to leave
 static bool save_lost; // since a save could not be written, until one was
@@ -319,10 +319,10 @@ static void rom_poll(void) {
 static bool rom_problem(void) {
     if (no_memory) {
         diag_event(DIAG_E_ASSERT, 0, 0, "memory map failed");
-        page("Startup problem", no_memory, NULL, "Quit", KEY_START, old_code("E3"), 0);
+        page("启动错误", no_memory, NULL, "退出", KEY_START, old_code("E3"), 0);
         return false;
     }
-    u32 k = page("ROM problem", rom_body, "Try again", "Quit", KEY_START, app_is_stub ? "Y: go on without it" : old_code("E4"),
+    u32 k = page("ROM 错误", rom_body, "重试", "退出", KEY_START, app_is_stub ? "Y: go on without it" : old_code("E4"),
                  app_is_stub ? KEY_Y : 0);
     if (k & KEY_Y) rom_at = ROM_READY;
     else if (k & KEY_A) have_look = false, rom_begin();
@@ -604,14 +604,14 @@ static struct {
 static void begin_read(void) {
     SaveResult r = SAVE_DONE;
     if (!begin.data) {
-        begin.trouble = "Not enough memory. Restart the console.";
+        begin.trouble = "内存不足，请重启主机。";
         return;
     }
     memset(begin.data, 0xFF, KATAM_SAVE_SIZE);
     if (begin.chosen != SAVE_NEW) r = savelist_load(SAVE_DIR, begin.chosen, begin.data);
     if (r == SAVE_DONE && begin.online && !save_for_session(begin.data)) r = SAVE_IS_DAMAGED;
-    begin.trouble = r == SAVE_DONE ? NULL : r == SAVE_IS_DAMAGED ? "This save is damaged." : r == SAVE_NOT_READ
-                  ? "Can't read the save. Check the SD card." : "Can't write to the SD card. Is it full?";
+    begin.trouble = r == SAVE_DONE ? NULL : r == SAVE_IS_DAMAGED ? "此存档已损坏。" : r == SAVE_NOT_READ
+                  ? "无法读取存档，请检查 SD 卡。" : "无法写入 SD 卡，请检查剩余空间。";
 }
 
 static void begin_save(bool online, void (*then)(void)) {
@@ -805,7 +805,7 @@ static void game_over(bool online, const char *why) {
 }
 
 static void play_start(bool online) {
-    char err[160] = "Not enough memory. Restart the console.";
+    char err[160] = "内存不足，请重启主机。";
     size_t size = app_sram_size();
     u64 t = svcGetSystemTick();
     update_out_of_the_way(500);
@@ -826,12 +826,12 @@ static void play_start(bool online) {
     NifStart st;
     if (ok && online) {
         ok = nif_start_info(&st);
-        if (!ok) snprintf(err, sizeof err, "%s", nif_last_error()[0] ? nif_last_error() : "Couldn't start the game.");
+        if (!ok) snprintf(err, sizeof err, "%s", nif_last_error()[0] ? nif_last_error() : "无法开始游戏。");
         nif_lobby(&g.lobby);
         dropped_begin(&g.dropped);
         g.waiting = (Waiting){0}, g.waits = 0;
         if (ok && st.save_len != size) {
-            snprintf(err, sizeof err, "The host's save is damaged.");
+            snprintf(err, sizeof err, "房主的存档已损坏。");
             ok = false;
         }
         if (ok) {
@@ -898,7 +898,7 @@ static void check_writes(void) {
         return;
     }
     if (!strcmp(path, CONFIG_PATH)) {
-        notice("Can't save the settings.\nIs the SD card full or locked?");
+        notice("无法保存设置。\n请检查 SD 卡是否已满或锁定。");
     } else if (playing) {
         savetrack_failed(&g.track, frame_now());
         save_lost = true;
@@ -936,7 +936,7 @@ static void write_or_ask(void) {
         if (!writer_failed() && taken) return;
         if (g.online) net_close_now(); // nobody polls while a page is up
         menu_sound_play(MENU_ERROR);
-        if (!(page("Not saved", "Is the SD card full or locked?", "Try again", "Leave anyway", KEY_X, NULL, 0) & KEY_A)) return;
+        if (!(page("未保存", "SD 卡已满或已锁定吗？", "重试", "仍要退出", KEY_X, NULL, 0) & KEY_A)) return;
     }
 }
 
@@ -1014,10 +1014,10 @@ static bool touched(float x, float y, float w, float h) {
 static const char *report_label(void) {
     if (platform_ms() >= g.reported_until) return NULL;
     switch (diag_report_status()) {
-    case DIAG_REPORT_SAVING: return "Saving...";
-    case DIAG_REPORT_SAVED: return "Saved";
-    case DIAG_REPORT_FAILED: return "Not saved";
-    default: return "Not available";
+    case DIAG_REPORT_SAVING: return "保存中...";
+    case DIAG_REPORT_SAVED: return "已保存";
+    case DIAG_REPORT_FAILED: return "未保存";
+    default: return "不可用";
     }
 }
 
@@ -1352,7 +1352,7 @@ static void people_step(void) {
     const int waits = waiting_step(&g.waiting, platform_ms(), g.net.frame, g.net.waits_for, g.net.silent_ms);
     g.waits = waits == WAITING_OWN ? -1 : waits + 1;
     if (!unsaved[0] && g.leader >= 0 && g.leader != l.local_slot && !(people_here(&l, g.net.cpu_mask) >> g.leader & 1)) {
-        snprintf(unsaved, sizeof unsaved, "No saving without %s.", l.player[g.leader].tag);
+        snprintf(unsaved, sizeof unsaved, "%s 不在，无法保存。", l.player[g.leader].tag);
         unsaved_until = platform_ms() + 14000; // the news that the player is gone comes first and takes 6 s of it
         g.header_age = 0;
     }
@@ -1391,7 +1391,7 @@ static void judge_rollbacks(void) {
 
 static void home_refused(void) { // for each refresh with a session
     if (!aptCheckHomePressRejected()) return;
-    tell("No HOME Menu in multiplayer.");
+    tell("联机时无法打开 HOME 菜单。");
     g.header_age = 0;
 }
 
@@ -1405,8 +1405,8 @@ static bool play_refresh(void) {
     if (g.online && nif_state() != NIF_PLAYING) {
         char why[160];
         snprintf(why, sizeof why, "%s",
-                 platform_cut_off() ? "Connection lost." : nif_last_error());
-        play_stop(why[0] ? why : "The game has ended.");
+                 platform_cut_off() ? "连接已断开。" : nif_last_error());
+        play_stop(why[0] ? why : "游戏已结束。");
         return false;
     }
     bool paused = g.asking && !g.online;
@@ -1506,7 +1506,7 @@ static bool play_refresh(void) {
     bool end = g.over.from && g.net.confirmed >= g.over.from; // the same on every console
     if (!g.online && app_session_over && app_session_over()) leave = true; // back to the list of saves
     went_well = end;
-    if (leave || end) play_stop(leave ? NULL : "Thanks for playing!");
+    if (leave || end) play_stop(leave ? NULL : "感谢游玩！");
     return !leave && !end;
 }
 
@@ -1710,7 +1710,7 @@ static void start_ready(void) {
     // Else the lobby was left meanwhile, or another save was chosen
     if (!begin.stale && menu.screen == SCR_LOBBY && nif_state() == NIF_LOBBY && menu.save_id == begin.chosen) {
         diag_event(DIAG_E_NOTE, begin.save.id, begin.trouble != NULL, "online game from save: number; 1 = trouble");
-        if (!begin.trouble && !nif_request_start(begin.data, KATAM_SAVE_SIZE)) begin.trouble = "Couldn't start the game.";
+        if (!begin.trouble && !nif_request_start(begin.data, KATAM_SAVE_SIZE)) begin.trouble = "无法开始游戏。";
         if (begin.trouble) notice(begin.trouble), menu_sound_play(MENU_ERROR), saves_known = false;
     }
     free(begin.data);
@@ -1745,10 +1745,10 @@ static bool act(unsigned a) {
     if (a & ACT_SAVE_CONFIG) save_config();
     if (a & ACT_LINK) {
         link_apply();
-        if (cfg.mac_link && !link_ending && link_state() == LINK_OFF) notice("The debug link needs Wi-Fi.");
+        if (cfg.mac_link && !link_ending && link_state() == LINK_OFF) notice("调试连接需要 Wi-Fi。");
     }
     if (a & ACT_FORGET) {
-        if (link_state() == LINK_OFF) notice("Turn on Wi-Fi first.");
+        if (link_state() == LINK_OFF) notice("请先开启 Wi-Fi。");
         else link_forget();
     }
     if (a & (ACT_CONNECT | ACT_PLAY_SINGLE)) old_wanted();
@@ -1969,7 +1969,7 @@ int main(void) {
     if (file_load(CONFIG_PATH, raw, sizeof raw, &len) == FILE_OK) config_parse(&cfg, raw, len);
 
     static const uint8_t build[16] = BUILD_ID;
-    int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "%s", APP_VERSION ? "Version " APP_VERSION_TEXT : "Test version");
+    int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "%s", APP_VERSION ? "版本 " APP_VERSION_TEXT : "Test version");
     snprintf(version + n, sizeof version - (size_t)n, ", build %02x%02x%02x%02x", build[0], build[1], build[2], build[3]);
     menu_init(&menu);
     link_question_init(&pairing);

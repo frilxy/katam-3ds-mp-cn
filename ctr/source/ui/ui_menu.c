@@ -40,56 +40,56 @@ static void main_menu(UiView *v, const char *version, const char *update) {
     begin(v, UI_TITLE, UI_ICON_GAME, "");
     if (version) SET(title, "%.*s", (int)strcspn(version, ","), version); // without the build
     if (update) SET(help, "%s", update);
-    row(v, "SINGLE PLAYER", "");
-    row(v, "MULTIPLAYER", "");
-    row(v, "SETTINGS", "");
-    button(v, 0, 'S', "Quit", false);
+    row(v, "单人游戏", "");
+    row(v, "多人游戏", "");
+    row(v, "设置", "");
+    button(v, 0, 'S', "退出", false);
 }
 
 static void multi(UiView *v) {
-    begin(v, UI_ROWS, UI_ICON_ONLINE, "Multiplayer");
-    row(v, "INTERNET", "");
-    row(v, "LOCAL PLAY", "");
-    row(v, "BACK", "");
+    begin(v, UI_ROWS, UI_ICON_ONLINE, "多人游戏");
+    row(v, "互联网联机", "");
+    row(v, "本地联机", "");
+    row(v, "返回", "");
 }
 
 static void local(UiView *v) {
-    begin(v, UI_ROWS, UI_ICON_ONLINE, "Local play");
-    row(v, "HOST A GAME", "");
-    row(v, "JOIN A GAME", "");
-    row(v, "BACK", "");
+    begin(v, UI_ROWS, UI_ICON_ONLINE, "本地联机");
+    row(v, "创建房间", "");
+    row(v, "加入房间", "");
+    row(v, "返回", "");
 }
 
 static void nearby(UiView *v, const Menu *m) {
     char value[sizeof v->row[0].value];
-    begin(v, UI_ROWS, UI_ICON_ONLINE, "Games nearby");
+    begin(v, UI_ROWS, UI_ICON_ONLINE, "附近的房间");
     for (int i = 0; i < m->nears; i++) {
         row(v, m->near[i].tag, menu_near_value(&m->near[i], value, sizeof value));
         v->row[i].name = true;
         v->row[i].dim = m->near[i].fit != NIF_NEAR_FITS;
     }
-    row(v, "BACK", "");
+    row(v, "返回", "");
     menu_near_text(m, v->text, sizeof v->text);
 }
 
 static void connecting(UiView *v, const Menu *m, const Config *cfg) {
-    begin(v, UI_WINDOW, UI_ICON_ONLINE, "Connecting");
-    if (m->way == NIF_LOCAL_HOST) SET(text, "Opening the lobby...");
-    else if (m->way == NIF_LOCAL_JOIN) SET(text, "Joining %s's game...", m->near_tag);
-    else SET(text, "Looking for %s...", cfg->server);
-    button(v, 0, 'B', "Cancel", false);
+    begin(v, UI_WINDOW, UI_ICON_ONLINE, "正在连接");
+    if (m->way == NIF_LOCAL_HOST) SET(text, "正在创建房间...");
+    else if (m->way == NIF_LOCAL_JOIN) SET(text, "正在加入 %s 的房间...", m->near_tag);
+    else SET(text, "正在查找 %s...", cfg->server);
+    button(v, 0, 'B', "取消", false);
 }
 
 static void online(UiView *v, const Config *cfg) {
-    begin(v, UI_ROWS, UI_ICON_ONLINE, "Internet");
-    row(v, cfg->server[0] ? "JOIN" : "ENTER ADDRESS", cfg->server);
-    if (cfg->server[0]) row(v, "EDIT ADDRESS", "");
-    row(v, "BACK", "");
+    begin(v, UI_ROWS, UI_ICON_ONLINE, "互联网联机");
+    row(v, cfg->server[0] ? "加入" : "输入地址", cfg->server);
+    if (cfg->server[0]) row(v, "修改地址", "");
+    row(v, "返回", "");
 }
 
 static void save_row(UiView *v, const char *name, const SaveEntry *e) { // e NULL: not a save
     char value[sizeof v->row[0].value] = "";
-    if (e && e->damaged) snprintf(value, sizeof value, "Damaged");
+    if (e && e->damaged) snprintf(value, sizeof value, "已损坏");
     else if (e) snprintf(value, sizeof value, "%d%%", e->percent);
     row(v, name, value);
     v->row[v->rows - 1].name = e != NULL;
@@ -100,42 +100,42 @@ static void save_text(UiView *v, const SaveEntry *e, bool played) { // played: a
     char line[24 + sizeof e->who + 24] = "";
     if (!e) return;
     if (e->damaged) {
-        SET(text, "%s\fThis save is damaged.", e->name);
+        SET(text, "%s\f此存档已损坏。", e->name);
         return;
     }
     if (played) {
         char date[24];
         menu_date(e->when, date, sizeof date);
-        const char *with = date[0] ? " with " : "With ";
+        const char *with = date[0] ? " 队友: " : "队友: ";
         snprintf(line, sizeof line, "%s%s%s", date, e->who[0] ? with : "", e->who);
         if (e->who[0] && !ui_fits(line))
-            snprintf(line, sizeof line, "%s%s%.*s and others", date, with, (int)strcspn(e->who, ","), e->who);
+            snprintf(line, sizeof line, "%s%s%.*s 等人", date, with, (int)strcspn(e->who, ","), e->who);
         if (!ui_fits(line)) snprintf(line, sizeof line, "%s", date);
     }
-    SET(text, "%s\fTreasure chests: %d of %d\nMirror shards: %d of %d%s%s", e->name, e->chests, KATAM_CHESTS, e->shards, KATAM_SHARDS, line[0] ? "\f" : "", line);
+    SET(text, "%s\f宝箱: %d/%d\n镜子碎片: %d/%d%s%s", e->name, e->chests, KATAM_CHESTS, e->shards, KATAM_SHARDS, line[0] ? "\f" : "", line);
     v->progress = e->percent;
 }
 
 static void saves(UiView *v, const Menu *m) {
-    begin(v, UI_ROWS, UI_ICON_GAME, "Saves");
-    button(v, 0, 'X', "Edit", !menu_save(m, m->cursor));
-    button(v, 1, 'B', "Back", false);
+    begin(v, UI_ROWS, UI_ICON_GAME, "存档");
+    button(v, 0, 'X', "编辑", !menu_save(m, m->cursor));
+    button(v, 1, 'B', "返回", false);
     if (!m->list) return; // for a moment
-    for (int i = m->first; i <= m->list->count && v->rows < MENU_LIST_ROWS; i++) save_row(v, i ? m->list->entry[i - 1].name : "NEW SAVE", menu_save(m, i));
+    for (int i = m->first; i <= m->list->count && v->rows < MENU_LIST_ROWS; i++) save_row(v, i ? m->list->entry[i - 1].name : "新建存档", menu_save(m, i));
     v->row[0].dim = !m->first && (m->list->unreadable || !m->list->next_id);
     v->first = m->first, v->total = 1 + m->list->count;
     save_text(v, menu_save(m, m->cursor), true);
-    if (m->list->unreadable) SET(alert, "Can't read the SD card.");
-    else if (m->list->incomplete) SET(alert, "The SD card is full. Some saves are missing here.");
+    if (m->list->unreadable) SET(alert, "无法读取 SD 卡。");
+    else if (m->list->incomplete) SET(alert, "SD 卡已满，部分存档未显示。");
 }
 
 static void save_edit(UiView *v, const Menu *m) {
     const SaveEntry *e = menu_save_by(m, m->save_edit);
-    begin(v, UI_ROWS, UI_ICON_GAME, "Edit save");
-    row(v, "RENAME", "");
-    row(v, "COPY", "");
-    row(v, "DELETE", "");
-    row(v, "BACK", "");
+    begin(v, UI_ROWS, UI_ICON_GAME, "编辑存档");
+    row(v, "重命名", "");
+    row(v, "复制", "");
+    row(v, "删除", "");
+    row(v, "返回", "");
     v->row[1].dim = !e || e->damaged;
     v->row[0].dim = v->row[1].dim || m->saves_for == SAVES_LOBBY; // no keyboard while a session is open
     save_text(v, e, true);
@@ -143,65 +143,85 @@ static void save_edit(UiView *v, const Menu *m) {
     char line[sizeof v->question.line];
     if (e->damaged) snprintf(line, sizeof line, "%s", e->name);
     else snprintf(line, sizeof line, "%s, %d%%", e->name, e->percent);
-    ui_ask(v, "Delete this save for good?", line, "Yes", "No", m->ask_cursor);
+    ui_ask(v, "确定永久删除此存档吗？", line, "是", "否", m->ask_cursor);
 }
 
 static void lobby(UiView *v, const Menu *m, const UiState *s) {
     const NifLobby *l = s->lobby;
     bool starting = s->net == NIF_STARTING, unchosen = m->host && !m->save_id;
-    begin(v, UI_LOBBY, UI_ICON_ONLINE, "Lobby");
+    begin(v, UI_LOBBY, UI_ICON_ONLINE, "联机大厅");
     players(v, l, 0, -1, true);
-    if (starting) SET(help, "Loading"), v->progress = l->start_percent;
-    else if (l->can_start && unchosen) SET(help, "Choose a save");
-    else if (l->can_start) SET(help, "Ready to start");
-    else if (l->leader_slot >= 0 && l->leader_slot == l->local_slot) SET(help, "Waiting for players");
-    else if (l->leader_slot >= 0) SET(help, "Waiting for %s to start", l->player[l->leader_slot].tag);
+    if (starting) SET(help, "正在加载"), v->progress = l->start_percent;
+    else if (l->can_start && unchosen) SET(help, "请选择存档");
+    else if (l->can_start) SET(help, "可以开始游戏了");
+    else if (l->leader_slot >= 0 && l->leader_slot == l->local_slot) SET(help, "等待玩家加入");
+    else if (l->leader_slot >= 0) SET(help, "等待 %s 开始游戏", l->player[l->leader_slot].tag);
     if (m->host) {
         const SaveEntry *e = menu_chosen(m);
-        save_row(v, e ? e->name : unchosen ? "CHOOSE SAVE" : "NEW SAVE", e);
+        save_row(v, e ? e->name : unchosen ? "选择存档" : "新建存档", e);
     }
-    button(v, 0, 'S', "Begin", !l->can_start || starting);
-    button(v, 1, 'B', "Leave", false);
-    button(v, 2, 'E', "Collection", !m->room || starting);
-    if (m->ask_leave) ui_ask(v, "Leave the lobby?", "This closes it for everyone.", "Yes", "No", m->ask_cursor);
+    button(v, 0, 'S', "开始", !l->can_start || starting);
+    button(v, 1, 'B', "离开", false);
+    button(v, 2, 'E', "收藏室", !m->room || starting);
+    if (m->ask_leave) ui_ask(v, "要离开大厅吗？", "所有玩家都将离开大厅。", "是", "否", m->ask_cursor);
 }
 
 static void settings(UiView *v, const UiState *s) {
     const Config *cfg = s->cfg;
-    begin(v, UI_ROWS, UI_ICON_SETTINGS, "Settings");
-    row(v, "NAME", cfg->tag[0] ? cfg->tag : "Not set");
-    row(v, "PICTURE", picture_name[cfg->picture]);
-    row(v, "DEBUG", cfg->mac_link ? "On" : "Off");
-    row(v, "SPEED TEST", "");
-    row(v, "CREDITS", "");
-    row(v, "BACK", "");
+    begin(v, UI_ROWS, UI_ICON_SETTINGS, "设置");
+    row(v, "昵称", cfg->tag[0] ? cfg->tag : "未设置");
+    row(v, "画面尺寸", picture_name[cfg->picture]);
+    row(v, "调试", cfg->mac_link ? "开" : "关");
+    row(v, "速度测试", "");
+    row(v, "制作人员", "");
+    row(v, "返回", "");
     SET(help, "%s", s->version ? s->version : "");
 }
 
 // Whose work this is built on. Also in romfs/about.txt.
-static const char ui_credits[] = "Decompilation: jiang and contributors\n"
+static const char ui_credits[] = "反编译: jiang 和其他贡献者\n"
                           "katam-port: sh1ftmaker\n"
-                          "3DS port: nyannurs and Claude\n"
-                          "Tools: devkitARM, libctru, citro2d\n"
-                          "Not affiliated with Nintendo or HAL Laboratory.";
+                          "3DS 移植: nyannurs 和 Claude\n"
+                          "工具: devkitARM, libctru, citro2d\n"
+                          "本项目与任天堂及 HAL 研究所无关。";
+
+// Keep the diagnostic backend's status strings independent of the menu language.
+static const char *link_text(const char *status) {
+    static const struct { const char *status, *text; } messages[] = {
+        {"Off", ""}, // the row says so already
+        {"Not paired. Looking again...", "未配对，正在重新搜索..."},
+        {"Pairing failed. Trying again...", "配对失败，正在重试..."},
+        {"Can't pair: no secure random numbers.", "无法生成安全随机数，不能配对。"},
+        {"Looking for a computer...", "正在搜索电脑..."},
+        {"Computer found. Pairing...", "已找到电脑，正在配对..."},
+        {"Does the computer show the same number?", "电脑上显示的数字相同吗？"},
+        {"Looking for your computer...", "正在搜索已配对的电脑..."},
+        {"Connected to your computer.", "已连接到电脑。"},
+        {"The computer doesn't know this console. Forget it here and pair again.", "电脑无法识别本机。\n请解除配对后重新配对。"},
+        {"Paused while you play online.", "联机游戏期间暂停调试连接。"},
+    };
+    for (size_t i = 0; i < sizeof messages / sizeof messages[0]; i++)
+        if (!strcmp(status, messages[i].status)) return messages[i].text;
+    return status;
+}
 
 static void debug_link(UiView *v, const UiState *s) {
-    begin(v, UI_ROWS, UI_ICON_SETTINGS, "Debug");
-    row(v, "DEBUG LINK", s->cfg->mac_link ? "On" : "Off");
-    if (s->cfg->mac_link) row(v, "FORGET COMPUTER", "");
-    row(v, "WIRELESS TEST", "");
-    row(v, "BACK", "");
-    if (strcmp(s->link, "Off")) SET(text, "%s", s->link); // the row says so already
+    begin(v, UI_ROWS, UI_ICON_SETTINGS, "调试");
+    row(v, "调试连接", s->cfg->mac_link ? "开" : "关");
+    if (s->cfg->mac_link) row(v, "解除配对", "");
+    row(v, "无线测试", "");
+    row(v, "返回", "");
+    SET(text, "%s", link_text(s->link));
 }
 
 void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     int cursor = m->cursor;
     if (s->number >= 0) {
-        begin(v, UI_NUMBER, UI_ICON_NOTICE, "Pairing");
+        begin(v, UI_NUMBER, UI_ICON_NOTICE, "配对");
         v->number = s->number;
-        SET(text, "Does the computer show this number?");
-        button(v, 0, 'A', "Yes", s->number_early);
-        button(v, 1, 'B', "No", s->number_early);
+        SET(text, "电脑上显示的数字相同吗？");
+        button(v, 0, 'A', "是", s->number_early);
+        button(v, 1, 'B', "否", s->number_early);
         return;
     }
     switch (m->screen) {
@@ -215,22 +235,22 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     case SCR_SETTINGS: settings(v, s); break;
     case SCR_LINK: debug_link(v, s); break;
     case SCR_FORGET:
-        begin(v, UI_ASK, UI_ICON_SETTINGS, "Debug");
-        SET(text, "Forget this computer?");
-        button(v, 0, 'A', "Forget", false);
-        button(v, 1, 'B', "Keep", false);
+        begin(v, UI_ASK, UI_ICON_SETTINGS, "调试");
+        SET(text, "要与这台电脑解除配对吗？");
+        button(v, 0, 'A', "解除", false);
+        button(v, 1, 'B', "保留", false);
         break;
     case SCR_CREDITS:
-        begin(v, UI_WINDOW, UI_ICON_SETTINGS, "Credits");
+        begin(v, UI_WINDOW, UI_ICON_SETTINGS, "制作人员");
         SET(text, "%s", ui_credits);
-        button(v, 0, 'B', "Back", false);
+        button(v, 0, 'B', "返回", false);
         break;
     case SCR_SAVES: saves(v, m); cursor -= m->first; break;
     case SCR_SAVE_EDIT: save_edit(v, m); break;
     case SCR_MESSAGE:
-        begin(v, UI_WINDOW, UI_ICON_NOTICE, "Notice");
+        begin(v, UI_WINDOW, UI_ICON_NOTICE, "提示");
         SET(text, "%s", m->message);
-        button(v, 0, 'A', "OK", false);
+        button(v, 0, 'A', "确定", false);
         break;
     }
     v->cursor = cursor;
@@ -261,21 +281,21 @@ void ui_ask(UiView *v, const char *text, const char *line, const char *yes, cons
 // What leaving means, in one line. The save may get another design: then only this changes.
 static const char *leaving(const UiOver *o) {
     const uint8_t here = o->lobby ? people_here(o->lobby, o->cpu_mask) : 0;
-    if (!(here & (here - 1))) return "Unsaved progress will be lost."; // nobody else plays
-    return o->hosting ? "This ends the game for everyone." : o->saving ? "The others can still play, but not save." : "The CPU takes over your Kirby.";
+    if (!(here & (here - 1))) return "未保存的进度将丢失。"; // nobody else plays
+    return o->hosting ? "所有玩家的游戏都将结束。" : o->saving ? "其他玩家可继续，但无法保存。" : "电脑将接管你的卡比。";
 }
 
-#define LEAVE_QUESTION "Leave the current game?"
+#define LEAVE_QUESTION "要退出当前游戏吗？"
 
 void ui_over(UiView *v, const UiOver *o) {
     begin(v, UI_OVER, UI_ICON_NOTICE, "");
-    ui_ask(v, LEAVE_QUESTION, leaving(o), "Yes", "No", o->cursor);
+    ui_ask(v, LEAVE_QUESTION, leaving(o), "是", "否", o->cursor);
     v->ask = o->ask;
     const bool say = o->notice && *o->notice; // that the game stands still is on the top screen, too
-    if (o->waiting < 0 && !say) SET(below, "Reconnecting...");
+    if (o->waiting < 0 && !say) SET(below, "正在重新连接...");
     if (o->waiting > 0 && !say && o->lobby) {
         const int i = o->waiting - 1;
-        SET(before, "Waiting for");
+        SET(before, "正在等待");
         SET(player[i].tag, "%s", o->lobby->player[i].tag);
         v->player[i].colour = o->lobby->player[i].colour;
         SET(news[i], "...");
@@ -288,7 +308,7 @@ void ui_over(UiView *v, const UiOver *o) {
         if (!(o->dropped >> i & 1)) continue;
         SET(player[i].tag, "%s", p->tag);
         v->player[i].colour = p->colour;
-        SET(news[i], "%s", p->gone == NIF_LEFT ? "left." : "dropped out.");
+        SET(news[i], "%s", p->gone == NIF_LEFT ? "已离开。" : "已掉线。");
     }
 }
 
@@ -296,15 +316,15 @@ void ui_leave(UiView *v, const UiOver *o) {
     begin(v, UI_PLAY, UI_ICON_NOTICE, "");
     if (o->lobby) players(v, o->lobby, o->cpu_mask, -1, false);
     SET(below, LEAVE_QUESTION "\n%s", leaving(o));
-    button(v, 0, 0, "Yes", false);
-    button(v, 1, 0, "No", false);
+    button(v, 0, 0, "是", false);
+    button(v, 1, 0, "否", false);
 }
 
 void ui_players(UiView *v, const NifLobby *l, uint8_t cpu_mask, int ping_ms, const char *report, const char *hints, const char *alert) {
     begin(v, UI_PLAY, UI_ICON_ONLINE, "");
     if (l) players(v, l, cpu_mask, ping_ms, false);
-    button(v, 0, 0, report ? report : "Report problem", report != NULL);
-    button(v, 1, 0, "Leave game", false);
+    button(v, 0, 0, report ? report : "报告问题", report != NULL);
+    button(v, 1, 0, "退出游戏", false);
     if (hints) SET(below, "%s", hints);
     if (alert) SET(alert, "%s", alert);
 }
@@ -312,7 +332,7 @@ void ui_players(UiView *v, const NifLobby *l, uint8_t cpu_mask, int ping_ms, con
 void ui_room(UiView *v, const NifLobby *l, const char *alert) {
     begin(v, UI_PLAY, UI_ICON_ONLINE, "");
     players(v, l, 0, -1, true);
-    button(v, 0, 'B', "Back", false);
+    button(v, 0, 'B', "返回", false);
     if (alert) SET(alert, "%s", alert);
 }
 

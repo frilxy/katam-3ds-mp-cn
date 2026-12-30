@@ -116,7 +116,7 @@ static void test_roms(void) {
     for (int s = ROM_OK; s <= ROM_UNKNOWN; s++)
         for (int i = -1; i < rom_table_count; i++) {
             rom_message((RomStatus)s, i < 0 ? NULL : &rom_table[i], msg, sizeof msg);
-            CHECK(msg[0] && strlen(msg) < sizeof msg - 1 && msg[strlen(msg) - 1] == '.');
+            CHECK(strlen(msg) >= 3 && strlen(msg) < sizeof msg - 1 && !strcmp(msg + strlen(msg) - 3, "。"));
         }
 }
 
@@ -1359,7 +1359,7 @@ static void test_menu_local(void) {
     m.cursor = 1, c.tag[0] = 0;
     CHECK(DO(MK_A, NIF_OFF) == ACT_ASK_TAG && menu_text(&m, &c, TEXT_TAG, "Me") == ACT_SAVE_CONFIG && m.screen == SCR_NEAR && m.nears == -1 && menu_rows(&m, &c) == 1);
     menu_near_text(&m, text, sizeof text);
-    CHECK(strstr(text, "Looking for games"));
+    CHECK(strstr(text, "正在搜索附近的房间"));
     menu_near(&m, all, 0);
     CHECK(menu_rows(&m, &c) == 1 && m.cursor == 0);
     CHECK(!menu_near(&m, all, 1)); // only one that does not fit: the cursor stays on "Back"
@@ -1497,7 +1497,7 @@ static void test_menu_saves(void) {
     CHECK(m.screen == SCR_MESSAGE && !strcmp(m.message, "Bad news.") && DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_ONLINE);
     char date[24];
     menu_date(1798329600, date, sizeof date);
-    CHECK(!strcmp(date, "27 Dec 2026"));
+    CHECK(!strcmp(date, "2026-12-27"));
     menu_date(0, date, sizeof date);
     CHECK(!date[0]);
 #undef DO

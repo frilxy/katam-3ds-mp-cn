@@ -2,6 +2,7 @@
 // player's ROM; the tables only say where a letter stands. Letters that the game does not have are drawn
 // here in the same style. Without a ROM there is one typeface, drawn here too.
 #include "ui_int.h"
+#include "zh.h"
 #include "../nametag.h"
 #include <string.h>
 
@@ -248,8 +249,11 @@ static bool in_tables(Font f, char c) {
 
 bool font_has(Font f, const char *s) {
     const uint16_t *g;
-    for (; *s; s++)
+    for (; *s; s++) {
+        if (zh_columns(s, 3)) { s += 2; continue; }
+        if ((unsigned char)*s >= 128) return false;
         if (*s != ' ' && *s != '\n' && !(f == FONT_SMALL ? text_columns(*s, &g) > 0 : in_tables(f, shown(f, *s)))) return false;
+    }
     return true;
 }
 
@@ -277,7 +281,10 @@ static int advance(Font f, char c) {
 
 int font_width_n(Font f, const char *s, size_t n) {
     int w = 0;
-    for (; n && *s; s++, n--) w += advance(f, *s);
+    for (; n && *s; s++, n--) {
+        if (zh_columns(s, n)) { w += 12 + gap_of(f); s += 2; n -= 2; }
+        else if ((unsigned char)*s < 128) w += advance(f, *s);
+    }
     return w ? w - gap_of(f) : 0;
 }
 
@@ -291,7 +298,10 @@ static int draw(PutDot *dot, Box area, Font f, int x, int y, const char *s, size
     const int gap = gap_of(f);
     for (; n && *s; s++, n--) {
         uint16_t col[14] = {0};
-        int k = columns(f, *s, col);
+        const uint16_t *cn = zh_columns(s, n);
+        if (!cn && (unsigned char)*s >= 128) continue;
+        int k = cn ? 12 : columns(f, *s, col);
+        if (cn) { memcpy(col, cn, 12 * sizeof *cn); s += 2; n -= 2; }
         if (w + k > MAX) break;
         for (int i = 0; i < k; i++) body[1 + w + i] = col[i];
         if (rgb && *s != ' ') {
@@ -300,7 +310,8 @@ static int draw(PutDot *dot, Box area, Font f, int x, int y, const char *s, size
         }
         w += k + gap;
     }
-    const int from = area.x > x - 1 ? area.x - x + 1 : 0, to = area.x + area.w - x + 1 < w + 1 ? area.x + area.w - x + 1 : w + 1;
+    const int end = w < MAX ? w + 1 : MAX + 1;
+    const int from = area.x > x - 1 ? area.x - x + 1 : 0, to = area.x + area.w - x + 1 < end ? area.x + area.w - x + 1 : end;
     for (int i = from; i < to; i++) {
         uint32_t in = (uint32_t)body[i] << 1, near = in | (uint32_t)body[i + 1] << 1 | (i ? (uint32_t)body[i - 1] << 1 : 0u);
         near |= near << 1 | near >> 1;
@@ -340,16 +351,15 @@ int font_draw(int tex, Font f, int x, int y, const char *s, uint16_t ink, int ed
 static size_t line_end(Font f, const char *s, size_t len, int width) {
     size_t n = 0, good = 0;
     const int gap = gap_of(f);
-    for (int w = 0;; n++) {
-        if (n == len || s[n] == ' ') {
-            if (w - gap <= width || !good) good = n;
-            else break;
-        }
-        if (n == len) break;
-        w += advance(f, s[n]);
+    for (int w = 0; n < len;) {
+        bool cn = zh_columns(s + n, len - n) != NULL;
+        if (cn || s[n] == ' ') good = n;
+        w += cn ? 12 + gap : advance(f, s[n]);
+        if (w - gap > width && n) return good ? good : n;
+        n += cn ? 3 : 1;
+        if (cn) good = n;
     }
-    while (good > 1 && font_width_n(f, s, good) > width) good--; // one word wider than the line
-    return good;
+    return n;
 }
 
 static int lines_of(Font f, const char *s, size_t len, int width) {
@@ -393,19 +403,26 @@ int font_wrap(int tex, Font f, int x, int y, int width, int pitch, int most, boo
 void font_big(int tex, int x, int y, int scale, const char *s, uint16_t ink, int edge) {
     for (int pass = edge < 0; pass < 2; pass++)
         for (int at = x, i = 0; s[i]; i++) {
+            const uint16_t *cn = zh_columns(s + i, 3);
             const Glyph *g = glyph(FONT_TEXT, s[i]);
-            for (int c = 0; c < g->w; c++)
+            const uint16_t *cols = cn ? cn : g->col;
+            int width = cn ? 12 : g->w;
+            for (int c = 0; c < width; c++)
                 for (int r = 0; r < 16; r++)
-                    if (g->col[c] >> r & 1) {
+                    if (cols[c] >> r & 1) {
                         Box b = {at + c * scale - !pass * 2, y + r * scale - !pass * 2, scale + !pass * 4, scale + !pass * 4};
                         fill(tex, b, pass ? ink : (uint16_t)edge);
                     }
-            at += (s[i] == ' ' ? 6 : g->w + 1) * scale;
+            at += (s[i] == ' ' ? 6 : width + 1) * scale;
+            if (cn) i += 2;
         }
 }
 
 int font_big_width(int scale, const char *s) {
     int w = 0;
-    for (; *s; s++) w += (*s == ' ' ? 6 : glyph(FONT_TEXT, *s)->w + 1) * scale;
+    for (; *s; s++) {
+        if (zh_columns(s, 3)) { w += 13 * scale; s += 2; }
+        else w += (*s == ' ' ? 6 : glyph(FONT_TEXT, *s)->w + 1) * scale;
+    }
     return w ? w - scale : 0;
 }
