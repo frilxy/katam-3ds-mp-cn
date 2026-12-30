@@ -13,6 +13,12 @@
 #include "../roms.h"
 #include "../savetrack.h"
 #include "../ui/ui_pause.h"
+#ifdef REAL_GAME
+#include "../ui/collection_cn.h"
+#include "../ui/game_select_cn.h"
+#include "../ui/hud_cn.h"
+extern int PortCollectionField(void);
+#endif
 #include "../dropped.h"
 #include "../waiting.h"
 #include "build_id.h"
@@ -71,6 +77,7 @@ static size_t rom_size;
 static uint8_t rom_sha1[20];
 static bool have_map; // else the bottom screen shows buttons in play
 static const char *sound_notice, *last_run; // shown while in the menus
+static u64 sound_notice_until;
 static char notice_text[160];
 static u64 notice_until, link_retry_at;
 
@@ -93,7 +100,10 @@ static bool save_lost; // since a save could not be written, until one was
 static const char *current_notice(void) {
     if (platform_ms() < notice_until) return notice_text;
     if (menu.screen == SCR_GAME) return save_lost ? save_trouble : unsaved[0] && platform_ms() < unsaved_until ? unsaved : NULL;
-    return last_run && menu.screen == SCR_MAIN ? last_run : sound_notice;
+    if (menu.screen == SCR_MAIN && last_run) return last_run;
+    // A missing DSP must not permanently cover save details or the lobby.
+    if (menu.screen == SCR_MAIN && sound_notice && !sound_notice_until) sound_notice_until = platform_ms() + 10000;
+    return menu.screen == SCR_SETTINGS || (menu.screen == SCR_MAIN && platform_ms() < sound_notice_until) ? sound_notice : NULL;
 }
 
 // Settings are written when the writer is free, so that changing one in play never waits.
@@ -757,7 +767,7 @@ static void diag_news(void) {
     diag_wait = false;
     if (ready < 0) notice("No problem reports: the SD card is full or locked.");
     else if (diag_last_run_failed())
-        last_run = "The game didn't close properly last time.\nReport: /3ds/katam/diag";
+        last_run = "上次游戏未正常退出。\n报告: /3ds/katam/diag";
 }
 
 static void diag_play(const AppInit *in) {
@@ -1293,6 +1303,12 @@ static void draw_play(bool fresh) {
     if (fresh) {
         AppPicture p;
         app_picture(&p);
+#ifdef REAL_GAME
+        hud_cn_draw(&p);
+        game_select_cn_draw(&p);
+        pause_help_draw(&p);
+        collection_cn_draw(&p, PortCollectionField());
+#endif
         if (g.online) draw_who_paused(&p);
         video_upload_picture(&p);
         if (chosen_at) diag_event(DIAG_E_NOTE, (s32)(platform_ms() - chosen_at), 0, "from the choice to the first game picture: ms");
@@ -1969,7 +1985,11 @@ int main(void) {
     if (file_load(CONFIG_PATH, raw, sizeof raw, &len) == FILE_OK) config_parse(&cfg, raw, len);
 
     static const uint8_t build[16] = BUILD_ID;
+#ifdef CN_TEST
+    int n = snprintf(version, sizeof version, "0.13.0 CN RC1");
+#else
     int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "%s", APP_VERSION ? "版本 " APP_VERSION_TEXT : "Test version");
+#endif
     snprintf(version + n, sizeof version - (size_t)n, ", build %02x%02x%02x%02x", build[0], build[1], build[2], build[3]);
     menu_init(&menu);
     link_question_init(&pairing);

@@ -1,18 +1,38 @@
 # 星之卡比 镜之大迷宫 3DS 联机版 · 简体中文实验分支
 
-基于 [nyannurs/katam-3ds-mp](https://github.com/nyannurs/katam-3ds-mp) 0.13.0。当前汉化的是 **3DS 移植版界面**，不是完整的中文游戏，也不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
+基于 [nyannurs/katam-3ds-mp](https://github.com/nyannurs/katam-3ds-mp) 0.13.0。**0.13.0-cn-rc.1 是部分汉化的测试版**，不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
 
-- 已翻译：主菜单、联机大厅、存档管理、设置、触屏地图区域名及房间提示、暂停标记和部分错误提示。
-- 尚未翻译：原作标题图、剧情、能力说明图块、部分图标及网络与诊断消息。昵称输入仍遵循原有字符限制。
+- 3DS 界面：主菜单和 HOME 横幅采用中文 LOGO，联机大厅、存档管理、设置、触屏地图、暂停标记及常见错误提示已汉化。
+- 游戏内：游戏与小游戏选择、收藏室物品、27 张能力说明页、状态栏和常见敌名。在画面绘制完成后替换文字，不改存档格式或联机模拟。图案被遮挡或过渡时可能保留英文。
+- 未全覆盖：剧情、部分地图图标、小游戏内部画面、诊断提示等。昵称仍遵循原有字符限制。移植版单人流程跳过 GBA 标题待机旁白。
+- CIA 使用上游测试版 Title ID `000400000FB5E400`，会与相同 ID 的测试版冲突。与上游共用 SD 卡数据，体验前请备份整个 `/3ds/katam/`。未做实机联机测试。
 - 仍需自行提供未修改的美版 ROM（`B8KE`，SHA-1 `274b102b6d940f46861a92b4e65f89a51815c12c`），放在 SD 卡 `/3ds/katam/katam.gba`。日版 `B8KJ` 的旧汉化不能直接替换。联机时请使用相同构建。
 
-系列名和角色名参考[任天堂卡比专题](https://www.nintendo.com/tw/character/kirby/about/index.html)。[任天堂香港 GBA 游戏列表](https://www.nintendo.com/hk/hardware/switch/onlineservice/expansionpack/)使用日文原题；本分支沿用常见中文标题，各区域名为暂译。
+系列和角色名参考[任天堂卡比专题](https://www.nintendo.com/tw/character/kirby/about/index.html)，烈火、弯刀、利剑等参考[官方复制能力介绍](https://www.nintendo.com/hk/switch/arzga/copy/)。[任天堂香港 GBA 游戏列表](https://www.nintendo.com/hk/hardware/switch/onlineservice/expansionpack/)使用日文原题；本分支沿用常见中文标题，各区域名及未查到官译的敌人、能力名为暂译。
 
 中文使用 [缝合像素字体 12px 简体等宽版](https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10) 的子集，授权见 [ctr/fonts/fusion](ctr/fonts/fusion)。已提交字模，正常构建不需要安装字体。修改中文文案后，从该版本的 12px monospaced BDF 压缩包解出简体字库，运行以下命令更新字模：
 
 ```sh
 python3 ctr/tools/zh_font.py /path/to/fusion-pixel-12px-monospaced-zh_hans.bdf
+python3 ctr/test/check_cn.py
 ```
+
+主菜单的两档标题纹理及 HOME 横幅已随代码提供。需要更换时，用 Pillow 执行 `python3 ctr/tools/cn_logo.py /path/to/transparent-logo.png`。正常画面使用大图；出现提示框时切换到另行缩放的小图，避免遮挡。
+
+### 构建简中预览版
+
+先按 [GBA 工程说明](decomp/INSTALL.md) 安装匹配的 agbcc 和依赖，在 `decomp` 放入自己的 `baserom.gba`。另需 devkitARM、libctru、citro2d/3d、3ds-curl、3ds-mbedtls、3ds-zlib、Node.js、Python 3、GNU make、patch、makerom 和 bannertool。下列命令在仓库根目录的 Bash 中运行：
+
+```sh
+make -C decomp -j4 compare
+source port/env.sh
+pmake sync
+make -C port/ppu -f Makefile -f test/around.mk around-table
+make -C port/ctr RELEASE=1
+make -C ctr CN_TEST=1 GAME=1 NET=1 BANNERTOOL=/path/to/bannertool MAKEROM=/path/to/makerom all cia
+```
+
+输出在 `build/ctr/cn/`。简中测试版使用独立的静音横幅，正常运行时游戏音频仍读取玩家自己的 ROM。`AUTO=1` 只用于本地测试，不能作为玩家版分发。
 
 ---
 

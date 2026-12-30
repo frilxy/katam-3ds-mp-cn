@@ -455,7 +455,7 @@ static void draw_screen(void) {
     restore(TOP);
     foot(now.help);
     if (now.kind == UI_TITLE) {
-        art_logo(80, 12);
+        art_logo(now.alert[0] != 0);
         must_fit(font_has(FONT_TEXT, now.title), now.title);
         font_draw(TOP, FONT_TEXT, TOP_W - SPACE - font_width(FONT_TEXT, now.title), SPACE, now.title, WHITE_, art.box_pal[6]);
         return;

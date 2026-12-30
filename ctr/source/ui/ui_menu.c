@@ -186,8 +186,33 @@ static const char ui_credits[] = "反编译: jiang 和其他贡献者\n"
                           "本项目与任天堂及 HAL 研究所无关。";
 
 // Keep the diagnostic backend's status strings independent of the menu language.
-static const char *link_text(const char *status) {
+static const char *status_text(const char *status) {
+    if (!status) return "";
     static const struct { const char *status, *text; } messages[] = {
+        {"You have different versions.", "双方版本不同，请使用相同的游戏版本。"},
+        {"The server has a different version.", "服务器版本不匹配。"},
+        {"You have different ROMs.", "双方使用的 ROM 不同。"},
+        {"The game is full.", "房间已满。"},
+        {"The game has already started.", "游戏已经开始。"},
+        {"This name isn't allowed.", "此昵称不可用。"},
+        {"The host's save is damaged.", "房主的存档已损坏。"},
+        {"The server was closed.", "服务器已关闭。"},
+        {"Connection lost.", "连接已断开。"},
+        {"Your connection was too slow.", "网络连接速度过慢。"},
+        {"The server was restarted.", "服务器已重启。"},
+        {"The host ended the game.", "房主结束了游戏。"},
+        {"You're the host now.", "你现在是房主。"},
+        {"The other players left.", "其他玩家已离开。"},
+        {"Another player is the host now.", "房主已变更。"},
+        {"Couldn't start the game.", "无法开始游戏。"},
+        {"No answer from the host.", "房主没有响应。"},
+        {"No answer from the server.", "服务器没有响应。"},
+        {"The game is out of sync.", "游戏不同步。"},
+        {"Not enough memory. Restart the console.", "内存不足，请重启主机。"},
+        {"Leave the game first.", "请先退出游戏。"},
+        {"Can't connect. Check your Wi-Fi.", "连接失败，请检查 Wi-Fi。"},
+        {"No internet.", "未连接互联网。"},
+        {"Can't use the Wi-Fi. Restart the console.", "无法使用 Wi-Fi，请重启主机。"},
         {"Off", ""}, // the row says so already
         {"Not paired. Looking again...", "未配对，正在重新搜索..."},
         {"Pairing failed. Trying again...", "配对失败，正在重试..."},
@@ -211,7 +236,7 @@ static void debug_link(UiView *v, const UiState *s) {
     if (s->cfg->mac_link) row(v, "解除配对", "");
     row(v, "无线测试", "");
     row(v, "返回", "");
-    SET(text, "%s", link_text(s->link));
+    SET(text, "%s", status_text(s->link));
 }
 
 void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
@@ -249,12 +274,12 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     case SCR_SAVE_EDIT: save_edit(v, m); break;
     case SCR_MESSAGE:
         begin(v, UI_WINDOW, UI_ICON_NOTICE, "提示");
-        SET(text, "%s", m->message);
+        SET(text, "%s", status_text(m->message));
         button(v, 0, 'A', "确定", false);
         break;
     }
     v->cursor = cursor;
-    if (s->alert) SET(alert, "%s", s->alert);
+    if (s->alert) SET(alert, "%s", status_text(s->alert));
 }
 
 void ui_page(UiView *v, const char *title, const char *text, const char *a, const char *b) {
@@ -301,8 +326,8 @@ void ui_over(UiView *v, const UiOver *o) {
         SET(news[i], "...");
     }
     if (!say) return;
-    if (o->trouble) SET(alert, "%s", o->notice);
-    else if (!o->dropped) SET(below, "%s", o->notice);
+    if (o->trouble) SET(alert, "%s", status_text(o->notice));
+    else if (!o->dropped) SET(below, "%s", status_text(o->notice));
     for (int i = 0; i < APP_PLAYERS && o->dropped && o->lobby; i++) {
         const NifPlayer *p = &o->lobby->player[i];
         if (!(o->dropped >> i & 1)) continue;

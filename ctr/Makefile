@@ -31,7 +31,7 @@ OBJDIR   = $(OUT)/obj$(if $(GAME),,-menu)# the same source is another object wit
 # Only a release has the title ID and name of the app, and the version in
 # meta/version.txt, which must be raised for each one (tools/release.py). The other builds
 # are a separate app. tools/check_cia.py checks this.
-KIND    := $(if $(GAME),$(if $(AUTO),test,release),test)
+KIND    := $(if $(GAME),$(if $(AUTO)$(CN_TEST),test,release),test)
 ifeq ($(KIND),release)
 UNIQUE_ID := 0xFB5E3
 CODE      := CTR-H-AMMP
@@ -39,13 +39,13 @@ VERSION   := $(shell cat meta/version.txt)
 else
 UNIQUE_ID := 0xFB5E4
 CODE      := CTR-H-AMMT
-TITLE     := Mirror test build
+TITLE     := $(if $(CN_TEST),Amazing Mirror 3DS CN (Test),Mirror test build)
 VERSION   := $(or $(TEST_VERSION),0)
 endif
 
-OUT     := ../build/ctr$(if $(AUTO),/auto)
+OUT     := ../build/ctr$(if $(AUTO),/auto)$(if $(CN_TEST),/cn)
 TMP     := ../tmp/ctr
-ART     := ../build/ctr/banner
+ART     := $(if $(CN_TEST),$(OUT)/banner,../build/ctr/banner)
 BANNER  ?= 3d# or flat
 
 # Compilers put temporary files in $TMPDIR. Keep them inside the project.
@@ -98,6 +98,9 @@ CFLAGS  := -std=gnu11 -g -O2 $(WARN) $(ARCH) -mword-relocations -ffunction-secti
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections,--no-enum-size-warning -Wl,-Map,$(OUT)/$(NAME).map
 ifneq ($(GAME),)
 CFLAGS  += -DREAL_GAME
+ifneq ($(CN_TEST),)
+CFLAGS  += -DCN_TEST
+endif
 LDFLAGS += -Wl,-u,ppu_bench # used through a weak reference
 include ../port/core/lean.mk
 LDFLAGS += $(KATAM_LEAN_LINK) # the game library needs it
@@ -174,9 +177,17 @@ $(ART)/banner.bnr $(ART)/icon48.png $(ART)/icon24.png: banner ;
 .PHONY: banner
 # One at a time: several builds share these files.
 banner:
+ifneq ($(CN_TEST),)
+	@mkdir -p $(ART)
+	cp meta/cn/icon*.png $(ART)/
+	$(PYTHON) -c 'import wave,sys; f=wave.open(sys.argv[1],"wb"); f.setparams((2,2,32000,0,"NONE","not compressed")); f.writeframes(bytes(12800)); f.close()' $(ART)/silent.wav
+	$(BANNERTOOL) makebanner -i meta/cn/banner.png -a $(ART)/silent.wav -o $(ART)/banner.bnr
+	$(PYTHON) banner/check.py $(ART)/banner.bnr $(ART)/silent.wav
+else
 	@mkdir -p $(ART)
 	@lockf -k $(ART).lock $(MAKE) --no-print-directory -f banner/Makefile BANNER=$(BANNER) BANNER_OUT=$(abspath $(ART)) \
 		BANNERTOOL=$(abspath $(BANNERTOOL)) PYTHON=$(PYTHON)
+endif
 
 $(OUT)/$(NAME).smdh: $(ART)/icon48.png $(ART)/icon24.png tools/smdh_flags.py Makefile
 	$(TOOLS)/smdhtool --create "$(TITLE)" "$$(printf '%b' '$(ABOUT)')" "$(AUTHOR)" $(ART)/icon48.png $@ $(ART)/icon24.png

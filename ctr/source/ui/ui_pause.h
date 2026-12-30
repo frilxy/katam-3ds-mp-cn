@@ -9,5 +9,7 @@
 #include "../app_wide.h"
 
 void pause_init(void); // when a game begins, after ui_art(): takes the letters and the Kirby from the ROM
+// On all consoles, before the optional online name below.
+void pause_help_draw(const AppPicture *p);
 // Between app_picture() and the upload of a new picture. tag: the name of who paused.
 void pause_draw(const AppPicture *p, const AppPause *who, const char *tag);

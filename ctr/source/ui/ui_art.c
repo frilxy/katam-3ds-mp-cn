@@ -2,6 +2,7 @@
 // or simple shapes of the same size when there is no ROM yet.
 #include "ui_int.h"
 #include "ui_sky.h"
+#include "logo_cn.inc"
 #include <string.h>
 
 enum {
@@ -10,7 +11,6 @@ enum {
     LAKE = 0x1C,             // of ROOM_BACKS: the landscape of the title
     LAKE_W = 360, LAKE_H = 160,
     TITLE_CLOUDS = 0xE2,     // of BACKS
-    TITLE_LOGO = 0xCF,
     TITLE_CHAIN = 0xE1,
     LINK_TEXT = 0x13B,       // the window with a golden rim
     TITLE_COLOURS = 0x081F46D8, // for pictures without colours of their own
@@ -283,12 +283,9 @@ static void rom_windows(void) {
 }
 
 // Drawn again whenever the cursor moves, so they are kept unpacked.
-static uint8_t logo[240 * 128], chain[240 * 16];
-static uint16_t logo_pal[256];
+static uint8_t chain[240 * 16];
 
-static void rom_logo(void) {
-    page(TITLE_LOGO, logo, 128);
-    colours(logo_pal, rd32(rd32(BACKS + 4 * TITLE_LOGO) + 0x10), 256);
+static void rom_chain(void) {
     page(TITLE_CHAIN, chain, 16);
 }
 
@@ -422,7 +419,7 @@ bool art_from_rom(const MapMemory *mem) {
     return from_rom;
 }
 
-void art_rom(void) { sizes(), rom_bars(), rom_heads(), rom_windows(), keys(), rom_logo(); }
+void art_rom(void) { sizes(), rom_bars(), rom_heads(), rom_windows(), keys(), rom_chain(); }
 
 // Row `ground` shows the picture's row 128, as in the title. See tools/sky.js for the table.
 static void landscape(int tex, int width, int ground, int from, int to) {
@@ -504,12 +501,16 @@ void art_chain(int tex, int from, int to) {
         }
 }
 
-void art_logo(int x, int y) {
-    if (!from_rom) {
-        font_big(UI_TEX_TOP, x + 120 - font_big_width(5, "Kirby") / 2, y + 16, 5, "Kirby", RGB5(31, 19, 23), RGB5(8, 2, 6));
-        font_big(UI_TEX_TOP, x + 120 - font_big_width(2, "& The Amazing Mirror") / 2, y + 90, 2, "& The Amazing Mirror", RGB5(31, 27, 8), RGB5(8, 2, 6));
-        return;
+void art_logo(bool compact) {
+    // The notice window starts below row 137. Use a separately resampled logo there.
+    const int w = compact ? sizeof notice_cn[0] : sizeof title_cn[0];
+    const int h = compact ? sizeof notice_cn / sizeof notice_cn[0] : sizeof title_cn / sizeof title_cn[0];
+    const int x = (400 - w) / 2, y = 8;
+    const uint16_t *pal = compact ? notice_cn_pal : title_cn_pal;
+    Box clip = draw_cut((Box){x, y, w, h});
+    for (int j = clip.y; j < clip.y + clip.h; j++) {
+        const uint8_t *row = compact ? notice_cn[j - y] : title_cn[j - y];
+        for (int i = clip.x; i < clip.x + clip.w; i++)
+            if (row[i - x]) put(UI_TEX_TOP, i, j, pal[row[i - x]]);
     }
-    const Pic p = {240, 128, logo};
-    blit(UI_TEX_TOP, &p, (Box){0, 0, 240, 128}, x, y, logo_pal);
 }
