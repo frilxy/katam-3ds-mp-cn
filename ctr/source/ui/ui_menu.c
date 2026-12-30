@@ -213,6 +213,32 @@ static const char *status_text(const char *status) {
         {"Can't connect. Check your Wi-Fi.", "连接失败，请检查 Wi-Fi。"},
         {"No internet.", "未连接互联网。"},
         {"Can't use the Wi-Fi. Restart the console.", "无法使用 Wi-Fi，请重启主机。"},
+        {"Enter it like 203.0.113.5.", "请按此格式输入地址: 203.0.113.5"},
+        {"The port goes up to 65535.", "端口号不能超过 65535。"},
+        {"That address can't be right.", "地址无效，请检查后重试。"},
+        {"Enter a name.", "请输入名称。"},
+        {"Up to 12 characters.", "最多输入 12 个字符。"},
+        {"Up to 16 characters.", "最多输入 16 个字符。"},
+        {"No spaces at the start or end.", "开头和结尾不能有空格。"},
+        {"Only letters, numbers and - _ .", "请使用英文字母、数字或 - _ ."},
+        {"Only letters, numbers and - _ . , ! ? ' & + ( )", "请使用英文字母、数字或以下符号:\n- _ . , ! ? ' & + ( )"},
+        {"Can't use local wireless. Is it switched on?", "无法使用本地联机，请检查无线开关。"},
+        {"Can't look for games.", "无法搜索附近的房间。"},
+        {"Can't open the game.", "无法创建房间。"},
+        {"Can't reach the host. Move closer.", "无法连接房主，请靠近对方。"},
+        {"The host is gone or too far away.", "房主已离开或距离过远。"},
+        {"You have different versions. Both need the same one.", "版本不一致，请使用同一版本。"},
+        {"No other console found. Start the test on both.", "未找到其他主机，请在两台主机上同时开始测试。"},
+        {"The consoles couldn't reconnect.", "两台主机无法重新连接。"},
+        {"The other console stopped answering.", "对方主机没有响应。"},
+        {"The wireless stopped answering. Restart the console.", "无线通信无响应，请重启主机。"},
+        {"Looking for the other console...\n\nStart the test there too.", "正在搜索另一台主机...\n\n请在对方主机上也开始测试。"},
+        {"Reconnecting...", "正在重新连接..."},
+        {"Now look at the other console.", "请查看另一台主机。"},
+        {"Done.", "测试完成。"}, {"Cancelled.", "已取消。"}, {"Finishing...", "正在完成测试..."},
+        {"The speed test is already running.", "速度测试已在运行。"},
+        {"Leave the online game first.", "请先退出联机游戏。"},
+        {"The speed test needs the ROM.", "速度测试需要游戏 ROM。"},
         {"Off", ""}, // the row says so already
         {"Not paired. Looking again...", "未配对，正在重新搜索..."},
         {"Pairing failed. Trying again...", "配对失败，正在重试..."},
@@ -284,7 +310,7 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
 
 void ui_page(UiView *v, const char *title, const char *text, const char *a, const char *b) {
     begin(v, UI_WINDOW, UI_ICON_NOTICE, title);
-    SET(text, "%s", text);
+    SET(text, "%s", status_text(text));
     if (a) button(v, 0, 'A', a, false);
     if (b) button(v, a ? 1 : 0, 'B', b, false);
 }

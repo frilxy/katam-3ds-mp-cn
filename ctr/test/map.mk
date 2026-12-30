@@ -9,7 +9,7 @@ ROM    ?= $(firstword $(wildcard ../decomp/baserom.gba))
 HOSTCC ?= clang
 TMP    ?= ../tmp/ctr-map
 STATES := $(TMP)/states
-SRC    := $(wildcard source/map/*.c)
+SRC    := $(wildcard source/map/*.c) source/ui/zh.c
 ALL    := test/map_test.c $(filter-out source/map/map.c,$(SRC)) source/nametag.c
 FLAGS  := -std=gnu11 -g -DMAP_TEST -Wall -Wextra -Wshadow
 export TMPDIR := $(abspath $(TMP))

@@ -27,4 +27,21 @@ for title, *lines in cards:
     assert 1 <= len(lines) <= 4, title
     for line in lines:
         assert len(line) <= 14 and all(ord(c) in needed or c in 'B+' for c in line), line
-print(f'{len(codes)} glyphs, {len(cards)} ability cards: OK')
+
+# These overlays advance by three bytes per character; a stray ASCII byte
+# would misalign the rest of a caption, even if every glyph is available.
+for name in ('story_cn.c', 'minigame_cn.c', 'pause_map_cn.c'):
+    for s in strings((ui / name).read_text(encoding='utf8')):
+        if not s.isascii():
+            assert all(ord(c) in needed and len(c.encode()) == 3 for c in s), (name, s)
+
+story = (ui / 'story_cn.c').read_text(encoding='utf8')
+pages = re.findall(r'^\s*\{(\d+), (\d+), (\d+), \{("[^}]+)\}\}', story, re.M)
+assert len(pages) == 7
+for half, top, height, text in pages:
+    lines = strings(text)
+    assert int(top) + int(height) <= 160 and 1 <= len(lines) <= 3
+    assert 16 * (len(lines) - 1) + 12 <= int(height) - 2
+    assert all(len(line) * 12 <= 2 * int(half) - 8 for line in lines), text
+
+print(f'{len(codes)} glyphs, {len(cards)} ability cards, {len(pages)} ending pages: OK')

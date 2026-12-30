@@ -600,8 +600,8 @@ static unsigned show(void) { // returns what was tapped, MK_*
 }
 
 static void test_view(const char *text, const char *a, const char *b) {
-    ui_page(&view, as_old && !real_old ? "Speed test as an Old 3DS" : "Speed test", text, a, b);
-    if (!as_old) snprintf(view.help, sizeof view.help, "Hold L to test as an Old 3DS");
+    ui_page(&view, as_old && !real_old ? "旧款 3DS 速度测试" : "速度测试", text, a, b);
+    if (!as_old) snprintf(view.help, sizeof view.help, "按住 L 模拟旧款 3DS 测速");
 }
 
 static void results(const char *why) {
@@ -614,7 +614,7 @@ static void results(const char *why) {
     // The window has seven lines, and the heavy rooms take the empty one.
     if (!why && as_old) snprintf(body + n, sizeof body - n, "%sFile: " FOLDER "%s", real_old ? "" : "A real Old 3DS can only be slower.\n", report_name());
     else if (!why) snprintf(body + n, sizeof body - n, "%sFile: " FOLDER "%s", strstr(body, "Heavy rooms") ? "" : "\n", report_name());
-    test_view(why ? why : body, "Back", NULL);
+    test_view(why ? why : body, "返回", NULL);
 }
 
 static bool busy;
@@ -627,7 +627,7 @@ enum { CHIP_NOT = -1000, CHIP_WAIT = -90 };
 static void chip_page(void) {
     results(NULL);
     view.button[0].label[0] = 0;
-    snprintf(view.help, sizeof view.help, "%s", "10 more seconds, the screen goes dark");
+    snprintf(view.help, sizeof view.help, "%s", "屏幕将变暗，还需约 10 秒");
 }
 
 static bool chip_step(int step) {
@@ -675,7 +675,7 @@ void speedtest_page(const SpeedGame *game) {
                 else if (platform_ms() - begun < (as_old ? 130000 : 108000)) chip = CHIP_WAIT;
                 else speedtest_say(false, "Picture by the chip: not tested, the time was over"), full_speed();
             }
-            test_view(speedtest_stage(), NULL, "Cancel");
+            test_view(speedtest_stage(), NULL, "取消");
             view.progress = (int)(speedtest_progress() * 100);
         } else if (chip != CHIP_NOT) {
             if (chip == CHIP_WAIT) chip_page();

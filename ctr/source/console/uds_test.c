@@ -46,7 +46,7 @@ static bool refresh(void) {
 }
 
 static void page(const char *text, const char *a, const char *b, int percent) {
-    ui_page(&view, "Wireless test", text, a, b);
+    ui_page(&view, "无线测试", text, a, b);
     view.icon = UI_ICON_SETTINGS;
     if (percent >= 0) view.progress = percent;
 }
@@ -65,7 +65,7 @@ static void look_at_lid(void) {
 }
 
 static bool frame(const char *text, int percent) {
-    page(text, NULL, "Cancel", percent);
+    page(text, NULL, "取消", percent);
     if (!refresh()) return false;
     look_at_lid();
     return !(input_down() & KEY_B || tapped & MK_B);
@@ -109,8 +109,8 @@ void uds_test_page(const uint8_t build[16]) {
     shell = false;
     snprintf(text, sizeof text, "%s", why ? why : uds_measure_verdict());
     for (bool first = true; ; first = false) {
-        page(text, "Back", NULL, -1);
-        snprintf(view.help, sizeof view.help, "%s", "File: " REPORT);
+        page(text, "返回", NULL, -1);
+        snprintf(view.help, sizeof view.help, "%s", "报告: " REPORT);
         if (!refresh() || (!first && (input_down() & (KEY_A | KEY_B) || tapped & MK_A))) break;
     }
     video_forget_refreshes();

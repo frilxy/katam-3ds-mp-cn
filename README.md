@@ -1,11 +1,11 @@
 # 星之卡比 镜之大迷宫 3DS 联机版 · 简体中文实验分支
 
-基于 [nyannurs/katam-3ds-mp](https://github.com/nyannurs/katam-3ds-mp) 0.13.0。**0.13.0-cn-rc.1 是部分汉化的测试版**，不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
+基于 [nyannurs/katam-3ds-mp](https://github.com/nyannurs/katam-3ds-mp) 0.13.0。**[0.13.0-cn-rc.2 简体中文预览版](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.13.0-cn-rc.2)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
 
 - 3DS 界面：主菜单和 HOME 横幅采用中文 LOGO，联机大厅、存档管理、设置、触屏地图、暂停标记及常见错误提示已汉化。
-- 游戏内：游戏与小游戏选择、收藏室物品、27 张能力说明页、状态栏和常见敌名。在画面绘制完成后替换文字，不改存档格式或联机模拟。图案被遮挡或过渡时可能保留英文。
-- 未全覆盖：剧情、部分地图图标、小游戏内部画面、诊断提示等。昵称仍遵循原有字符限制。移植版单人流程跳过 GBA 标题待机旁白。
-- CIA 使用上游测试版 Title ID `000400000FB5E400`，会与相同 ID 的测试版冲突。与上游共用 SD 卡数据，体验前请备份整个 `/3ds/katam/`。未做实机联机测试。
+- 游戏内：游戏与小游戏选择、三款小游戏的玩法及难度、收藏室、27 张能力卡、状态栏和常见敌名、上屏世界地图与九张区域地图、手机操作说明、结局六段旁白及结束题字。文字在画面绘制完成后替换，不改存档格式或联机模拟。图案被遮挡或过渡时可能保留英文。
+- 未全覆盖：小游戏标志和部分比赛画面、地图小图标、制作人员名单、诊断结果及系统键盘。昵称仍遵循原有字符限制。移植版单人流程跳过 GBA 标题待机旁白。
+- CIA 使用上游测试版 Title ID `000400000FB5E400`，与 RC1 是同一应用，不可并存。与上游共用 SD 卡数据，体验前请备份整个 `/3ds/katam/`。已用 Azahar 虚拟手柄验证单人流程，尚未做实体机联机测试。
 - 仍需自行提供未修改的美版 ROM（`B8KE`，SHA-1 `274b102b6d940f46861a92b4e65f89a51815c12c`），放在 SD 卡 `/3ds/katam/katam.gba`。日版 `B8KJ` 的旧汉化不能直接替换。联机时请使用相同构建。
 
 系列和角色名参考[任天堂卡比专题](https://www.nintendo.com/tw/character/kirby/about/index.html)，烈火、弯刀、利剑等参考[官方复制能力介绍](https://www.nintendo.com/hk/switch/arzga/copy/)。[任天堂香港 GBA 游戏列表](https://www.nintendo.com/hk/hardware/switch/onlineservice/expansionpack/)使用日文原题；本分支沿用常见中文标题，各区域名及未查到官译的敌人、能力名为暂译。
