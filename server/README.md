@@ -4,7 +4,8 @@ One person runs this program while you play. It passes button presses between th
 consoles. It does not contain the game and does not need a ROM.
 
 You need one file, `katam_server.py`, and Python 3.8 or newer. Nothing else to install.
-`katam_check.py` is a second, optional file for testing the connection.
+Two more files are optional: `katam_check.py` tests the connection, and `katam_direct.py` connects a
+friend when the host can't forward a port.
 
 **Who should host?** Every button press travels through the server. Pick one of the players,
 or someone roughly between you. Use a wired connection if you can.
@@ -79,13 +80,49 @@ It prints one of these:
   router is often not ready yet. It says so when the port opens. Only a router that makes nothing
   but permanent openings is not asked again.
 - **A warning** that friends can't connect, because your router has no public address of
-  its own.
+  its own. Use `katam_direct.py` instead, see below.
 
 If the server cannot confirm that the port was closed, it says so. This can take up to 12 seconds
 with a slow router.
 
 The server talks only to your own router, opens only its own port, and never replaces a rule that
 belongs to another device. Without `--open-port` it does not contact the router at all.
+
+## Without port forwarding
+
+`katam_direct.py` connects two homes whose routers let nobody in (UDP hole punching). It also works
+for many hosts without a public IPv4 address of their own. The friend needs a computer too, in the
+same network as their 3DS.
+
+1. The host starts the server as above, then opens a second terminal window in the same folder:
+
+       python3 katam_direct.py host
+
+2. The friend copies `katam_direct.py` to their computer and runs:
+
+       python3 katam_direct.py join
+
+   If the computer asks whether Python may accept incoming connections, allow it. The 3DS connects to it.
+
+3. Each window shows a code of 16 characters. Send it to the other side, for example by chat.
+4. Both paste the other side's code into their window and press Return.
+5. When both windows say **CONNECTED**, the friend's window shows an address. The friend enters it
+   on their 3DS, not the host's address.
+
+Both windows stay open while you play, and both computers have to stay awake (`caffeinate -i` on a Mac,
+as above). If the connection drops, it is tried again by itself. After a restart of `katam_direct.py`
+there is a new code, and both sides paste again. **Ctrl-C** stops it.
+
+- **More friends:** for each one, the host opens another window with `python3 katam_direct.py host`.
+  Every pair of windows has its own codes. One pair carries one 3DS.
+- **Another server port:** the host adds it, for example `python3 katam_direct.py host --port 30000`.
+- **"Your router may not allow this"** or **"No answer for 30 seconds"**: check that both sides pasted
+  the newest code. Some routers use a new port for every destination, and then this doesn't work. Let someone
+  else host, or rent a server.
+
+To learn your public address, the program asks STUN servers of Cloudflare, Google and Nextcloud. They see
+that address and nothing of the game. The game goes straight from home to home. The code contains your
+public IP address, so send it only to your friend.
 
 ## Test it with your friend
 
@@ -101,7 +138,10 @@ Do this before you play. It needs no 3DS, and it does not take a player slot or 
    well the game should play. If it cannot be reached, it lists the likely causes in order.
 4. The server's window shows "Connection check from ..." when the check arrives.
 
-Run it from the friend's home, not from yours. Many routers do not let you reach your own public
+With `katam_direct.py`, the friend starts the check in a second window once both are connected, with
+`127.0.0.1` as the address.
+
+Without it, run the check from the friend's home, not from yours. Many routers do not let you reach your own public
 address from inside. If you want to try alone, connect a laptop through your phone's mobile data.
 
 Computers can get a new address after a restart. If it stops working one day, compare step 1
@@ -125,8 +165,8 @@ in its firewall and use its public address.
 | What you see | What to do |
 |---|---|
 | "UDP port 27885 is already in use" | The server is already running in another window. |
-| Nothing appears when a friend tries to join | Their packets do not arrive. Let them run `katam_check.py`. Check the forwarding rule (UDP, not TCP), the firewall, and the address they typed. |
-| It works at home but not from outside, and the rule is right | Compare the router's own internet address with your public one. If they differ, your provider shares one address between customers. Ask them for a public IPv4 address, or let someone else host. |
+| Nothing appears when a friend tries to join | Their packets do not arrive. Let them run `katam_check.py`. Check the forwarding rule (UDP, not TCP), the firewall, and the address they typed. With `katam_direct.py`, both windows must say CONNECTED. |
+| It works at home but not from outside, and the rule is right | Compare the router's own internet address with your public one. If they differ, your provider shares one address between customers. Use `katam_direct.py`, ask them for a public IPv4 address, or let someone else host. |
 | "Refused: Different ROM" or "Different version" | Everyone needs the same game version and the same build of the 3DS app. |
 | "dropped out (nothing heard for 12 seconds)" | That console lost its connection for so long. The CPU now plays its Kirby. Shorter gaps are no problem: the others wait, then the game goes on. In the lobby 5 seconds are enough. |
 | "too slow: no progress with the save" | That console was still connected but stopped receiving or sending the save, so it was removed. If two or more players are left, the game starts without it. |
