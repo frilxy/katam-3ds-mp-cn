@@ -17,6 +17,9 @@
 #include "../ui/collection_cn.h"
 #include "../ui/game_select_cn.h"
 #include "../ui/hud_cn.h"
+#include "../ui/minigame_cn.h"
+#include "../ui/pause_map_cn.h"
+#include "../ui/story_cn.h"
 extern int PortCollectionField(void);
 #endif
 #include "../dropped.h"
@@ -756,7 +759,7 @@ static void diag_start(void) {
     const struct diag_config c = {.dir = DIAG_DIR, .build_hash = build,
                                   .supplier = &supplier, .dev_link = 1, .settings = settings, .on_event = show_event};
     diag_wait = !diag_init(&c);
-    if (!diag_wait) notice("No problem reports: not enough memory.");
+    if (!diag_wait) notice("内存不足，无法生成问题报告。");
     diag_pause(1); // until a game runs
 }
 
@@ -765,7 +768,7 @@ static void diag_news(void) {
     int ready = diag_wait ? diag_ready() : 0;
     if (!ready) return;
     diag_wait = false;
-    if (ready < 0) notice("No problem reports: the SD card is full or locked.");
+    if (ready < 0) notice("无法写入问题报告，请检查 SD 卡是否已满或锁定。");
     else if (diag_last_run_failed())
         last_run = "上次游戏未正常退出。\n报告: /3ds/katam/diag";
 }
@@ -1306,6 +1309,9 @@ static void draw_play(bool fresh) {
 #ifdef REAL_GAME
         hud_cn_draw(&p);
         game_select_cn_draw(&p);
+        minigame_cn_draw(&p);
+        pause_map_cn_draw(&p);
+        story_cn_draw(&p);
         pause_help_draw(&p);
         collection_cn_draw(&p, PortCollectionField());
 #endif
@@ -1665,7 +1671,7 @@ static void speed_step(void) { // for each round of run()
     now = as_old;
     osSetSpeedupEnable(!now); // stays so after HOME and sleep
     diag_event(DIAG_E_NOTE, now, 0, "as slow as an Old 3DS: 1 = from now on");
-    if (now) tell("Running as slow as an Old 3DS.");
+    if (now) tell("正在以旧款 3DS 的速度运行。");
 }
 
 // For each picture of the menus. True: the list has changed under the star.
@@ -1986,7 +1992,7 @@ int main(void) {
 
     static const uint8_t build[16] = BUILD_ID;
 #ifdef CN_TEST
-    int n = snprintf(version, sizeof version, "0.13.0 CN RC1");
+    int n = snprintf(version, sizeof version, "0.13.0 CN RC2");
 #else
     int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "%s", APP_VERSION ? "版本 " APP_VERSION_TEXT : "Test version");
 #endif
@@ -2002,7 +2008,7 @@ int main(void) {
     start_step("start: ms for sound");
     diag_event(DIAG_E_NOTE, sound_notice != NULL, 0, "sound: 1 = off");
     diag_event(DIAG_E_NOTE, !app_is_stub, CONFIG_PICTURE, "wide view: 1 = from the game library; default picture: 0 wide, 1 classic 1.5x, 2 classic 1x");
-    if (!writer_init()) notice("Can't save: not enough memory. Restart the console.");
+    if (!writer_init()) notice("内存不足，无法保存。请重启主机。");
     if (old_model) {
         old3ds_done();
         if (sound_notice) old3ds_log("%s", sound_notice);

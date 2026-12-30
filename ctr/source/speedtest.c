@@ -877,8 +877,8 @@ void speedtest_cancel(void) {
 bool speedtest_running(void) { return t.stage != ST_OFF; }
 
 const char *speedtest_stage(void) {
-    static const char *const names[] = {"", "Checking the console", "Starting the game", "Playing", "Snapshots", "Picture sizes", "Address 0",
-                                        "Rollbacks", "Second core", "Renderer", "Heavy rooms", "Heavy rooms", "Finishing"};
+    static const char *const names[] = {"", "检查主机", "启动游戏", "运行游戏", "状态快照", "画面尺寸", "零地址访问",
+                                        "回滚测试", "第二核心", "画面渲染", "高负载房间", "高负载房间", "完成测试"};
     return names[t.stage];
 }
 
