@@ -241,13 +241,27 @@ static void PaintDisplay(struct Unk_081434F8 *a1)
         DisplaySprite(&r->can[i]);
 }
 
-// For the drawing: the tiles of the cans while the room is open, or 0.
-u32 PortPaintRoomTiles(void)
+static struct PaintRoom *ActivePaintRoom(void)
 {
     const struct Task *t;
 
     for (t = gTaskPtrs[0]; t && (uintptr_t)t != IWRAM_START; t = (const void *)(uintptr_t)(IWRAM_START + t->next))
         if (t->main == sub_08145620)
-            return ((struct PaintRoom *)TaskGetStructPtr((struct Task *)t))->tiles;
+            return (struct PaintRoom *)TaskGetStructPtr((struct Task *)t);
     return 0;
+}
+
+u32 PortPaintRoomTiles(void)
+{
+    struct PaintRoom *r = ActivePaintRoom();
+    return r ? r->tiles : 0;
+}
+
+// The UI must not disclose the contents of a locked field.
+int PortCollectionField(void)
+{
+    struct PaintRoom *r = ActivePaintRoom();
+    if (!r) return -1;
+    u8 i = r->room.unk2A;
+    return i < OUR_FIELD + PAINT_COUNT && Unlocked(&r->room, i) ? (int)i : -2;
 }

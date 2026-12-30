@@ -133,6 +133,8 @@ bool app_player_pos(int slot, AppPlayerPos *out) {
     return true;
 }
 
+int app_help(uint16_t palette[16]) { (void)palette; return -1; }
+
 size_t app_state_size(void) { return sizeof st; }
 void app_state_save(void *dst) { memcpy(dst, &st, sizeof st); }
 void app_state_save_again(void *dst) { app_state_save(dst); }

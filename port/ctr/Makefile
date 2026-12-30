@@ -27,7 +27,9 @@ export TEMP := $(SCR)
 export PYTHONDONTWRITEBYTECODE := 1
 $(shell mkdir -p $(SCR) $(O))
 
-T  := /opt/devkitpro/devkitARM/bin/arm-none-eabi-
+DEVKITARM ?= /opt/devkitpro/devkitARM
+export DEVKITARM
+T  := $(DEVKITARM)/bin/arm-none-eabi-
 CC := $(T)gcc
 AS := $(T)as
 AR := $(T)ar

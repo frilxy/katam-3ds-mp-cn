@@ -4,7 +4,7 @@ import re
 import sys
 
 src = Path(__file__).resolve().parents[1] / 'source'
-chars = {c for p in src.rglob('*.c') for s in re.findall(r'"([^"\n]*)"', p.read_text(encoding='utf8'))
+chars = {c for p in src.rglob('*.[ch]') for s in re.findall(r'"([^"\n]*)"', p.read_text(encoding='utf8'))
          for c in s if '\u3000' <= c <= '\uffef'}
 glyphs = {}
 for block in Path(sys.argv[1]).read_text(encoding='utf8').split('STARTCHAR ')[1:]:

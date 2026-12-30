@@ -227,6 +227,15 @@ void menu_save_done(Menu *m, const SaveList *l, SaveResult r, int made) {
 }
 
 static unsigned save_do(Menu *m, SaveDo what) {
+    // The list may have refreshed while editing or confirming a deletion.
+    // Never queue an operation against an ID absent from the current list.
+    if (!menu_save_by(m, m->save_edit)) {
+        m->ask_delete = false;
+        go(m, SCR_SAVES);
+        if (m->list) star_on(m, 0, m->list_row);
+        menu_message(m, SCR_SAVES, "此存档已不存在。");
+        return 0;
+    }
     m->save_do = what;
     m->save_busy = true;
     m->ask_delete = false;

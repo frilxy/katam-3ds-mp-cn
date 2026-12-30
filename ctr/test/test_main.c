@@ -1445,6 +1445,15 @@ static void test_menu_saves(void) {
     CHECK(m.screen == SCR_SAVES && m.cursor == 1 && !m.first);
     // Deleting needs a Yes, and the question begins on No.
     m.cursor = 31, m.first = 26;
+    Menu before_delete = m;
+    CHECK(DO(MK_X, NIF_OFF) == 0 && m.screen == SCR_SAVE_EDIT);
+    m.cursor = 2;
+    CHECK(DO(MK_A, NIF_OFF) == 0 && m.ask_delete);
+    static const SaveList refreshed = {.next_id = 1};
+    menu_saves(&m, &refreshed);
+    CHECK(DO(MK_LEFT | MK_A, NIF_OFF) == 0 && !m.save_busy && !m.ask_delete && m.screen == SCR_MESSAGE);
+    CHECK(DO(MK_A, NIF_OFF) == 0 && m.screen == SCR_SAVES && !m.cursor);
+    m = before_delete;
     CHECK(DO(MK_X, NIF_OFF) == 0 && DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_DOWN, NIF_OFF) == 0 && DO(MK_A, NIF_OFF) == 0 && m.ask_delete && m.ask_cursor == 1);
     CHECK(DO(MK_A, NIF_OFF) == 0 && !m.ask_delete && m.screen == SCR_SAVE_EDIT && DO(MK_A, NIF_OFF) == 0 && DO(MK_B, NIF_OFF) == 0 && !m.ask_delete);
     CHECK(DO(MK_A, NIF_OFF) == 0 && DO(MK_RIGHT, NIF_OFF) == 0 && DO(MK_UP, NIF_OFF) == 0 && m.ask_cursor && DO(MK_LEFT, NIF_OFF) == 0 && !m.ask_cursor && DO(MK_LEFT, NIF_OFF) == 0 && !m.ask_cursor && DO(MK_A | MK_B, NIF_OFF) == 0 && !m.ask_delete); // both at once: no

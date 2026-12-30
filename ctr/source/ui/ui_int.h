@@ -39,7 +39,7 @@ bool art_page_open(unsigned index);     // a screen of the game, 240 pixels wide
 void art_page_part(Box b, uint8_t *px); // of the one opened last
 void art_sprite(Pic *to, unsigned anim, unsigned variant, int frame, int x, int y);
 void art_scene(int tex, int width, int ground, int from, int to); // landscape, and clouds from `ground` on; rows from..to-1
-void art_logo(int x, int y);
+void art_logo(bool compact);
 void art_chain(int tex, int from, int to);
 
 // --- ui_draw.c: pixels in the textures. Colours are the GBA's, 15 bits.

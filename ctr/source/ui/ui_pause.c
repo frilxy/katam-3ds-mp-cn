@@ -1,6 +1,7 @@
 #include "ui_pause.h"
 #include "ui_int.h"
 #include "zh.h"
+#include "ability_cn.h"
 #include "../nametag.h"
 #include <string.h>
 
@@ -163,6 +164,135 @@ static uint16_t whiter(uint16_t c, int by) { // by: 0..31
         to |= (uint16_t)((v + (31 - v) * by / 31) << k);
     }
     return to;
+}
+
+typedef struct {
+    uint16_t *pixels, pal[16], button[2][12][12];
+    uint16_t mask; // the PPU can leave a marker bit in the finished picture
+    int stride;
+} Card;
+
+static uint16_t *card_at(Card *c, int x, int y) {
+    return c->pixels + y * c->stride + x;
+}
+
+// The English instructions contain actual B and D-pad graphics. Save them
+// before erasing the type and reuse them inline, including their fade.
+static void card_button(Card *c, int button, int x, int y) {
+    int pad = button; // the D-pad is 10x10 instead of 12x12
+    for (int j = pad; j < 12 - pad; j++)
+        for (int i = pad; i < 12 - pad; i++) {
+            uint16_t *p = card_at(c, x + i - pad, y + j - pad);
+            uint16_t colour = *p & c->mask;
+            if (colour == c->pal[4] || colour == c->pal[7]) {
+                c->button[button][j][i] = colour;
+                *p = c->pal[7]; // erased together with the text below
+            }
+        }
+}
+
+static void card_line(Card *c, int centre, int y, const char *text, uint16_t ink, int edge) {
+    int width = 0;
+    for (const char *s = text; *s; s += *s == 'B' || *s == '+' ? 1 : 3) width += 13;
+    for (int pass = edge >= 0 ? 0 : 1; pass <= 1; pass++) {
+        int x = centre - width / 2;
+        for (const char *s = text; *s; x += 13) {
+            if (*s == 'B' || *s == '+') {
+                const uint16_t (*icon)[12] = c->button[*s++ == '+'];
+                if (pass) for (int j = 0; j < 12; j++)
+                    for (int i = 0; i < 12; i++)
+                        if (icon[j][i]) *card_at(c, x + i, y + j) = icon[j][i];
+                continue;
+            }
+            const uint16_t *g = zh_columns(s, 3);
+            s += 3;
+            for (int i = 0; g && i < 12; i++)
+                for (int j = 0; j < 12; j++) if (g[i] >> j & 1) {
+                    uint16_t *p = card_at(c, x + i, y + j);
+                    if (pass) *p = ink;
+                    else p[-1] = p[1] = p[-c->stride] = p[c->stride] = c->pal[edge];
+                }
+        }
+    }
+}
+
+// B and SELECT can each be absent. Only replace a command if the white
+// lettering is present on the blue bar; leave the key name and rivets alone.
+static void card_command(Card *c, int y, int start, const char *label) {
+    uint16_t blue = *card_at(c, 46, y + 5) & c->mask, white = *card_at(c, 50, y + 5) & c->mask;
+    if (blue == white || (*card_at(c, 46, y + 9) & c->mask) != blue || (*card_at(c, 50, y + 6) & c->mask) != white) return;
+    for (int j = 3; j <= 13; j++)
+        for (int x = start; x < 143; x++) *card_at(c, x, y + j) = blue;
+    card_line(c, (start + 143) / 2, y + 2, label, white, -1);
+}
+
+// Some cards print directly on a watermark. Continue its colour across
+// the narrow strokes so the old letters don't remain as yellow holes.
+static void card_restore(Card *c, int y) {
+    uint16_t *row = card_at(c, 0, y);
+    for (int x = 24; x < 216; x++) {
+        if ((row[x] & c->mask) != c->pal[7]) continue;
+        int start = x;
+        while (x < 216 && (row[x] & c->mask) == c->pal[7]) x++;
+        uint16_t left = row[start - 1] & c->mask, right = row[x] & c->mask;
+        for (int i = start; i < x; i++) {
+            bool stripe = (y & 15) < 8 && i >= 40 && i < 200;
+            uint16_t bg = c->pal[stripe ? 2 : 1];
+            if (left == right && start > 24 && x < 216) bg = left;
+            else if (x - start <= 3 && start > 24 && x < 216) bg = i - start < x - i ? left : right;
+            row[i] = bg;
+        }
+    }
+}
+
+void pause_help_draw(const AppPicture *p) {
+    if (!app_help) return;
+    uint16_t pal[16];
+    int a = app_help(pal);
+    if ((unsigned)a >= sizeof ability_cn / sizeof *ability_cn || p->left < 0 || p->top < 0 ||
+        p->left + APP_FB_W > p->width || p->top + APP_FB_H > p->height) return;
+    Card c = {.pixels = (uint16_t *)(uintptr_t)p->pixels + p->top * p->stride + p->left, .stride = p->stride};
+    c.mask = p->colours == APP_BGR555 ? 0x7FFF : 0xFFFE;
+    for (int i = 0; i < 16; i++) {
+        uint16_t v = pal[i];
+        c.pal[i] = p->colours == APP_BGR555 ? v : (uint16_t)(v << 11 | (v << 1 & 0x7C0) | (v >> 9 & 0x3E));
+    }
+    for (int y = 12; y <= 31; y++)
+        for (int x = 72; x <= 225; x++) *card_at(&c, x, y) = c.pal[1];
+    card_line(&c, 136, 16, ability_cn[a].title, c.pal[14], 15);
+    card_command(&c, 118, 58, "返回");
+    card_command(&c, 136, 93, "切换");
+
+    enum { CUTTER = 6, BOMB = 9, SLEEP = 11, UFO = 14, HAMMER = 17, SWORD, CUPID, FIGHTER, SMASH = 22 };
+    switch (a) {
+    case CUTTER: card_button(&c, 0, 148, 60); card_button(&c, 1, 84, 93); break;
+    case BOMB: card_button(&c, 0, 65, 44); card_button(&c, 0, 90, 60); card_button(&c, 1, 106, 78); break;
+    case UFO: card_button(&c, 0, 178, 90); break;
+    case CUPID: card_button(&c, 0, 167, 54); card_button(&c, 1, 115, 100); break;
+    case SMASH: card_button(&c, 0, 191, 60); card_button(&c, 1, 90, 78); break;
+    case FIGHTER: // Only the word (Charge) is type; the rest is a move diagram.
+        for (int y = 100; y <= 110; y++)
+            for (int x = 111; x <= 157; x++) *card_at(&c, x, y) = c.pal[y < 104 ? 2 : 1];
+        card_line(&c, 128, 99, ability_cn[a].line[0], c.pal[6], -1);
+        return;
+    }
+    // Restore the four stripes only under the original type. Other colours
+    // belong to illustrations, including the hammer and sword move diagrams.
+    for (int y = 40; y < 112; y++) {
+        if (a == SLEEP || a == SWORD)
+            for (int x = 24; x < 216; x++) {
+                uint16_t *v = card_at(&c, x, y);
+                if ((*v & c.mask) == c.pal[10]) *v = c.pal[(y & 15) < 8 ? 2 : 1];
+            }
+        card_restore(&c, y);
+    }
+    int count = 0;
+    while (count < 4 && ability_cn[a].line[count]) count++;
+    int top = a == HAMMER ? 40 : a == SLEEP ? 63 : 68 - (count - 1) * 8;
+    for (int i = 0; i < count; i++) {
+        int colour = (a == SLEEP && !i) || a == SWORD ? 10 : 7;
+        card_line(&c, 120, top + 16 * i, ability_cn[a].line[i], c.pal[colour], 1);
+    }
 }
 
 void pause_draw(const AppPicture *p, const AppPause *who, const char *tag) {

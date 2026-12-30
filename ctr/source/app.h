@@ -79,6 +79,10 @@ typedef struct AppPause {
 } AppPause;
 bool app_pause(AppPause *out) __attribute__((weak)); // false: nothing to say
 
+// Help shows the local player's ability even when somebody else paused.
+// Returns its index and the current (faded) GBA palette, or -1 off the card.
+int app_help(uint16_t palette[16]) __attribute__((weak));
+
 uint32_t app_audio_rate(void); // Hz in GBA time, constant while running
 
 // Cartridge save memory as the game sees it now.

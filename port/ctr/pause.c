@@ -32,15 +32,37 @@ static u16 Faded(u16 c, u32 by)
     return r | g << 5 | b << 10;
 }
 
-bool CtrPause(AppPause *out)
+static u32 PageFade(void)
+{
+    u32 fade = (IO16(0x50) & 0xC0) == BLDCNT_EFFECT_LIGHTEN ? IO16(0x54) & 31 : 0;
+    return fade > 16 ? 16 : fade;
+}
+
+static bool OnPausePage(void)
 {
     const struct Interlude *in;
-    u32 dark, fade = 0, bg = IO16(0x0A) & ~0x30; // two bits without a meaning
-
     if (!gInGameInterludeTask)
         return false;
     in = TaskGetStructPtr(gInGameInterludeTask);
-    if (in->screen || in->finished || !(IO16(0) & DISPCNT_BG1_ON))
+    return !in->screen && !in->finished && (IO16(0) & DISPCNT_BG1_ON);
+}
+
+int app_help(uint16_t palette[16])
+{
+    u32 fade, i;
+    if (!OnPausePage() || (IO16(0x0A) & ~0x30) != HELP || gLocalPlayerId >= APP_PLAYERS)
+        return -1;
+    fade = PageFade();
+    for (i = 0; i < 16; i++)
+        palette[i] = Faded(COLOUR(i), fade);
+    return gKirbys[gLocalPlayerId].ability;
+}
+
+bool CtrPause(AppPause *out)
+{
+    u32 dark, fade, bg = IO16(0x0A) & ~0x30; // two bits without a meaning
+
+    if (!OnPausePage())
         return false;
     if (bg != MAPS && bg != HELP)
         return false;
@@ -49,10 +71,7 @@ bool CtrPause(AppPause *out)
         return false;
     if (bg == MAPS && *(const vu16 *)QUIT_PLACE != NO_TILE)
         return false;
-    if ((IO16(0x50) & 0xC0) == BLDCNT_EFFECT_LIGHTEN)
-        fade = IO16(0x54) & 31;
-    if (fade > 16)
-        fade = 16;
+    fade = PageFade();
     out->who = gUnk_0203AD50;
     out->colour = gKirbys[gUnk_0203AD50].color;
     out->page = bg == HELP ? APP_PAUSE_HELP : IO16(0) & 7 ? APP_PAUSE_AREA : APP_PAUSE_WORLD; // the area map can be enlarged

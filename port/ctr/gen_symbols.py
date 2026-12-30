@@ -6,9 +6,9 @@ RAM and ROM keep the addresses the game was linked at, because the GBA memory ma
 its true addresses. They must not become relocations: the .3dsx loader would move them.
 A function that is needed and exists in neither C nor assembly is an error.
 """
-import re, subprocess, sys
+import os, re, subprocess, sys
 
-BIN = '/opt/devkitpro/devkitARM/bin/arm-none-eabi-'
+BIN = os.path.join(os.environ.get('DEVKITARM', '/opt/devkitpro/devkitARM'), 'bin/arm-none-eabi-')
 LIBC = {'IntrMain', 'powf', 'memcpy', 'memset', 'memcmp', 'memmove', 'strcpy', 'strcmp', 'strlen', 'abort'}
 
 

@@ -55,13 +55,13 @@ const char *sound_init(void) {
     Result r = ndspInit();
     if (R_FAILED(r)) {
         if (R_SUMMARY(r) == RS_NOTFOUND)
-            return "No sound. Press L + D-Pad down + SELECT, then Miscellaneous options, Dump DSP firmware.";
-        return "No sound. Restart the console.";
+            return "无声。按 L + 下 + SELECT，在 Miscellaneous options 中选 Dump DSP firmware。";
+        return "无声，请重启主机。";
     }
     mem = linearAlloc(BUFS * BUF_MAX * 4);
     if (!mem) {
         ndspExit();
-        return "No sound: not enough memory. Restart the console.";
+        return "内存不足，无法播放声音。请重启主机。";
     }
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspSetCallback(refill, NULL);
