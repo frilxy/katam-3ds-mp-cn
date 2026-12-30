@@ -1,6 +1,7 @@
 // The two textures: the picture behind the map, and an atlas of everything drawn over it.
 // Unpacking and drawing a new view is cut into steps small enough for one frame each.
 #include "map_int.h"
+#include "../ui/zh.h"
 #include "../nametag.h"
 #include "../../../port/core/paints.h"
 #include <string.h>
@@ -37,9 +38,7 @@ enum {
 
     UI_COLOURS = 0x08361DF4,
     UI_AREA_MAP = 0x08361E14,
-    UI_WORLD_MAP = 0x08361FA8,
     UI_TILES = 0x08362104,
-    TITLES = 0x08D61248,
     SIGNS = 0x08363748, // per language: 14 animations, 10-13 = arrows up, right, down, left
     LABELS = 0x08363898, // per language: 11 animations
     LANGUAGE = 0x08D60A80,
@@ -392,6 +391,11 @@ static void ui_tiles(Box to, uint32_t map_at, int col, int row, uint32_t tiles, 
     }
 }
 
+static const char *const area_title[AREAS] = {
+    "教学区域", "1 彩虹大道", "2 月光大厦", "3 卷心菜洞窟", "4 芥末山", "5 胡萝卜城堡",
+    "6 橄榄海洋", "7 薄荷宫殿", "8 萝卜遗迹", "9 糖果星座", "次元之镜"
+};
+
 bool tex_step(void) {
     switch (step) {
     case STEP_LZ:
@@ -428,7 +432,7 @@ bool tex_step(void) {
         step = STEP_TITLE;
         break;
     case STEP_TITLE:
-        ui_tiles(cell_title(false), UI_AREA_MAP, 4, 0, rd32(TITLES + 4u * (view.area - 1u)), 0x140);
+        tex_text(cell_title(false), area_title[view.area], NULL);
         title_box[0] = visible(cell_title(false));
         step = STEP_READY;
         break;
@@ -476,27 +480,34 @@ bool tex_heads(const KirbyView k[MAP_PLAYERS]) {
     return false;
 }
 
-int tex_text(Box cell, const char *s, const uint8_t *rgb) {
+// Names use the original small font. Captions have 12 rows plus a one-pixel outline.
+static int draw_text(Box cell, const char *s, const uint8_t *rgb, bool button) {
     uint16_t body[180] = {0};
     uint16_t in[180] = {0}, edge = rgb ? 0 : 0x7FFF;
-    const int letters = name_letters(s);
+    const int letters = rgb ? name_letters(s) : 0;
+    const char *end = s + strlen(s);
     int w = 1, letter = 0;
-    for (; *s; s++) {
-        const uint16_t *g;
-        int n = text_columns(*s, &g);
+    while (s < end) {
+        const uint16_t *g = rgb ? NULL : zh_columns(s, (size_t)(end - s));
+        const bool chinese = g != NULL;
+        int n = chinese ? 12 : text_columns(*s, &g);
         if (w + n + 1 > cell.w) break;
         const uint8_t *c = rgb && *s != ' ' ? name_letter(rgb, letter++, letters) : rgb;
         for (int i = 0; i < n; i++) {
-            body[w + i] = (uint16_t)(g[i] << 1);
+            body[w + i] = (uint16_t)(g[i] << (rgb || chinese ? 1 : 4));
             in[w + i] = c ? (uint16_t)(c[0] >> 3 | c[1] >> 3 << 5 | c[2] >> 3 << 10) : 0;
         }
         w += n + (n ? 1 : 0);
+        s += chinese ? 3 : 1;
     }
-    clear(cell);
+    if (button) {
+        cell.x += (cell.w - w) / 2;
+        cell.y += (cell.h - 14) / 2;
+    } else clear(cell);
     for (int x = 0; x < w; x++) {
         unsigned near = body[x] | body[x + 1] | (x ? body[x - 1] : 0u);
         near |= near << 1 | near >> 1;
-        for (int y = 0; y < 11; y++) {
+        for (int y = 0; y < (rgb ? 11 : 14); y++) {
             if (body[x] >> y & 1) atlas_put(cell.x + x, cell.y + y, in[x]);
             else if (near >> y & 1) atlas_put(cell.x + x, cell.y + y, edge);
         }
@@ -504,40 +515,8 @@ int tex_text(Box cell, const char *s, const uint8_t *rgb) {
     return w > 1 ? w : 0;
 }
 
-// The words on the buttons. One pixel higher than the other letters: with their white edge they are 10 high and fill the
-// middle of a button exactly.
-static const struct { char c; char row[8][6]; } big_letter[] = {
-    {'A', {".##.", "#..#", "#..#", "#..#", "####", "#..#", "#..#", "#..#"}},
-    {'D', {"###.", "#..#", "#..#", "#..#", "#..#", "#..#", "#..#", "###."}},
-    {'E', {"###", "#..", "#..", "##.", "#..", "#..", "#..", "###"}},
-    {'L', {"#...", "#...", "#...", "#...", "#...", "#...", "#...", "####"}},
-    {'M', {"#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#", "#...#"}},
-    {'O', {".##.", "#..#", "#..#", "#..#", "#..#", "#..#", "#..#", ".##."}},
-    {'R', {"###.", "#..#", "#..#", "#..#", "###.", "#..#", "#..#", "#..#"}},
-    {'W', {"#...#", "#...#", "#...#", "#.#.#", "#.#.#", "#.#.#", "##.##", "#...#"}},
-    {'Z', {"#####", "....#", "...#.", "..#..", "..#..", ".#...", "#....", "#####"}}};
-
-static void draw_word(Box b, const char *s) {
-    char ink[8][64] = {{0}};
-    int w = 0;
-    for (; *s; s++)
-        for (unsigned i = 0; i < sizeof big_letter / sizeof *big_letter; i++) {
-            if (big_letter[i].c != *s) continue;
-            const int n = (int)strlen(big_letter[i].row[0]);
-            for (int y = 0; y < 8; y++) memcpy(ink[y] + w, big_letter[i].row[y], (size_t)n);
-            w += n + 1;
-        }
-    if (!w--) return;
-    int left = b.x + (b.w - w) / 2, top = b.y + (b.h - 8) / 2;
-    for (int y = -1; y < 9; y++)
-        for (int x = -1; x <= w; x++) {
-            bool near = false;
-            for (int k = 0; k < 9; k++) {
-                int px = x + k % 3 - 1, py = y + k / 3 - 1;
-                near |= px >= 0 && px < w && py >= 0 && py < 8 && ink[py][px] == '#';
-            }
-            if (near) atlas_put(left + x, top + y, x >= 0 && x < w && y >= 0 && y < 8 && ink[y][x] == '#' ? 0 : 0x7FFF);
-        }
+int tex_text(Box cell, const char *s, const uint8_t *rgb) {
+    return draw_text(cell, s, rgb, false);
 }
 
 // A blue button: the corners of the game's SELECT sign with a longer and higher middle.
@@ -556,7 +535,7 @@ static void draw_button(int b, const char *s) {
             *texel(left + x, c.y + y) = v;
         }
     }
-    draw_word(c, s);
+    if (*s) draw_text(c, s, NULL, true);
 }
 
 // The closed chest of the levels: as it is for a big room, and drawn smaller for the others.
@@ -701,15 +680,15 @@ bool tex_init(uint16_t *back_texels, uint16_t *atlas_texels) {
             for (int k = 0; k < 64; k++) pulsing |= (uint16_t)((px[k] >= 2 && px[k] <= 6) << c);
         }
 
-    draw_button(BTN_WORLD, "WORLD");
-    draw_button(BTN_AREA, "AREA");
-    draw_button(BTN_ZOOM, "ZOOM");
+    draw_button(BTN_WORLD, "世界");
+    draw_button(BTN_AREA, "区域地图");
+    draw_button(BTN_ZOOM, "缩放");
     draw_button(BTN_FIND, "");
     draw_button(BTN_LEAVE, ""), draw_door();
     draw_treasures();
     clear((Box){0, 176, 96, 16});
     draw_side(false), draw_side(true);
-    ui_tiles(cell_title(true), UI_WORLD_MAP, 7, 0, UI_TILES, 0x80);
+    tex_text(cell_title(true), "世界地图", NULL);
     title_box[1] = visible(cell_title(true));
     draw_signs();
     dirty(MAP_TEX_ATLAS, 0, MAP_ATLAS_H);

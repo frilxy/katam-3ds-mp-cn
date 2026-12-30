@@ -5,7 +5,7 @@
 #define SCREEN_W 400
 #define SCREEN_H 240
 
-const char *const picture_name[PICTURE_SIZES] = {"Wide", "Classic", "Small"};
+const char *const picture_name[PICTURE_SIZES] = {"宽屏", "经典", "小屏"};
 const char *const picture_key[PICTURE_SIZES] = {"wide", "classic_1.5x", "classic_1x"};
 
 PictureSize picture_next(PictureSize now) { return (PictureSize)(((unsigned)now + 1) % PICTURE_SIZES); }

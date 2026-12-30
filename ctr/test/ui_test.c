@@ -522,8 +522,13 @@ static void check_row(int i, const char *name) {
         for (int k = 5; k < 18 && !edge; k++)
             if (read(UI_TEX_BOTTOM, x, y + k) != field) last = x, top = k < top ? k : top, end = k > end ? k : end;
     }
-    if (!label_end) label_top = top, label_end = end;
-    expect(top == label_top && end == label_end && abs(top + end - 23) <= 1, "labels of one height, in the middle of the bar");
+    if ((unsigned char)view.row[i].label[0] >= 128) {
+        // Chinese strokes need not touch both boundaries of their 12-pixel cell.
+        expect(top >= 5 && end <= 18 && end - top >= 10 && abs(top + end - 23) <= 2, "Chinese label centred in the bar");
+    } else {
+        if (!label_end) label_top = top, label_end = end;
+        expect(top == label_top && end == label_end && abs(top + end - 23) <= 1, "labels of one height, in the middle of the bar");
+    }
     if (view.row[i].value[0]) { // the fields of a page are one column
         if (value_x && value_x != box) expect(false, "values in one column");
         value_x = box;
@@ -1115,7 +1120,7 @@ int main(int n, char **arg) {
     m.screen = SCR_MULTI; SHOT("02_multiplayer");
     m.screen = SCR_ONLINE; SHOT("02a_internet");
     cfg.server[0] = 0; SHOT("02b_no_address"); m.cursor = 1; SHOT("02c_no_address_back"); m.cursor = 0;
-    expect(view.rows == 2 && menu_rows(&m, &cfg) == 2 && !strcmp(view.row[0].label, "ENTER ADDRESS") && !strcmp(view.row[1].label, "BACK"), "nothing to edit without an address");
+    expect(view.rows == 2 && menu_rows(&m, &cfg) == 2 && !strcmp(view.row[0].label, "输入地址") && !strcmp(view.row[1].label, "返回"), "nothing to edit without an address");
     strcpy(cfg.server, "203.0.113.5:27885");
     static const NifNear near[] = {{5, "Ann", 1, NIF_NEAR_FITS}, {6, "WWWWWWWWWWWW", 2, NIF_NEAR_BUILD}, {7, "Cleo", 1, NIF_NEAR_ROM},
                                    {8, "gjpqy-Lime", 4, NIF_NEAR_FULL}, {9, "Mr. Yellow_9", 3, NIF_NEAR_STARTED}};
@@ -1140,7 +1145,7 @@ int main(int n, char **arg) {
     }
     m.screen = SCR_LOBBY; lobby.can_start = true; m.host = true;
     m.list = &list; SHOT("04_lobby_host");
-    expect(!strcmp(view.help, "Choose a save") && !view.button[0].dim, "nothing is chosen by itself");
+    expect(!strcmp(view.help, "请选择存档") && !view.button[0].dim, "nothing is chosen by itself");
     m.save_id = list.entry[0].id, m.save = list.entry[0]; SHOT("04b_lobby_chosen");
     m.save_id = SAVE_NEW; SHOT("04c_lobby_new");
     m.save_id = 1, m.save = longest.entry[0]; SHOT("04d_lobby_longest");
@@ -1205,10 +1210,10 @@ int main(int n, char **arg) {
     m.cursor = 4; SHOT("07b_settings_credits");
     m.screen = SCR_CREDITS; m.cursor = 0; SHOT("07c_credits");
     m.screen = SCR_LINK; m.cursor = 0; SHOT("08_link");
-    expect(!strcmp(view.text, s.link), "connected");
+    expect(!strcmp(view.text, "已连接到电脑。"), "connected");
     s.link = "Off"; SHOT("08b_link_off"); expect(!view.text[0], "off: the row says it");
-    s.link = "Looking for a computer..."; SHOT("08c_link_looking"); expect(!strcmp(view.text, s.link), "looking");
-    s.link = "Pairing failed. Trying again..."; SHOT("08d_link_failed"); expect(!strcmp(view.text, s.link), "trouble is told");
+    s.link = "Looking for a computer..."; SHOT("08c_link_looking"); expect(!strcmp(view.text, "正在搜索电脑..."), "looking");
+    s.link = "Pairing failed. Trying again..."; SHOT("08d_link_failed"); expect(!strcmp(view.text, "配对失败，正在重试..."), "trouble is told");
     s.link = "Connected to your computer.";
     s.number = 482913, s.number_early = true; SHOT("09b_number_early"); s.number_early = false; SHOT("09_number");
     s.number = -1; m.screen = SCR_FORGET; SHOT("10_forget");
@@ -1257,6 +1262,9 @@ int main(int n, char **arg) {
         expect(!memcmp(first, page, sizeof page), sentence[i][0]);
     }
     expect(font_wrap(-1, FONT_TEXT, 0, 0, 276, 16, 9, true, "No answer. Try again.", 0) == 1, "a short text stays in one line");
+    expect(font_has(FONT_TEXT, "设置") && font_width(FONT_TEXT, "设置") == 25, "Chinese menu glyphs");
+    expect(font_width_n(FONT_TEXT, "设置", 5) == 12, "ignore a partial UTF-8 glyph");
+    expect(font_wrap(-1, FONT_TEXT, 0, 0, 25, 16, 9, true, "单人游戏", 0) == 2, "wrap between Chinese glyphs");
     ui_players(&view, NULL, 0, -1, NULL, hints, NULL); run(20); save(arg[2], "21_play_single"); check_looks("21_play_single");
     menu_init(&m);
     for (const char *c = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:'!?%&+-/()=_\""; *c; c++) {

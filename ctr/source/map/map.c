@@ -246,17 +246,17 @@ static void choose(int room) {
     m.note_new = 3;
     if (room < 0) return;
     const Room *r = &rooms[room];
-    const char *kind = r->type == ROOM_STAR ? "STAR ROOM" : r->type == ROOM_BIG ? "BIG ROOM" : "ROOM";
+    const char *kind = r->type == ROOM_STAR ? "星星房间" : r->type == ROOM_BIG ? "大房间" : "房间";
     int cell = room_cell(room);
     if (mapped(r->area)) {
-        if (r->id == area_boss_room(r->area)) kind = "BOSS";
+        if (r->id == area_boss_room(r->area)) kind = "首领房间";
         for (int i = 0; i < m.labels; i++) { // a sign belongs to the room it touches
             int dx = m.label[i].x - r->col * 8 - 16, dy = m.label[i].y - r->row * 8 - 32;
-            if (m.label[i].what == 1 && dx > -12 && dx < 12 && dy > -12 && dy < 12) kind = "GOAL";
+            if (m.label[i].what == 1 && dx > -12 && dx < 12 && dy > -12 && dy < 12) kind = "终点";
         }
     }
-    strcpy(m.note[0], cell == CELL_CHEST ? "MAP CHEST" : kind);
-    strcpy(m.note[1], known.seen[room] == DONE ? "ALL FOUND" : known.seen[room] == SEEN ? room_switch(room) ? "SWITCH LEFT" : "CHESTS LEFT" : "NOT VISITED");
+    strcpy(m.note[0], cell == CELL_CHEST ? "地图宝箱" : kind);
+    strcpy(m.note[1], known.seen[room] == DONE ? "已全部找到" : known.seen[room] == SEEN ? room_switch(room) ? "还有开关未按" : "还有宝箱未开" : "尚未到访");
 }
 
 // --- Touch ---------------------------------------------------------------------------------
@@ -852,7 +852,7 @@ static void draw_note(void) {
     cell(b, at.x, at.y);
     draw_treasure(m.chosen, c, at);
     for (int i = 0; i < 2; i++)
-        if (!(m.note_new >> i & 1)) cell_part(cell_note(i), 0, 0, m.note_w[i], TAG_H, 42, BTN_Y + 9 + i * 13, 0);
+        if (!(m.note_new >> i & 1)) cell_part(cell_note(i), 0, 0, m.note_w[i], 14, 42, BTN_Y + 5 + i * 16, 0);
 }
 
 // Where there is no map, before the first area and without a game: the four Kirbys in the picture, side by side with their

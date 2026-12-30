@@ -131,18 +131,18 @@ bool menu_near(Menu *m, const NifNear *games, int count) {
 }
 
 const char *menu_near_value(const NifNear *n, char *out, size_t size) {
-    static const char *const why[] = {[NIF_NEAR_ROM] = "No match", [NIF_NEAR_BUILD] = "No match", [NIF_NEAR_FULL] = "Full", [NIF_NEAR_STARTED] = "Playing"};
-    if (n->fit == NIF_NEAR_FITS) snprintf(out, size, "%d of %d", n->players, APP_PLAYERS);
+    static const char *const why[] = {[NIF_NEAR_ROM] = "不匹配", [NIF_NEAR_BUILD] = "不匹配", [NIF_NEAR_FULL] = "已满", [NIF_NEAR_STARTED] = "游戏中"};
+    if (n->fit == NIF_NEAR_FITS) snprintf(out, size, "%d/%d", n->players, APP_PLAYERS);
     else snprintf(out, size, "%s", why[n->fit]);
     return out;
 }
 
 void menu_near_text(const Menu *m, char *out, size_t size) {
     static const char *const why[] = {
-        [NIF_NEAR_ROM] = "%s has a different ROM.",
-        [NIF_NEAR_BUILD] = "%s has a different version."};
+        [NIF_NEAR_ROM] = "%s 的 ROM 不同。",
+        [NIF_NEAR_BUILD] = "%s 的版本不同。"};
     if (m->nears <= 0) {
-        snprintf(out, size, "Looking for games...");
+        snprintf(out, size, "正在搜索附近的房间...");
     } else if (m->cursor >= m->nears) {
         out[0] = 0;
     } else {
@@ -166,11 +166,10 @@ bool menu_in_lobby(const Menu *m) {
 }
 
 void menu_date(int64_t when, char *out, size_t size) {
-    static const char month[12][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const time_t t = (time_t)when;
     const struct tm *d = when > 0 ? gmtime(&t) : NULL; // the console's clock has no time zone
     out[0] = 0;
-    if (d) snprintf(out, size, "%d %s %d", d->tm_mday, month[d->tm_mon % 12], d->tm_year + 1900);
+    if (d) snprintf(out, size, "%04d-%02d-%02d", d->tm_year + 1900, d->tm_mon + 1, d->tm_mday);
 }
 
 static int last_first(const Menu *m) { // the list at its end
@@ -224,7 +223,7 @@ void menu_save_done(Menu *m, const SaveList *l, SaveResult r, int made) {
     go(m, SCR_SAVES);
     star_on(m, m->save_do == SAVE_COPY && r == SAVE_DONE ? made : m->save_edit, m->list_row);
     if (r != SAVE_DONE)
-        menu_message(m, SCR_SAVES, r == SAVE_NOT_READ ? "Can't read the SD card." : r == SAVE_IS_DAMAGED ? "This save is damaged." : "Can't write to the SD card. Is it full?");
+        menu_message(m, SCR_SAVES, r == SAVE_NOT_READ ? "无法读取 SD 卡。" : r == SAVE_IS_DAMAGED ? "此存档已损坏。" : "无法写入 SD 卡，请检查剩余空间。");
 }
 
 static unsigned save_do(Menu *m, SaveDo what) {
@@ -386,7 +385,7 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
         const bool behind = m->screen != SCR_CONNECTING && m->screen != SCR_LOBBY; // the list, or a message about it
         if (net == NIF_ERROR || net == NIF_OFF) {
             m->ask_leave = false;
-            menu_message(m, origin(m), net == NIF_ERROR ? net_error : "The game has ended.");
+            menu_message(m, origin(m), net == NIF_ERROR ? net_error : "游戏已结束。");
             return ACT_LEAVE;
         }
         if (net == NIF_PLAYING) {

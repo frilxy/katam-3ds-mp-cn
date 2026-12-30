@@ -1,5 +1,6 @@
 #include "ui_pause.h"
 #include "ui_int.h"
+#include "zh.h"
 #include "../nametag.h"
 #include <string.h>
 
@@ -8,13 +9,13 @@ enum {
     QUIT_LEFT = 185, QUIT_RIGHT = 228, // B QUIT on the maps, with its edge
     SWITCH_RIGHT = 95,                 // of SELECT SWITCH
     LINE = 156,                        // the lowest row of its letters
-    LINE_ABOVE = 142,                  // of a line that stands above it
+    LINE_ABOVE = 140,                  // of a line that stands above it
     WIDE_DOWN = 32,                    // so much lower is that row in the wide picture
     WIDE_RIGHT = 312,                  // as far from the right side as the L and R signs are from theirs
     BAR_LEFT = 44, BAR_RIGHT = 145,    // the empty bar of the help page, between its two dots
     BAR_LINE = 129,
 };
-enum { UI_WORLD = 0x08361FA8, UI_AREA = 0x08361E14, UI_LETTERS = 0x08362104, UI_FIRST = 0x80, KIRBY = 0x08350AAC };
+enum { KIRBY = 0x08350AAC };
 enum { NONE, INK, EDGE, BODY }; // BODY + n: colour n of the Kirby
 
 #define CANVAS_W 176
@@ -28,44 +29,8 @@ static struct {
     int corner;     // x + y of the Kirby's corner on it
 } shown;
 
-#define LETTERS 6
-#define BIG 9 // height of the letters of SWITCH and QUIT
-static struct {
-    uint8_t w;
-    uint16_t col[7];
-} big[LETTERS]; // PAUSED
 static uint8_t kirby[32][32]; // from the corner
 static int kirby_w, kirby_h, kirby_at; // at: dx + dy of its corner, seen from the origin of the sprite
-
-// The word is put together from letters of WORLD MAP, SWITCH and QUIT. They have no E.
-static void read_letters(void) {
-    static const struct {
-        uint32_t map;
-        uint8_t x, y, w;
-    } from[LETTERS] = {{UI_WORLD, 150, 4, 5}, {UI_WORLD, 142, 4, 6}, {UI_WORLD, 211, 148, 6}, {UI_AREA, 49, 147, 6}, {0, 0, 0, 5}, {UI_WORLD, 120, 4, 6}};
-    static const uint16_t e[5] = {0x1FF, 0x111, 0x111, 0x111, 0x101};
-    static uint8_t tiles[0x1800], map[2][0x500];
-    Lz z;
-    memset(big, 0, sizeof big);
-    if (!lz_begin(&z, UI_LETTERS, tiles, sizeof tiles) || !lz_step(&z, sizeof tiles)) return;
-    if (!lz_begin(&z, UI_WORLD, map[0], sizeof map[0]) || !lz_step(&z, sizeof map[0])) return;
-    if (!lz_begin(&z, UI_AREA, map[1], sizeof map[1]) || !lz_step(&z, sizeof map[1])) return;
-    for (int i = 0; i < LETTERS; i++) {
-        big[i].w = from[i].w;
-        if (!from[i].map) {
-            memcpy(big[i].col, e, sizeof e);
-            continue;
-        }
-        for (int k = 0; k < from[i].w * BIG; k++) {
-            int x = from[i].x + k / BIG, y = from[i].y + k % BIG;
-            const uint8_t *entry = map[from[i].map == UI_AREA] + (y / 8 * 32 + x / 8) * 2;
-            unsigned v = entry[0] | (unsigned)entry[1] << 8, tile = (v & 0x3FF) - UI_FIRST;
-            int tx = v & 0x400 ? 7 - x % 8 : x % 8, ty = v & 0x800 ? 7 - y % 8 : y % 8;
-            if (tile >= sizeof tiles / 32) continue;
-            if ((tiles[tile * 32 + (unsigned)(ty * 4 + tx / 2)] >> (tx % 2 * 4) & 15) == 2) big[i].col[k / BIG] |= (uint16_t)(1 << k % BIG);
-        }
-    }
-}
 
 // The small Kirby that marks the players on the maps.
 static void read_kirby(void) {
@@ -89,7 +54,6 @@ static void read_kirby(void) {
 }
 
 void pause_init(void) {
-    read_letters();
     read_kirby();
     shown.valid = false;
 }
@@ -122,15 +86,18 @@ static bool below_line(const char *s) {
     return false;
 }
 
-static int big_text(int x, int line, bool draw) {
-    int from = x;
-    for (int i = 0; i < LETTERS; i++) {
-        for (int c = 0; draw && c < big[i].w; c++)
-            for (int k = 0; k < BIG; k++)
-                if (big[i].col[c] >> k & 1) dot(x + c, line - BIG + 1 + k, INK);
-        x += big[i].w + 2;
+// Only the caption uses the UI font. Player names keep the game's small map letters.
+static int paused(int x, int line, bool draw) {
+    static const char word[] = "暂停";
+    const int from = x;
+    for (size_t i = 0; i < sizeof word - 1; i += 3) {
+        const uint16_t *g = zh_columns(word + i, sizeof word - 1 - i);
+        for (int c = 0; draw && g && c < 12; c++)
+            for (int k = 0; k < 12; k++)
+                if (g[c] >> k & 1) dot(x + c, line - 11 + k, INK);
+        x += 13;
     }
-    return x - from - 2;
+    return x - from - 1;
 }
 
 static void put_kirby(int x, int line) { // his feet stand where the edge of the letters ends
@@ -156,16 +123,15 @@ static void lay_out(const char *tag, int page, bool wide) {
     memset(canvas, 0, sizeof canvas);
     shown.h = CANVAS_H, shown.w = CANVAS_W;
     if (page == APP_PAUSE_HELP) {
-        static const char word[] = "PAUSED";
-        int all = name + WORD + small_text(0, 0, word, false);
+        int all = name + WORD + paused(0, 0, false);
         bool both = all <= BAR_RIGHT - BAR_LEFT - 4; // only a name of the widest letters fills the bar alone
         int w = both ? all : name;
         shown.x = BAR_LEFT + (BAR_RIGHT - BAR_LEFT - w) / 2, shown.y = BAR_LINE - 20 - below_line(tag);
         small_text(0, 20, tag, true);
-        if (both) small_text(name + WORD, 20, word, true);
+        if (both) paused(name + WORD, 22 + below_line(tag), true);
         return;
     }
-    int word = big_text(0, 0, false), first = kirby_w + GAP + 1;
+    int word = paused(0, 0, false), first = kirby_w + GAP + 1;
     if (wide || page == APP_PAUSE_WORLD) { // one line
         int w = first + name + WORD + word + 1;
         if (wide) { // from where B QUIT begins
@@ -177,7 +143,7 @@ static void lay_out(const char *tag, int page, bool wide) {
         shown.y = LINE - 30 + (wide ? WIDE_DOWN : 0);
         if (first > 1) put_kirby(0, 30);
         small_text(first, 30, tag, true);
-        big_text(first + name + WORD, 30, true);
+        paused(first + name + WORD, 30, true);
     } else { // A ZOOM stands beside it: two lines that end where it ends
         int w = first + name + 1;
         if (w < word + 2) w = word + 2;
@@ -185,7 +151,7 @@ static void lay_out(const char *tag, int page, bool wide) {
         int above = 34 - (LINE - LINE_ABOVE);
         put_kirby(w - 1 - name - first, above);
         small_text(w - 1 - name, above, tag, true);
-        big_text(w - 1 - word, 34, true);
+        paused(w - 1 - word, 34, true);
     }
     edges();
 }

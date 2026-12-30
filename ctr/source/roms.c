@@ -42,25 +42,25 @@ void rom_message(RomStatus st, const RomInfo *info, char *out, size_t out_size) 
     }
     switch (st) {
     case ROM_OK:
-        snprintf(out, out_size, "ROM is good: %s (%s).", info ? info->name : "?", info ? info->code : "?");
+        snprintf(out, out_size, "ROM 校验通过: %s (%s)。", info ? info->name : "?", info ? info->code : "?");
         break;
     case ROM_MISSING:
-        snprintf(out, out_size, "No ROM found. Copy your own %s dump to the SD card.", need);
+        snprintf(out, out_size, "未找到 ROM。请将自己的美版 (%s) ROM 复制到 SD 卡。", need);
         break;
     case ROM_UNREADABLE:
-        snprintf(out, out_size, "Can't read the ROM. Copy it again.");
+        snprintf(out, out_size, "无法读取 ROM，请重新复制。");
         break;
     case ROM_UNSUPPORTED:
-        snprintf(out, out_size, "This is the %s version. Only the %s version works.", info ? info->name : "?", need);
+        snprintf(out, out_size, "当前版本为 %s，仅支持美版 (%s)。", info ? info->name : "?", need);
         break;
     case ROM_WRONG_SIZE:
-        snprintf(out, out_size, "This ROM has the wrong size.");
+        snprintf(out, out_size, "ROM 文件大小不正确。");
         break;
     case ROM_ALTERED:
-        snprintf(out, out_size, "This ROM is damaged or patched.");
+        snprintf(out, out_size, "ROM 已损坏或打过补丁，请使用原版。");
         break;
     default:
-        snprintf(out, out_size, "Wrong ROM. Only the %s version works.", need);
+        snprintf(out, out_size, "ROM 不匹配，仅支持美版 (%s)。", need);
         break;
     }
 }

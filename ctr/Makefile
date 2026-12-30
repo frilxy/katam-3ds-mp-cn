@@ -87,7 +87,7 @@ COREDIR := ../port/core
 SHARED  := $(COREDIR)/katam_save.c $(filter-out $(STANDINS) source/net_real.c source/net_none.c,$(wildcard source/*.c)) $(wildcard source/map/*.c source/ui/*.c)
 PURE    := $(SHARED) $(GAME_SRC) $(NET_SRC) $(DIAG_SRC) $(LINK_SRC)
 CONSOLE := $(filter-out source/console/gamemem$(if $(GAME),_none).c,$(wildcard source/console/*.c))
-HEADERS := $(COREDIR)/katam_save.h $(wildcard source/*.h source/map/*.h source/ui/*.h source/console/*.h $(NETDIR)/*.h ../port/diag/*.h)
+HEADERS := $(COREDIR)/katam_save.h $(wildcard source/*.h source/map/*.h source/ui/*.h source/ui/*.inc source/console/*.h $(NETDIR)/*.h ../port/diag/*.h)
 OBJ     := $(patsubst $(NETDIR)/%.c,$(OBJDIR)/net/%.o,$(NETUSED)) \
            $(patsubst source/%.c,$(OBJDIR)/%.o,$(patsubst $(DIAGDIR)/%.c,$(OBJDIR)/diag/%.o,$(patsubst $(COREDIR)/%.c,$(OBJDIR)/core/%.o,$(PURE) $(CONSOLE))))
 

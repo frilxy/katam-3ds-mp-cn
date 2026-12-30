@@ -238,11 +238,17 @@ static Font value_font(const char *s) {
     return digits && !strcmp(s + digits, "%") ? FONT_VALUE : FONT_TEXT;
 }
 
+// The width/draw APIs take byte lengths. Never clip in the middle of a glyph.
+static size_t previous_char(const char *s, size_t n) {
+    do n--; while (n && ((unsigned char)s[n] & 0xC0) == 0x80);
+    return n;
+}
+
 static void value_text(int t, Box b, const char *s, uint16_t ink, bool right) {
     const Font f = value_font(s);
     size_t n = strlen(s);
     must_fit(font_width(f, s) <= b.w - 8 && font_has(f, s), s);
-    while (n && font_width_n(f, s, n) > b.w - 8) n--;
+    while (n && font_width_n(f, s, n) > b.w - 8) n = previous_char(s, n);
     font_draw_n(t, f, right ? b.x + b.w - 5 - font_width_n(f, s, n) : b.x + 5, b.y + middle_of(b.h - 2, f), s, n, ink, -1);
 }
 
@@ -330,7 +336,7 @@ static void player_ping(int t, const UiPlayer *p, int x, int y, int w) {
     char s[24];
     inset(t, ping, art.bar_pal[p->present]);
     if (!p->present) { // dropped out: the name stays, in grey, and the CPU plays
-        if (p->cpu && p->tag[0]) value_text(t, ping, "CPU", PALE, true);
+        if (p->cpu && p->tag[0]) value_text(t, ping, "电脑", PALE, true);
         return;
     }
     if (p->ping_ms >= 1000) snprintf(s, sizeof s, "%d.%d s", p->ping_ms / 1000, p->ping_ms % 1000 / 100); // the field holds no fourth digit
@@ -354,13 +360,19 @@ static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
     Box name = {x + 62, y + 3, w - 62 - 74, 18};
     inset(t, name, pal);
     player_ping(t, p, x, y, w);
-    const char *shown = p->present || p->tag[0] ? p->tag : p->cpu ? "CPU" : "Waiting...";
+    const char *shown = p->present || p->tag[0] ? p->tag : p->cpu ? "电脑" : "等待中...";
     value_text(t, name, shown, !p->present ? PALE : p->local ? SUN : WHITE_, false);
     int right = name.x + name.w - 5; // as far from the edge as all values
-    if (p->present && p->starts) font_draw(t, FONT_TEXT, right -= font_width(FONT_TEXT, "Host"), name.y + 2, "Host", WHITE_, -1), right -= 8;
+    const int end = name.x + 5 + font_width(FONT_TEXT, shown);
+    if (p->present && p->starts) {
+        const char *host = end + 4 + font_width(FONT_TEXT, "房主") <= right ? "房主" : "主";
+        right -= font_width(FONT_TEXT, host);
+        font_draw(t, FONT_TEXT, right, name.y + 2, host, WHITE_, -1);
+        right -= 8;
+    }
     // Your own name is yellow; the word is there too if the name leaves room for it.
-    if (p->present && p->local && name.x + 5 + font_width(FONT_TEXT, shown) + 8 + font_width(FONT_TEXT, "You") <= right)
-        font_draw(t, FONT_TEXT, right - font_width(FONT_TEXT, "You"), name.y + 2, "You", SUN, -1);
+    if (p->present && p->local && end + 8 + font_width(FONT_TEXT, "你") <= right)
+        font_draw(t, FONT_TEXT, right - font_width(FONT_TEXT, "你"), name.y + 2, "你", SUN, -1);
 }
 
 // --- Rows and buttons on the bottom screen --------------------------------------------
@@ -498,11 +510,15 @@ static void draw_row(int i) {
         char cut[sizeof now.row[i].label + 3];
         size_t n = strlen(label);
         snprintf(cut, sizeof cut, "%.*s", (int)sizeof now.row[i].label - 1, label);
-        while (n && font_width(FONT_TEXT, cut) > name.w - 8) strcpy(cut + --n, "...");
+        while (n && font_width(FONT_TEXT, cut) > name.w - 8) {
+            n = previous_char(cut, n);
+            strcpy(cut + n, "...");
+        }
         value_text(LOW, name, cut, dim ? grey : gold ? WHITE_ : PALE, false);
     } else {
         must_fit(font_width(FONT_ENTRY, label) <= w - LABEL_X - VALUE_END - (*value ? VALUE_GAP + field : 0) && font_has(FONT_ENTRY, label), label);
-        font_draw(LOW, FONT_ENTRY, x + LABEL_X, y + middle_of(BAR_H, FONT_ENTRY), label, dim ? grey : bar_ink(gold), gold ? pal[7] : PALE);
+        int inset_y = (unsigned char)*label >= 128 ? (BAR_H - 12) / 2 : middle_of(BAR_H, FONT_ENTRY);
+        font_draw(LOW, FONT_ENTRY, x + LABEL_X, y + inset_y, label, dim ? grey : bar_ink(gold), gold ? pal[7] : PALE);
     }
     if (!*value) return;
     inset(LOW, b, pal);
