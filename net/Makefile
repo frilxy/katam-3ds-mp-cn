@@ -23,7 +23,7 @@ ARM  := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -O2
 CORE := proto rollback client session host
 SRC  := $(CORE:%=$(NET)/%.c)
 HDR  := $(wildcard $(NET)/*.h $(NET)/tests/*.h $(ROOT)/ctr/source/pacing.*) $(NET)/Makefile
-TESTS := test_proto test_rollback test_border test_client test_host test_slow test_udp test_sim
+TESTS := test_proto test_rollback test_border test_client test_host test_slow test_udp test_sim test_chaos
 FRAMES ?= 36000
 MIXED  ?= 12000
 GAME   ?= 1200
@@ -62,6 +62,8 @@ test: arm bot $(TESTS:%=$(B)/san/%)
 	$(B)/san/test_sim 3000 queued
 	$(B)/san/test_sim $(MIXED) mixed
 	$(B)/san/test_sim $(MIXED) local
+	$(B)/san/test_chaos 1 1500
+	$(B)/san/test_chaos 1 1500 hostile
 	@echo "net: all tests passed"
 
 mutants: | dirs
