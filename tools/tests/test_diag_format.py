@@ -169,6 +169,14 @@ class Format(unittest.TestCase):
             for name in set(re.findall(r"threadCreate\((\w+),", text)):
                 body = re.search(r"^static void %s\(void \*\w+\) \{\n(.*?)^\}" % name, text, re.S | re.M).group(1)
                 body = re.sub(r"//[^\n]*", "", body)
+                functions = dict(re.findall(r"^[a-z][^\n;=]*?\b(\w+)\([^\n;]*\) \{[^\n]*\n(.*?)^\}", text, re.S | re.M))
+                called, more = {name}, True
+                while more:
+                    words = set(re.findall(r"\w+", " ".join(functions[f] for f in called)))
+                    more = (words & set(functions)) - called
+                    called |= more
+                if not any("diag_" in functions[f] for f in called):
+                    continue
                 checked += 1
                 self.assertRegex(body, r"diag_thread_done\(\);\s*\Z", "%s: %s" % (path.name, name))
                 self.assertNotRegex(body, r"\breturn\b", "%s: %s" % (path.name, name))

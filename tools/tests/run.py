@@ -30,7 +30,7 @@ def python_tests():
                 yield from walk(t)
             else:
                 yield t
-    for t in walk(unittest.defaultTestLoader.discover(str(HERE), "test_[ad]*.py")):
+    for t in walk(unittest.defaultTestLoader.discover(str(HERE), "test_*.py")):
         shared = "setUpClass" in type(t).__dict__
         yield t.id().rsplit(".", 1)[0] if shared else t.id()
 
