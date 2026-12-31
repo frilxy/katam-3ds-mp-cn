@@ -12,8 +12,8 @@ static void go(Menu *m, Screen s) {
 static void go_back(Menu *m) {
     static const struct { Screen to; int row; } from[] = {
         [SCR_MULTI] = {SCR_MAIN, 1}, [SCR_ONLINE] = {SCR_MULTI, 0}, [SCR_LOCAL] = {SCR_MULTI, 1}, [SCR_NEAR] = {SCR_LOCAL, 1},
-        [SCR_SETTINGS] = {SCR_MAIN, 2}, [SCR_LINK] = {SCR_SETTINGS, 2}, [SCR_FORGET] = {SCR_LINK, 1},
-        [SCR_CREDITS] = {SCR_SETTINGS, 4}};
+        [SCR_SETTINGS] = {SCR_MAIN, 2}, [SCR_BUTTONS] = {SCR_SETTINGS, 2}, [SCR_LINK] = {SCR_SETTINGS, 3}, [SCR_FORGET] = {SCR_LINK, 1},
+        [SCR_CREDITS] = {SCR_SETTINGS, 5}};
     int row = from[m->screen].row;
     go(m, from[m->screen].to);
     m->cursor = row;
@@ -66,7 +66,8 @@ int menu_rows(const Menu *m, const Config *cfg) {
     case SCR_MAIN: case SCR_MULTI: case SCR_LOCAL: return 3;
     case SCR_NEAR: return (m->nears > 0 ? m->nears : 0) + 1;
     case SCR_ONLINE: return cfg->server[0] ? 3 : 2; // nothing to edit without an address
-    case SCR_SETTINGS: return 6;
+    case SCR_SETTINGS: return 6; // and B, as in the list of saves
+    case SCR_BUTTONS: return GAME_BUTTONS;
     case SCR_LOBBY: return m->host ? 1 : 0;
     case SCR_LINK: return cfg->mac_link ? 4 : 3;
     case SCR_SAVES: return m->list ? 1 + m->list->count : 0;
@@ -88,6 +89,14 @@ void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t 
         snprintf(out, size, "%s", edit_rows[row]);
     } else if (m->screen == SCR_MAIN) {
         snprintf(out, size, "%s", main_rows[row]);
+    } else if (m->screen == SCR_BUTTONS) {
+        const int which = buttons_in_row(row);
+        snprintf(out, size, "%s: %s", buttons_label(which), buttons_name(cfg->button[which]));
+    } else if (m->screen == SCR_SETTINGS) {
+        if (row == 0) snprintf(out, size, "Nametag: %s", cfg->tag[0] ? cfg->tag : "(not set)");
+        else if (row == 1) snprintf(out, size, "Picture: %s", picture_name[cfg->picture]);
+        else if (row == 3) snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
+        else snprintf(out, size, "%s", row == 2 ? "Buttons" : row == 4 ? "Speed test" : "Credits");
     } else if (row == menu_rows(m, cfg) - 1) {
         snprintf(out, size, "Back");
     } else if (m->screen == SCR_MULTI || m->screen == SCR_LOCAL) {
@@ -101,16 +110,6 @@ void menu_row_text(const Menu *m, const Config *cfg, int row, char *out, size_t 
     } else if (m->screen == SCR_LINK) {
         if (row == 0) snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
         else snprintf(out, size, row == 1 && cfg->mac_link ? "Forget this computer" : "Wireless test");
-    } else if (row == 0) {
-        snprintf(out, size, "Nametag: %s", cfg->tag[0] ? cfg->tag : "(not set)");
-    } else if (row == 1) {
-        snprintf(out, size, "Picture: %s", picture_name[cfg->picture]);
-    } else if (row == 3) {
-        snprintf(out, size, "Speed test");
-    } else if (row == 4) {
-        snprintf(out, size, "Credits");
-    } else {
-        snprintf(out, size, "Debug link: %s", cfg->mac_link ? "on" : "off");
     }
 }
 
@@ -174,7 +173,7 @@ void menu_date(int64_t when, char *out, size_t size) {
 }
 
 static int last_first(const Menu *m) { // the list at its end
-    const int rows = m->list ? 1 + m->list->count : 0;
+    const int rows = m->screen == SCR_BUTTONS ? GAME_BUTTONS : m->list ? 1 + m->list->count : 0;
     return rows > MENU_LIST_ROWS ? rows - MENU_LIST_ROWS : 0;
 }
 
@@ -185,7 +184,7 @@ static void keep_in_sight(Menu *m) { // the star, and no empty rows at the end
 }
 
 void menu_scroll(Menu *m, int by) { // the star stays on the page
-    if (m->screen != SCR_SAVES || !by || m->save_busy) return;
+    if ((m->screen != SCR_SAVES && m->screen != SCR_BUTTONS) || !by || m->save_busy || m->choosing) return;
     m->first = m->first + by < 0 ? 0 : m->first + by > last_first(m) ? last_first(m) : m->first + by;
     if (m->cursor < m->first) m->cursor = m->first;
     if (m->cursor >= m->first + MENU_LIST_ROWS) m->cursor = m->first + MENU_LIST_ROWS - 1;
@@ -295,10 +294,12 @@ static unsigned choose(Menu *m, Config *cfg) {
             cfg->picture = picture_next(cfg->picture);
             return ACT_SAVE_CONFIG;
         }
-        if (row == 3) return ACT_SPEED_TEST;
-        if (row == 4) go(m, SCR_CREDITS);
-        else if (last) go_back(m);
-        else go(m, SCR_LINK);
+        if (row == 4) return ACT_SPEED_TEST;
+        go(m, row == 2 ? SCR_BUTTONS : row == 3 ? SCR_LINK : SCR_CREDITS);
+        if (row == 2) m->first = 0;
+        return 0;
+    case SCR_BUTTONS:
+        m->choosing = true;
         return 0;
     case SCR_LINK:
         if (row == 0) {
@@ -433,11 +434,22 @@ unsigned menu_update(Menu *m, Config *cfg, unsigned keys, NifState net, bool can
         if (keys & (MK_A | MK_B)) go_back(m);
         return 0;
     }
+    if (m->choosing) { // whatever it is, also A and B
+        if (keys & MK_TAP) m->choosing = false; // a finger: leave it as it was
+        else if (buttons_choose(cfg->button, buttons_in_row(m->cursor), m->pressed)) m->choosing = false;
+        else return 0;
+        return keys & MK_TAP ? 0 : ACT_SAVE_CONFIG;
+    }
     int rows = menu_rows(m, cfg);
     if (!rows) return 0;
     if (keys & MK_UP) m->cursor = (m->cursor + rows - 1) % rows;
     if (keys & MK_DOWN) m->cursor = (m->cursor + 1) % rows;
     if (keys & (MK_UP | MK_DOWN)) m->near_chosen = true;
+    if (m->screen == SCR_BUTTONS) keep_in_sight(m);
+    if (m->screen == SCR_BUTTONS && keys & MK_X && !buttons_are_default(cfg->button)) {
+        buttons_defaults(cfg->button);
+        return ACT_SAVE_CONFIG;
+    }
     if (keys & MK_A) return choose(m, cfg);
     if (m->screen == SCR_MAIN) return keys & MK_START ? ACT_EXIT : 0;
     if (keys & MK_B) go_back(m);
@@ -480,12 +492,13 @@ int menu_sound(const Menu *was, const Menu *now, const Config *cfg, unsigned key
     if (actions & (ACT_PLAY_SINGLE | ACT_PLAY_ONLINE)) return MENU_START;
     if (moved && now->screen == SCR_MESSAGE) return -1; // an error has its own, whoever shows it
     if (actions & ACT_EXIT) return MENU_BACK;
+    if (was->choosing != now->choosing) return now->choosing || actions ? MENU_OK : MENU_BACK;
     if (keys & MK_B && moved) return MENU_BACK;
     if (keys & MK_A && (moved || actions)) {
-        bool back = rows && moved && !actions && was->screen != SCR_MAIN && was->screen != SCR_SAVES && was->screen != SCR_LOBBY && was->cursor == menu_rows(was, cfg) - 1;
+        bool back = rows && moved && !actions && was->screen != SCR_MAIN && was->screen != SCR_SAVES && was->screen != SCR_LOBBY && was->screen != SCR_SETTINGS && was->cursor == menu_rows(was, cfg) - 1;
         return back ? MENU_BACK : MENU_OK;
     }
-    if (keys & MK_X && moved) return MENU_OK;
+    if (keys & MK_X && (moved || actions)) return MENU_OK;
     if (was->ask_delete != now->ask_delete) return now->ask_delete ? MENU_OK : MENU_BACK;
     if (was->ask_leave != now->ask_leave) return now->ask_leave ? MENU_OK : MENU_BACK;
     if (keys & MK_A && (was->screen == SCR_NEAR || was->screen == SCR_SAVES || was->screen == SCR_SAVE_EDIT) && !was->save_busy) return MENU_ERROR; // greyed out

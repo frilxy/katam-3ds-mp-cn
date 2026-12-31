@@ -9,7 +9,6 @@
 118 DOWN
 128 A
 148 shot settings old_settings
-158 UP
 165 UP
 172 UP
 179 A

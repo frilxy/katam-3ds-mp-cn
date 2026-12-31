@@ -48,6 +48,8 @@ _Static_assert(KEY_A == 1 && KEY_B == 2 && KEY_SELECT == 4 && KEY_START == 8 && 
                    (u32)KEY_CPAD_RIGHT == 1u << 28 && (u32)KEY_CPAD_LEFT == 1u << 29 && (u32)KEY_CPAD_UP == 1u << 30 &&
                    (u32)KEY_CPAD_DOWN == 1u << 31,
                "keys_to_gba() relies on this order");
+_Static_assert(BUTTONS_ALL == (0x3FF | KEY_X | KEY_Y | KEY_ZL | KEY_ZR) && KEY_X == 0x400 && KEY_Y == 0x800 && KEY_ZL == 0x4000 && KEY_ZR == 0x8000,
+               "so do the names in buttons.c");
 
 #define DIR "sdmc:/3ds/katam"
 #define ROM_PATH DIR "/katam.gba"
@@ -1174,7 +1176,7 @@ static uint16_t read_buttons(void) {
         g.header_age = 0;
     }
     g.swallowed &= input_held();
-    return keys_to_gba(seen & ~g.swallowed);
+    return keys_to_gba(keys_chosen(seen & ~g.swallowed, cfg.button));
 }
 
 // The question by buttons, while the game is paused. Online it goes on and they are the Kirby's.
@@ -1829,6 +1831,7 @@ static bool menu_frame(void) {
     tapped = 0;
     LinkAnswer answer = link_question(&pairing, link_number(), platform_ms(), k | (on_question ? tap : 0));
     if (answer == LINK_YES || answer == LINK_NO) link_answer(pairing.number, answer == LINK_YES), menu_sound_play(answer == LINK_YES ? MENU_OK : MENU_BACK);
+    menu.pressed = answer != LINK_NO_QUESTION ? 0 : d & BUTTONS_ALL;
     if (answer != LINK_NO_QUESTION) k = 0;
     else if (!on_question && tapped_on == menu.screen) k |= tap;
     unsigned a = 0;

@@ -27,11 +27,12 @@ typedef enum { UI_ICON_GAME, UI_ICON_ONLINE, UI_ICON_SETTINGS, UI_ICON_NOTICE } 
 #define UI_BUTTONS 3 // and one as wide as both above them, not in UI_PLAY
 typedef struct {
     char label[28], value[24];
+    char key;  // instead of the value the sign of a button, as in UiButton, or "?" while one is awaited. 0 = none
     bool name; // the label is what a player is called: in a field, as in the lobby
     bool dim;  // cannot be chosen
 } UiRow;
 typedef struct {
-    char key;       // A, B, X, S for START, E for SELECT, or 0
+    char key;       // A, B, X, Y, L, R, Z for ZL, z for ZR, S for START, E for SELECT, ^ v < > of the D-Pad, or 0
     bool dim;       // cannot be used now
     char label[20]; // "" = no button
 } UiButton;

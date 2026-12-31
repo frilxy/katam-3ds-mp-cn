@@ -258,6 +258,7 @@ static int field_width(void) {
         int w = font_width(value_font(s), s) + 12;
         if (*s && w < VALUE_W) w = VALUE_W;
         if (*s && w > most) most = w;
+        if (now.row[i].key && most < VALUE_W) most = VALUE_W;
     }
     return most;
 }
@@ -318,7 +319,11 @@ static void window(int t, Box b) {
     stretch_box(t, &art.frame, 12, 30, 33, b, pal);
 }
 
-static int key_of(char key) { return key == 'S' ? KEY_START : key == 'E' ? KEY_SELECT : key == 'X' ? KEY_X : key == 'B' ? KEY_B : KEY_A; }
+static int key_of(char key) {
+    static const char all[KEYS + 1] = "ABXSEYLRZz^v<>"; // in the order of KEY_A...
+    const char *at = strchr(all, key);
+    return at && key ? (int)(at - all) : KEY_A;
+}
 
 static void draw_key(int t, int x, int y, char key, bool dim) {
     const Pic *p = &art.key[key_of(key)];
@@ -501,8 +506,15 @@ static void draw_row(int i) {
         while (n && font_width(FONT_TEXT, cut) > name.w - 8) strcpy(cut + --n, "...");
         value_text(LOW, name, cut, dim ? grey : gold ? WHITE_ : PALE, false);
     } else {
-        must_fit(font_width(FONT_ENTRY, label) <= w - LABEL_X - VALUE_END - (*value ? VALUE_GAP + field : 0) && font_has(FONT_ENTRY, label), label);
+        must_fit(font_width(FONT_ENTRY, label) <= w - LABEL_X - VALUE_END - (*value || now.row[i].key ? VALUE_GAP + field : 0) && font_has(FONT_ENTRY, label), label);
         font_draw(LOW, FONT_ENTRY, x + LABEL_X, y + middle_of(BAR_H, FONT_ENTRY), label, dim ? grey : bar_ink(gold), gold ? pal[7] : PALE);
+    }
+    if (now.row[i].key == '?') {
+        inset(LOW, b, pal);
+        font_draw(LOW, FONT_TEXT, b.x + (b.w - font_width(FONT_TEXT, "...")) / 2, b.y + middle_of(b.h - 2, FONT_TEXT), "...", WHITE_, -1);
+    } else if (now.row[i].key) { // the signs stand below each other
+        const Pic *p = &art.key[key_of(now.row[i].key)];
+        draw_key(LOW, b.x + (b.w - p->w) / 2, y + (BAR_H - p->h) / 2, now.row[i].key, dim);
     }
     if (!*value) return;
     inset(LOW, b, pal);

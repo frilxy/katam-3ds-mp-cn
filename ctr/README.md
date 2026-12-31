@@ -73,6 +73,9 @@ the CPU takes over that Kirby, and its name changes to "CPU". If that was the pl
 
 The game's buttons are the same as on the Game Boy Advance. The Circle Pad works like the D-Pad.
 
+**Settings**, **Buttons** changes them: choose what you want to do, then press the button for it. If that button was already taken, the
+two swap. The Circle Pad always walks, and the app's own menus keep their buttons.
+
 The bottom screen shows a live map; before the first area there is only the door, at the lower right. A hopping frame marks your room and arrows show its exits: white if you
 have been there, orange if not.
 

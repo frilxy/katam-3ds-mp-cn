@@ -13,8 +13,8 @@ enum { ANIM_FILE_BARS = 0x350, ANIM_CURSOR = 0x355, ANIM_MENU_BARS = 0x357, ANIM
 enum { ICON_GAME, ICON_ONLINE, ICON_SETTINGS, ICON_NOTICE, ICONS };
 enum { BAR_CAP = 34, BAR_END = 8, BAR_H = 24, HEAD_CAP = 46, HEAD_END = 18, HEAD_H = 23 };
 
-enum { KEY_A, KEY_B, KEY_X, KEY_START, KEY_SELECT, KEYS };
-enum { KEY_H = 16, KEY_W = 16, START_W = 44, SELECT_W = 51 }; // larger than in the game, to go with our heavier words
+enum { KEY_A, KEY_B, KEY_X, KEY_START, KEY_SELECT, KEY_Y, KEY_L, KEY_R, KEY_ZL, KEY_ZR, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEYS };
+enum { KEY_H = 16, KEY_W = 16, START_W = 44, SELECT_W = 51, SHOULDER_W = 22, Z_W = 26 }; // larger than in the game, to go with our heavier words
 enum { KEY_EDGE = 1, KEY_FIELD, KEY_SOFT, KEY_WHITE, KEY_COLOURS }; // colour numbers: the letter's edge, the field, its corners, ring and letter
 
 typedef struct {

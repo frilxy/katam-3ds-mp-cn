@@ -1,5 +1,6 @@
 #include "ui_menu.h"
 #include "../dropped.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -171,11 +172,34 @@ static void settings(UiView *v, const UiState *s) {
     begin(v, UI_ROWS, UI_ICON_SETTINGS, "Settings");
     row(v, "NAME", cfg->tag[0] ? cfg->tag : "Not set");
     row(v, "PICTURE", picture_name[cfg->picture]);
+    row(v, "BUTTONS", "");
     row(v, "DEBUG", cfg->mac_link ? "On" : "Off");
     row(v, "SPEED TEST", "");
     row(v, "CREDITS", "");
-    row(v, "BACK", "");
+    button(v, 0, 'B', "Back", false);
     SET(help, "%s", s->version ? s->version : "");
+}
+
+static const char sign[] = "ABES><^vRLXY\0\0Zz"; // of the 3DS buttons, by the number of their bit
+
+static void buttons(UiView *v, const Menu *m, const Config *cfg) {
+    begin(v, UI_ROWS, UI_ICON_SETTINGS, "Buttons");
+    for (int i = m->first; i < GAME_BUTTONS && v->rows < MENU_LIST_ROWS; i++) {
+        const int which = buttons_in_row(i);
+        char label[sizeof v->row[0].label];
+        snprintf(label, sizeof label, "%s", buttons_label(which));
+        for (char *c = label; *c; c++) *c = (char)toupper((unsigned char)*c);
+        row(v, label, "");
+        v->row[v->rows - 1].key = m->choosing && i == m->cursor ? '?' : sign[cfg->button[which]];
+    }
+    v->first = m->first, v->total = GAME_BUTTONS;
+    if (m->choosing) {
+        SET(text, "Press a button.");
+        button(v, 0, 0, "Cancel", false);
+        return;
+    }
+    button(v, 0, 'X', "Reset", buttons_are_default(cfg->button));
+    button(v, 1, 'B', "Back", false);
 }
 
 // Whose work this is built on. Also in romfs/about.txt.
@@ -213,6 +237,7 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     case SCR_CONNECTING: connecting(v, m, s->cfg); break;
     case SCR_LOBBY: case SCR_ROOM: lobby(v, m, s); cursor = 0; break;
     case SCR_SETTINGS: settings(v, s); break;
+    case SCR_BUTTONS: buttons(v, m, s->cfg); cursor -= m->first; break;
     case SCR_LINK: debug_link(v, s); break;
     case SCR_FORGET:
         begin(v, UI_ASK, UI_ICON_SETTINGS, "Debug");
@@ -321,6 +346,7 @@ unsigned ui_keys(const UiView *v, int tapped, Menu *m) {
         if (tapped == UI_BUTTON) m->ask_cursor = 0;
         return tapped == UI_BUTTON ? MK_A : tapped == UI_BUTTON + 1 || tapped == UI_BESIDE ? MK_B : 0;
     }
+    if (m->choosing && v->kind == UI_ROWS) return tapped == UI_NOTHING ? 0 : MK_TAP; // any tap cancels
     if (tapped >= UI_BUTTON && tapped < UI_BUTTON + UI_BUTTONS) {
         char key = v->button[tapped - UI_BUTTON].key;
         return key == 'A' ? MK_A : key == 'B' ? MK_B : key == 'S' ? MK_START : key == 'X' ? MK_X : key == 'E' ? MK_SELECT : 0;
@@ -331,7 +357,7 @@ unsigned ui_keys(const UiView *v, int tapped, Menu *m) {
         return MK_TAP;
     }
     if (m->screen == SCR_SAVES) return MK_A;
-    m->cursor = tapped - UI_ROW;
+    m->cursor = tapped - UI_ROW + (m->screen == SCR_BUTTONS ? m->first : 0);
     m->near_chosen = true;
     return MK_A;
 }

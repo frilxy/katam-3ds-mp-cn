@@ -257,6 +257,78 @@ static void keys(void) {
                                    "    ## ##     ##     ##     ##       ##  "
                                    "##  ## ##     ##     ##     ##  ##   ##  "
                                    " ####  ###### ###### ######  ####    ##  ", 41);
+    draw_key(&art.key[KEY_Y], "##    ##"
+                              "##    ##"
+                              " ##  ## "
+                              "  ####  "
+                              "   ##   "
+                              "   ##   "
+                              "   ##   "
+                              "   ##   ", 8);
+    draw_key(&art.key[KEY_L], "##    "
+                              "##    "
+                              "##    "
+                              "##    "
+                              "##    "
+                              "##    "
+                              "######"
+                              "######", 6);
+    draw_key(&art.key[KEY_R], "##### "
+                              "##  ##"
+                              "##  ##"
+                              "##  ##"
+                              "##### "
+                              "## ## "
+                              "##  ##"
+                              "##  ##", 6);
+    draw_key(&art.key[KEY_ZL], "######  ##    "
+                               "######  ##    "
+                               "    ##  ##    "
+                               "   ##   ##    "
+                               "  ##    ##    "
+                               " ##     ##    "
+                               "######  ######"
+                               "######  ######", 14);
+    draw_key(&art.key[KEY_ZR], "######  ##### "
+                               "######  ##  ##"
+                               "    ##  ##  ##"
+                               "   ##   ##  ##"
+                               "  ##    ##### "
+                               " ##     ## ## "
+                               "######  ##  ##"
+                               "######  ##  ##", 14);
+    draw_key(&art.key[KEY_UP], "   ##   "
+                               "  ####  "
+                               " ###### "
+                               "########"
+                               "   ##   "
+                               "   ##   "
+                               "   ##   "
+                               "   ##   ", 8);
+    draw_key(&art.key[KEY_DOWN], "   ##   "
+                                 "   ##   "
+                                 "   ##   "
+                                 "   ##   "
+                                 "########"
+                                 " ###### "
+                                 "  ####  "
+                                 "   ##   ", 8);
+    draw_key(&art.key[KEY_LEFT], "   #    "
+                                 "  ##    "
+                                 " ###    "
+                                 "########"
+                                 "########"
+                                 " ###    "
+                                 "  ##    "
+                                 "   #    ", 8);
+    draw_key(&art.key[KEY_RIGHT], "    #   "
+                                  "    ##  "
+                                  "    ### "
+                                  "########"
+                                  "########"
+                                  "    ### "
+                                  "    ##  "
+                                  "    #   ", 8);
     static const uint16_t blue[] = {0, [KEY_EDGE] = 0, [KEY_FIELD] = RGB5(0, 10, 31), [KEY_SOFT] = RGB5(0, 20, 31), [KEY_WHITE] = 0x7FFF};
     static const uint16_t grey[] = {0, [KEY_EDGE] = RGB5(5, 5, 5), [KEY_FIELD] = RGB5(9, 9, 10), [KEY_SOFT] = RGB5(14, 14, 15), [KEY_WHITE] = RGB5(22, 22, 22)};
     memcpy(art.key_pal[0], blue, sizeof blue);
@@ -406,7 +478,7 @@ static void sizes(void) {
     art.box = pic(28, 28);
     art.progress = pic(82, 18);
     for (int i = 0; i < 10; i++) art.filled[i] = pic(9 + 8 * i, 18);
-    for (int i = 0; i < KEYS; i++) art.key[i] = pic(i == KEY_START ? START_W : i == KEY_SELECT ? SELECT_W : KEY_W, KEY_H);
+    for (int i = 0; i < KEYS; i++) art.key[i] = pic(i == KEY_START ? START_W : i == KEY_SELECT ? SELECT_W : i == KEY_L || i == KEY_R ? SHOULDER_W : i == KEY_ZL || i == KEY_ZR ? Z_W : KEY_W, KEY_H);
 }
 
 void art_simple(void) {
