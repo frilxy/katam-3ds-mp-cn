@@ -1500,7 +1500,7 @@ static void CloseCard(const PpuWideScreen *s)
     }
 }
 
-PpuWideScreenWay PpuWideScreenDraw(PpuWideScreen *s)
+void PpuWideScreenDraw(PpuWideScreen *s)
 {
     static const Layer unknown;
     const u16 *io = s->scene->io;
@@ -1565,7 +1565,6 @@ PpuWideScreenWay PpuWideScreenDraw(PpuWideScreen *s)
         if (l->rays->arm)
             CloseArm(s, l->rays->arm, l->layer[0].dy);
     }
-    return PPU_SCREEN_PIXELS;
 }
 
 const PpuWideScreenStats *PpuWideScreensStats(void) { return &sStats; }

@@ -84,10 +84,7 @@ typedef struct {
 #ifdef PPU_WIDE
     uint32_t layers; // backgrounds that can be drawn
     const struct PpuWideScene *scene;
-    int keeps;               // the next three are in use
-    uint16_t kept[31][51];   // slot of each cell in scene->tiles
-    int16_t open[31][2 * PPU_WIDE_SPANS]; // where the room does not hide the background
-    uint8_t opens[31];
+    int keeps;               // the room is drawn from the tiles kept in sRoom, see ppu_wide_bg.h
 #endif
 } PpuFrame;
 

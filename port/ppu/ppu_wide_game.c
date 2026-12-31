@@ -2519,23 +2519,20 @@ void PpuWideAddOam(const PpuWideScreen *s)
     }
 }
 
-// Returns whether the scene still has to be drawn.
-static bool32 DrawScreen(const PpuCapture *c, bool32 in_room)
+static void DrawScreen(const PpuCapture *c, bool32 in_room)
 {
-    PpuWideScreen s = { c, PortFrameNumber(), !sWide.now || sWide.room, in_room, &sScene, sOut, sStride,
+    PpuWideScreen s = { c, !sWide.now || sWide.room, in_room, &sScene, sOut, sStride,
                         (PPU_WIDE_W - SCREEN_W) / 2, (PPU_WIDE_H - SCREEN_H) / 2 };
     WidePicture *p = &sWide.picture;
-    bool32 scene;
 
     FillScene(c);
     sScene.sprites = 0;
     sScene.arena_used = 0;
-    scene = PpuWideScreenDraw(&s) == PPU_SCREEN_SCENE;
+    PpuWideScreenDraw(&s);
     p->width = PPU_WIDE_W;
     p->height = PPU_WIDE_H;
     p->left = s.left;
     p->top = s.top;
-    return scene;
 }
 
 static int DrawFrame(PpuCapture *c, void *user UNUSED)
@@ -2558,7 +2555,8 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
         return 0;
     }
     why = Build(c);
-    if (why != WIDE_OK && !DrawScreen(c, why == WIDE_TROUBLE)) {
+    if (why != WIDE_OK) {
+        DrawScreen(c, why == WIDE_TROUBLE);
         p->reason = WIDE_OK;
         sWide.now = TRUE;
         sWide.room = sWide.playing = FALSE;
@@ -2567,7 +2565,7 @@ static int DrawFrame(PpuCapture *c, void *user UNUSED)
     }
     p->reason = WIDE_OK;
     sWide.now = TRUE;
-    sWide.room = sWide.playing = why == WIDE_OK;
+    sWide.room = sWide.playing = TRUE;
     sWide.stats.wide++;
     ppu_wide_begin(f, &sScene);
     (sWide.draw ? sWide.draw : DrawHere)(f, sOut, sStride, PPU_WIDE_H);
