@@ -21,6 +21,7 @@
 #define APP_FB_H 160
 #define APP_OWN_COLOUR 0xFF // of a Kirby: the one that its slot has without a spray paint
 #define APP_TREASURES 36    // bytes of what a save has unlocked, as the game keeps it
+#define APP_HASH_PARTS 12   // of the state, each with a checksum of its own: KATAM_HASH_REGIONS
 #define APP_KEYS_MASK 0x3FF // GBA KEYINPUT order, 1 = pressed: A B Sel Start R L U D RB LB
 
 enum {

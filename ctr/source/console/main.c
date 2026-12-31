@@ -726,7 +726,7 @@ static bool rom_wait(bool black) {
 // --- Diagnostics --------------------------------------------------------------
 
 // The real game can also say which part of the state a hash belongs to.
-#define HASH_PARTS 12
+#define HASH_PARTS APP_HASH_PARTS
 extern uint64_t KatamStateHash(uint32_t *regions) __attribute__((weak));
 extern const char *const gKatamHashRegionNames[HASH_PARTS] __attribute__((weak));
 

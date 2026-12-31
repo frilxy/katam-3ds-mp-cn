@@ -23,7 +23,7 @@
 #define DATAGRAMS_MAX 64 // per poll, so that a flood cannot hold up the frame
 #define LINE 32          // snapshots start on a cache line
 #define LEAVING_MAX 4
-#define HASH_PARTS 12
+#define HASH_PARTS APP_HASH_PARTS
 
 // The real game can also say which part of the state a hash belongs to.
 extern uint64_t KatamStateHash(uint32_t *regions) __attribute__((weak));
