@@ -45,6 +45,9 @@ typedef struct {
     unsigned send_every, send_every_max;
     unsigned ticks, stalled;                /* ticks and stalled ticks of the current window */
     unsigned slow_for, calm_for, calm_needed;   /* windows */
+    unsigned same;                          /* round trips in a row that were nearly the same, */
+    int same_least, same_most;              /* all between these two */
+    uint32_t pongs_seen;
     int least_delay;                        /* best round trip to the server, -1 = none */
     uint32_t left_out;                      /* INPUTs not sent, for the log */
 } kn_session;

@@ -95,6 +95,7 @@ typedef struct {
 
     int have_rtt;
     uint32_t rtt_ms, last_rtt;      /* smoothed; the last one as measured */
+    uint32_t pongs;                 /* how often last_rtt was measured */
 
     uint32_t save_len, save_crc;
     unsigned chunk_total, chunk_done, chunk_next;

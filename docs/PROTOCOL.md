@@ -167,7 +167,8 @@ of the waiting consoles keep the queue full. So, on every connection:
   6 frames.
 - A client that stalls and whose own round trip to the server is more than 100 ms above the best one sends an INPUT only
   every 2nd, 4th, 8th, 12th frame, at most as rarely as the lowest max_rollback in the game. Nothing is missing, since
-  each INPUT carries all unacked inputs. When the round trip is normal again, it goes back the same way.
+  each INPUT carries all unacked inputs. When the round trip is normal again, it goes back the same way. If 4 round
+  trips in a row differ by less than 40 ms meanwhile, the route is just longer: it sends every frame again at once.
 - The server may do the same for a player whose connection is **jammed**: PONGs come more than 200 ms later than
   the best one, or acks of forwarded inputs more than 500 ms later, and the client was not silent in between. That player then
   gets the latest INPUT of all others in one INPUTS packet, at most every frame, then every 2nd, 4th, 8th, 12th,

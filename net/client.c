@@ -494,8 +494,10 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
     }
     case KN_PONG: {
         uint32_t rtt = now - m.u.ping.stamp;
-        if (rtt <= LATE_MS)
+        if (rtt <= LATE_MS) {
             c->last_rtt = rtt;
+            c->pongs++;
+        }
         c->unanswered = 0;      /* also a late one: something came through both ways */
         if (rtt > TIMEOUT_MS)
             break;
