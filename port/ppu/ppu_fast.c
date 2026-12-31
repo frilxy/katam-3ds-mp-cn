@@ -142,7 +142,8 @@ static __attribute__((noinline)) void take_sheens(PpuFrame *f, const PpuSheens *
     memset(f->sheen_set, 0xFF, sizeof f->sheen_set);
     for (int k = 0; k < in->sets; k++) {
         f->sheen_set[in->bank[k]] = (uint8_t)k;
-        for (int i = 0; i < in->rows[k] * 16; i++) f->sheen_pal[k][i] = (uint16_t)encode(in->pal[k][0][i]);
+        for (int r = 0; r < in->rows[k]; r++)
+            for (int i = 0; i < 16; i++) f->sheen_pal[k][r * 16 + i] = (uint16_t)encode(in->pal[k][r][i]);
     }
     for (int i = 0; i < sprites; i++) {
         PpuSprite *s = &f->sprite[i];
