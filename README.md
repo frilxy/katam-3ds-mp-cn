@@ -82,7 +82,7 @@ The game is not included. The app reads its graphics, music and sounds from your
 | [`port/`](port/ctr/README.md) | the game on the 3DS: core, renderer, wide view, diagnostics |
 | [`net/`](net/README.md) | client, session and rollback code |
 | [`server/`](server/README.md) | relay server in Python 3, no dependencies |
-| [`docs/`](docs/) | network protocol, diagnostics, third-party sources |
+| [`docs/`](docs/) | [how the parts fit together](docs/ARCHITECTURE.md), [building](docs/BUILDING.md), network protocol, diagnostics, third-party sources |
 | `probe/`, `tools/` | hardware tests, build and debugging tools |
 
 ## Credits
