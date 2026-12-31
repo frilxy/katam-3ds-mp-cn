@@ -102,8 +102,9 @@ menu is open. All three are also buttons of the game, so avoid that combination,
 2. After a crash or a freeze there is nothing to touch: a report is saved by itself.
 3. The reports are on the SD card in `/3ds/katam/diag/`. Send the `.kdg` file with the highest number.
 
-A report holds your button presses, your save, timings and pictures of both screens. It holds no names or
-network addresses. Do not send `link.key` from that folder.
+A report holds your button presses, your save, timings and pictures of both screens. The pictures show the
+nametags of all players, and after a crash in a menu whatever was on the screen, such as the server's address.
+Apart from the pictures it holds no names or network addresses. Do not send `link.key` from that folder.
 
 **Debug link** in Settings sends the logs and reports to a computer in your own network. It is for testing and
 off at first. Start `python3 tools/devlink.py pair` on the computer, switch the link on, and compare the number

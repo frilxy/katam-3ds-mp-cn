@@ -4,7 +4,7 @@
 
 // Runs it, shows the results and returns when the player leaves. The report goes to
 // /3ds/katam/speedtest.txt, or speedtest-old.txt as an Old 3DS: then the processor is slowed
-// down for as long as the test runs, and is at full speed again whichever way it ends. Call it outside video_begin() and video_end(). If a game is
-// running, call restart_timing() afterwards.
-bool speedtest_page_busy(void); // from choosing it until the last result is on the page
+// down for as long as the test runs, and is at full speed again whichever way it ends.
+// Call it outside video_begin() and video_end(), and not during a game.
 void speedtest_page(const SpeedGame *game);
+bool speedtest_page_busy(void); // from choosing it until the last result is on the page. For test/autotest.c

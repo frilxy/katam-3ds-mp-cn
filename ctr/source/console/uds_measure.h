@@ -1,4 +1,4 @@
-// Measures local wireless between two consoles that both run this: "Measure first" in net/LOCAL_WIRELESS.md.
+// Measures local wireless between two consoles that both run this: "Measured on two consoles" in net/LOCAL_WIRELESS.md.
 //
 // They find each other, one of them hosts, and both go through the same steps. Before each step they wait for each
 // other and exchange the numbers of the last one, so that either report holds both sides. At the end the console that

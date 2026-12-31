@@ -7,15 +7,17 @@ Goal: find the cause of a problem from the recorded files alone.
 - Never changes the simulation, never enters snapshots or state hashes, adds no input latency.
 - Game thread: no formatting, file or network calls, no locks, no allocation. It writes fixed-size
   records to a ring in memory. A low-priority thread on another core does the rest.
-- Budget: under 0.1 ms per frame on the game thread. Measured on hardware, on against off.
+- Budget: under 0.1 ms per frame on the game thread. Not yet measured on a console, on against off;
+  `make -C port/diag cost` counts the instructions.
 - A full ring drops records and counts the drops. It never blocks the game.
 - Bounded on the SD card: 64 MB in total, the oldest go first. The last three sessions are kept as long as that
   is possible. At least 8 MB stay free, so that the game can always save.
-- No Wi-Fi names, IP addresses or friend lists in the files. The nametag is replaced by the slot.
+- No Wi-Fi names, IP addresses or friend lists in the files, and the slot in place of the nametag. The pictures
+  in a report are the exception: they show what was on both screens, nametags included.
 
 ## What is recorded
 
-1. **Header:** build hash, git commit, ROM hash, console model, clock and L2 state, slot, seed, game
+1. **Header:** build hash, ROM hash, console model, clock and L2 state, slot, seed, game
    id, the starting save, settings.
 2. **Replay stream:** each frame's inputs for all four slots, CPU mask, and the local frame at which
    each remote input arrived. With the header this reproduces the session exactly, rollbacks included.
@@ -24,7 +26,7 @@ Goal: find the cause of a problem from the recorded files alone.
    packets in, out, late and lost; RTT; room id per player; object count.
 4. **Hashes:** confirmed state hash every 60 frames, with per-region sub-hashes, so a desync names the
    region and the first bad frame.
-5. **Events:** menu and lobby changes, room changes, deaths, bosses, saves, stub functions reached,
+5. **Events:** menu and lobby changes, room changes, deaths, saves, stub functions reached,
    refused memory transfers, asserts, HOME, sleep, Wi-Fi loss.
 6. **Crash:** registers, stack, current frame, and the last records, from an exception handler.
    Hang watchdog: no frame for 3 s writes the same.

@@ -11,7 +11,7 @@ typedef enum { SCR_MAIN, SCR_MULTI, SCR_ONLINE, SCR_LOCAL, SCR_NEAR, // SCR_NEAR
                SCR_CREDITS, SCR_BUTTONS } Screen;
 
 enum { MK_UP = 1, MK_DOWN = 2, MK_A = 4, MK_B = 8, MK_START = 16, // newly pressed
-       MK_TAP = 32, // a tap has just moved the choice in the list of saves
+       MK_TAP = 32, // a tap has just moved the choice in the list of saves, or ended the choosing of a button
        MK_X = 64, MK_SELECT = 512, MK_LEFT = 128, MK_RIGHT = 256 }; // left and right: between Yes and No
 
 enum { // actions, may be combined; carry out in this order

@@ -1,4 +1,4 @@
-// The processor, included twice by sim.c: TIMED 0 (fast) and 1 (with caches and waiting times).
+// The processor, included twice by model.c: TIMED 0 (fast) and 1 (with caches and waiting times).
 #if TIMED
 #define NAME(x) x##_timed
 #define USE(i) do { if (ready[i] > cyc) cyc = ready[i]; } while (0)

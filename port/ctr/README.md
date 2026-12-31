@@ -1,4 +1,4 @@
-# The game on the New 3DS
+# The game on the 3DS
 
 `make -C port/ctr` compiles the shared game sources, `port/core`, `port/ppu` and this folder into
 `build/game3ds/libkatam.a`. It implements `ctr/source/app.h` and `ctr/source/app_wide.h`. Nothing is
@@ -104,11 +104,11 @@ Sound is tested on the computer that builds, without an emulator:
 | `make -C port/ctr psgtest` | pitch, level, envelope, length, sweep, stereo, clicks and false tones with calculated values |
 | `make -C port/ctr soundhost` | builds the node core with this folder's sound, for the scripts below |
 | `node port/ctr/test/songs.js` | every entry of the song table with the original driver, frame by frame |
-| `node port/ctr/test/songs_wave.js` | the finished waveform with the original mixer's: every entry alone, every effect restarted over music, recorded play |
-| `node port/ctr/test/songs_play.js` | channels, tracks and registers with the original driver during recorded play |
-| `node port/ctr/test/songs_calls.js` | which sounds the game starts with the original game |
+| `node port/ctr/test/songs_wave.js songs` (or `over`, `keys FILE FRAMES`) | the finished waveform with the original mixer's: every entry alone, every effect restarted over music, recorded play |
+| `node port/ctr/test/songs_play.js keys FILE FRAMES` | channels, tracks and registers with the original driver during recorded play |
+| `node port/ctr/test/songs_calls.js keys FILE FRAMES` | which sounds the game starts with the original game |
 | `node port/ctr/test/menu_sound.js [screen]` | the menu's sounds with the original's mixer, and the music with the original on its own menu |
-| `node port/ctr/test/songs_rollback.js` | the samples with and without rollback |
+| `node port/ctr/test/songs_rollback.js FILE FRAMES`, for example `test/natural.txt 6000` | the samples with and without rollback |
 | `make -C port/ctr/test/stress` | what the heaviest moments cost on both consoles against their budget, full pools, late buttons (its own README.md) |
 
 The original runs on the reference machine in `port/core/tests/reference`.

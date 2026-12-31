@@ -1,6 +1,7 @@
 // The wide view: the game drawn at 400x240 in original pixel size instead of
-// 240x160 enlarged. It only reads the game: state, snapshots, checksums and
-// timing are the same with it on or off.
+// 240x160 enlarged. Drawing only reads the game. But offline this setting also
+// says by which picture objects come to life, from the next room on
+// (port/core/wide_rule.h). Online that is always the wide one, on every console.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,11 +10,10 @@
 #define APP_WIDE_H 240
 
 typedef enum {
-    APP_WIDE_OK,        // the picture is wide
-    APP_WIDE_OFF,       // switched off
-    APP_WIDE_ROOM,      // the room is too small
-    APP_WIDE_SCREEN,    // title, menu, cutscene, sub-game: made for 240x160
-    APP_WIDE_TROUBLE,   // something unexpected; the classic picture is always right
+    APP_WIDE_OK,        // the picture is wide: in every room and on every screen
+    APP_WIDE_OFF,       // switched off in the settings: the classic picture
+    // The game does not give these any more, only stand-ins for it do. The numbers are those of WideReason in port/ppu.
+    APP_WIDE_ROOM, APP_WIDE_SCREEN, APP_WIDE_TROUBLE,
 } AppWideReason;
 
 typedef enum {
