@@ -19,8 +19,10 @@ change it first, then both sides.
 | 7 | u8 | flags = 0 |
 | 8 | u64 | token; 0 in HELLO and REFUSE, otherwise the random token from WELCOME |
 
-Drop silently: bad magic, bad length for the type, unknown type, or a token that does not match
-the slot. A HELLO with a wrong version gets REFUSE. The header, the nonce at the start of HELLO, and all of
+Drop silently: bad magic, bad length for the type, unknown type, a wrong version in anything but a HELLO, or a
+HELLO with a slot other than 0xFF, a token other than 0 or a max_rollback outside 1..24. A HELLO with a wrong
+version gets REFUSE. A packet whose token does not match the slot has no effect, but the server may answer it with
+BYE (see Clarifications). The header, the nonce at the start of HELLO, and all of
 REFUSE are the same in every version: that way a server and a client of different versions can tell each other.
 A type's length must match exactly, except HELLO, which may be longer than its minimum. INPUTS is refused as a
 whole if a slot appears twice or any of its parts would be refused as an INPUT.

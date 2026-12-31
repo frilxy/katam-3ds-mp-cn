@@ -65,7 +65,7 @@ Players in the host's own home enter the address from step 1 instead.
 
 ### Or let the server ask the router
 
-Some routers can open the port on request. Start the server like this:
+Some routers can open the port on request. This works on a Mac and on Linux. Start the server like this:
 
     python3 katam_server.py --open-port
 
@@ -115,7 +115,8 @@ there is a new code, and both sides paste again. **Ctrl-C** stops it.
 
 - **More friends:** for each one, the host opens another window with `python3 katam_direct.py host`.
   Every pair of windows has its own codes. One pair carries one 3DS.
-- **Another server port:** the host adds it, for example `python3 katam_direct.py host --port 30000`.
+- **Another server port:** the host adds it, for example `python3 katam_direct.py host --port 30000`. Start the
+  server without `--bind`, or `katam_direct.py` cannot reach it.
 - **"Your router may not allow this"** or **"No answer for 30 seconds"**: check that both sides pasted
   the newest code. Some routers use a new port for every destination, and then this doesn't work. Let someone
   else host, or rent a server.
@@ -154,7 +155,8 @@ in its firewall and use its public address.
 
 - The window shows who joins, leaves, or is refused and why.
 - **Check the names before Player 1 starts the game.** There is no password, so anyone who knows the
-  address and has the same game can join. If you see a stranger, restart the server.
+  address and has the same game can join. Every 3DS shows the names in the lobby. If you see a stranger,
+  restart the server.
 - Player 1 starts the game. Nobody can join after that.
 - For a new game, everyone leaves and joins again. The server does not need a restart.
 - Press **Ctrl-C** to stop the server. This ends the game for everyone, and their consoles are
@@ -167,7 +169,7 @@ in its firewall and use its public address.
 | "UDP port 27885 is already in use" | The server is already running in another window. |
 | Nothing appears when a friend tries to join | Their packets do not arrive. Let them run `katam_check.py`. Check the forwarding rule (UDP, not TCP), the firewall, and the address they typed. With `katam_direct.py`, both windows must say CONNECTED. |
 | It works at home but not from outside, and the rule is right | Compare the router's own internet address with your public one. If they differ, your provider shares one address between customers. Use `katam_direct.py`, ask them for a public IPv4 address, or let someone else host. |
-| "Refused: Different ROM" or "Different version" | Everyone needs the same game version and the same build of the 3DS app. |
+| "Refused: Different ROM" or "Different version" | Everyone needs the same game version and the same build of the 3DS app. The first player who joins decides which. If everyone has the same and is still refused, a stranger was first: restart the server. |
 | "dropped out (nothing heard for 12 seconds)" | That console lost its connection for so long. The CPU now plays its Kirby. Shorter gaps are no problem: the others wait, then the game goes on. In the lobby 5 seconds are enough. |
 | "too slow: no progress with the save" | That console was still connected but stopped receiving or sending the save, so it was removed. If two or more players are left, the game starts without it. |
 | "too slow: no new inputs" | That console was still connected but its game stood still for 25 seconds while the others waited for it. The CPU now plays its Kirby. |

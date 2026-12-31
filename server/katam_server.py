@@ -6,6 +6,13 @@
 The wire format is defined in docs/PROTOCOL.md. This program never runs the game
 and needs no ROM. `Relay` holds all protocol rules and touches no socket, clock or
 random source of its own; `serve` connects it to a real UDP socket.
+
+It is one file on purpose: people copy it to a computer and start it. Its parts, in order:
+    Forwarding      which INPUTs a player with a jammed connection gets, and when
+    Relay           the protocol: joining, save, game, leaving, timers. Same rules as net/host.c
+    serve           socket, clock and signals
+    Pcp...PortOpener, port_helper    --open-port, in a process of its own
+    Writer, LogFile, main            output and command line
 """
 import argparse
 import collections
