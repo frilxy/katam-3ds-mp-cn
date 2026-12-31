@@ -9,7 +9,7 @@ const BUILD = path.join(ROOT, process.env.WIDE_BUILD || 'build/ppu/wide');
 const create = require(path.join(BUILD, 'katam-wide.js'));
 // Its function numbers are not those of build/core. The table is made when the first name is asked for.
 core.fnTable(() => {
-    const wasm = fs.readdirSync(BUILD).filter((f) => /^katam-(wide|screens)\.wasm$/.test(f)).map((f) => path.join(BUILD, f))[0], tool = path.join(ROOT, 'third_party/katam-port/tools/resolve_fnptr.py');
+    const wasm = fs.readdirSync(BUILD).filter((f) => /^katam-(wide|screens)\.wasm$/.test(f)).map((f) => path.join(BUILD, f))[0], tool = path.join(ROOT, 'katam-port/tools/resolve_fnptr.py');
     return require('child_process').execFileSync('python3', [tool, wasm, ...Array.from({ length: 4000 }, (_, i) => i + 1)], { encoding: 'latin1', maxBuffer: 1 << 26 });
 });
 const REASON = ['ok', 'off', 'room', 'screen', 'trouble'];
