@@ -53,7 +53,7 @@ class Core {
     }
     // SNAP=lean, with a LEAN=1 build: by katam_lean.c. Not for tests that compare the bytes of two snapshots.
     save(p) {
-        if (LEAN) { p = p || this.m._calloc(1, this.m._KatamStateSize() + 64); this.m._NodeLeanSave(p); return p; }
+        if (LEAN) { p = p || this.m._calloc(1, this.m._KatamStateSize() + this.m._NodeLeanHead()); this.m._NodeLeanSave(p); return p; }
         p = p || this.m._malloc(this.m._KatamStateSize()); this.m._KatamStateSave(p); return p;
     }
     load(p) { if (LEAN) this.m._NodeLeanLoad(p); else this.m._KatamStateLoad(p); }
