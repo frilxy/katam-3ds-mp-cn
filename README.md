@@ -1,6 +1,6 @@
 # 星之卡比 镜之大迷宫 3DS 联机版 · 简体中文实验分支
 
-基于 [nyannurs/katam-3ds-mp](https://github.com/nyannurs/katam-3ds-mp) 0.13.0。**[0.13.0-cn-rc.5 简体中文预览版](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.13.0-cn-rc.5)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
+基于 [nyannurs/katam-3ds-mp](https://github.com/nyannurs/katam-3ds-mp) 0.13.0。**[0.13.0-cn-rc.6 简体中文预览版](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.13.0-cn-rc.6)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
 
 - 3DS 界面：主菜单和 HOME 横幅采用中文 LOGO，联机大厅、存档管理、设置、触屏地图、暂停标记及常见错误提示已汉化。
 - 游戏内：游戏与小游戏选择、三款小游戏的玩法及难度、收藏室、27 张能力卡、状态栏和常见敌名、上屏世界地图与九张区域地图、手机操作说明、结局六段旁白及结束题字。文字在画面绘制完成后替换，不改存档格式或联机模拟。图案被遮挡或过渡时可能保留英文。

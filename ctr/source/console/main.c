@@ -1992,7 +1992,7 @@ int main(void) {
 
     static const uint8_t build[16] = BUILD_ID;
 #ifdef CN_TEST
-    int n = snprintf(version, sizeof version, "0.13.0 CN RC5");
+    int n = snprintf(version, sizeof version, "0.13.0 CN RC6");
 #else
     int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "%s", APP_VERSION ? "版本 " APP_VERSION_TEXT : "Test version");
 #endif
