@@ -85,6 +85,10 @@ typedef struct {
     uint32_t layers; // backgrounds that can be drawn
     const struct PpuWideScene *scene;
     int keeps;               // the room is drawn from the tiles kept in sRoom, see ppu_wide_bg.h
+    // Only for the painters of version 9, which the tests wide_fuzz.sh and screens_fuzz.sh build with this header.
+    uint16_t kept[31][51];
+    int16_t open[31][2 * PPU_WIDE_SPANS];
+    uint8_t opens[31];
 #endif
 } PpuFrame;
 
