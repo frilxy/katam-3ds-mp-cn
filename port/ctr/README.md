@@ -91,7 +91,11 @@ The step `menusound` plays the menu's sounds before a game and compares every by
 later state, sound and picture, with a game without them.
 
 The library uses `build/ahead/around_table.h`, what lies around small rooms. It takes long to make, so the Makefile
-does not make it: without it there is a warning, and with `RELEASE=1` an error.
+does not make it: without it there is a warning, and with `RELEASE=1` an error. To make it, about 15 minutes, only the
+ROM is needed: `make -C port/ppu -f Makefile -f test/around.mk around-table`.
+
+What stands around the screens without a room is `port/ppu/ppu_wide_fill_table.h`, which is in the repository.
+`port/ppu/test/screens_fill.js` makes it again after a change.
 
 Sound is tested on the computer that builds, without an emulator:
 

@@ -58,7 +58,7 @@ typedef struct {
     const Run *x, *y;   // NULL: not known
     const Patch *patch; // or NULL
     s8 dx, dy;          // away from the middle, in pixels
-    bool8 sky;          // SKY_ROOM's background: VRAM has 20 of its 30 rows, ROM all
+    bool8 sky;          // GATE_ROOM's background: VRAM has 20 of its 30 rows, ROM all
     u8 fill;            // what stands around the tiles: 1 + number in kPpuWideFill
 } Layer;
 
@@ -285,7 +285,7 @@ static const Layout kAir = { { FILLED(kRound, kOnly20, FILL_AIR), MIDDLE, MIDDLE
 static const Patch kGatePatch[] = {
     { 0, 20, 2, 25, 0, 16, 2, 4, 0, NULL }, { 28, 20, 30, 25, 28, 16, 2, 4, 0, NULL }, ENDPATCH,
 };
-#define SKY_ROOM 0x321
+#define GATE_ROOM 801 // not SKY_ROOM of ppu_wide_game.c, which is 919
 #define SKY_ROW 8 // of the room, where the original screen starts
 static const Run kSkyRows[] = { { -100, 0, 1, NOTHING }, { -SKY_ROW, 0, 30, 0 }, { 30 - SKY_ROW, 0, 1, NOTHING }, END };
 #define SKY { kOnly30, kSkyRows, NULL, 0, 0, TRUE, 1 + FILL_GATE }
@@ -1192,7 +1192,7 @@ static void BuildTiles(const PpuWideScreen *s, int bg, const Layer *l, u8 how)
         h = 0;
     }
     if (l->sky) {
-        map = gRoomTiledBGs[gRoomProps[SKY_ROOM].backgroundIdx]->tilemap;
+        map = gRoomTiledBGs[gRoomProps[GATE_ROOM].backgroundIdx]->tilemap;
         stride = 30;
     }
     if (!known) {

@@ -1,4 +1,4 @@
-/* The machine side for the New 3DS. */
+/* The machine side for the 3DS, old and new. */
 #ifdef __3DS__
 #include <3ds.h>
 #include <arpa/inet.h>

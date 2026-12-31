@@ -335,7 +335,6 @@ static bool32 Place(const struct Note *n, struct Placed *p)
     return TRUE;
 }
 
-// What the original put into OAM so far, to compare with.
 // Compares the notes with OAM. When all 128 entries are in use, the game has left out what it displayed last.
 struct OamCheck { const u16 *oam; int at; bool8 wrong, display, full; };
 
@@ -1128,7 +1127,7 @@ static bool32 SameCells(const u16 *a, const u16 *b, int n)
 // The goal game. While the Kirbys fly, the game shows the same LOOP tiles of the room again and again, and the map holds
 // just as much of them as the original view needs. Above them are the blocks of the finish, below them nothing. The wide
 // view reads what it shows of those rows from the part that comes again.
-#define GOAL_ROOM 980
+#define GOAL_ROOM 980 // and the next two
 #define GOAL_ROOMS 3
 #define LOOP_TOP 40 // tiles
 #define LOOP 40
@@ -2046,14 +2045,13 @@ static bool32 BehindTheWall(const struct Note *n)
 
 // After the goal game the star flies away with the Kirbys on it, up out of the original view, and waits 32 pixels above it until
 // they jump off. There the wide picture would still show half of it, so on its way it gets further ahead.
-#define GOAL_ROOM 980 // and the next two
 #define GONE_AT 32
 #define GONE_MORE 36
 static int FliesAway(const struct View *v, const struct Note *n)
 {
     int slot, y = n->sprite.y - n->off_y - gUnk_0203AD18[1];
 
-    if (v->level->currentRoom < GOAL_ROOM || v->level->currentRoom > GOAL_ROOM + 2 || y >= 0
+    if ((u32)(v->level->currentRoom - GOAL_ROOM) >= GOAL_ROOMS || y >= 0
         || (n->sprite.animId != STAR && !(OfKirby(n->at, &slot) && (gKirbys[slot].animationIndex == 90 || gKirbys[slot].animationIndex == 91)))) // sitting on it
         return 0;
     y = min(-y, GONE_AT);
