@@ -15,7 +15,7 @@ concurrency:
 jobs:
   test:
     name: ${{ matrix.name }}
-    runs-on: macos-latest # like the computer the tests are written on
+    runs-on: ubuntu-latest # GitHub's Macs are often all taken, and then the tests never start
     timeout-minutes: 30
     env:
       PYTHONDONTWRITEBYTECODE: 1
