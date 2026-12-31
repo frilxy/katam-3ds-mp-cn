@@ -744,6 +744,9 @@ def main():
     names = options.names or [n for n, (_, long, host) in SCENARIOS.items()
                               if (options.long or not long) and (host or not options.host)]
     load_library()
+    if options.host:                    # build it once here: the programs below would all do it at once
+        import test_host
+        test_host.load_library()
     begin, broken = time.perf_counter(), []
     # Times are only true if nothing else runs, so `socket` comes last and alone.
     alone = [n for n in names if n == "socket"]
