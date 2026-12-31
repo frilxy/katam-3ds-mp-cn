@@ -220,7 +220,7 @@ class Forwarding:
         self.open = {}                  # sender -> {end: time it first went out}, not confirmed yet
         self.took = []                  # the late answers in a row, seconds
         self.marks = collections.deque()    # (time, frame that all others had reached)
-        self.jams = self.left_out = 0
+        self.jams = 0                   # how often, for the tests
 
     @property
     def ticks(self):
@@ -326,10 +326,7 @@ class Forwarding:
                 self.marks.popleft()
         if self.step is None:
             return self.send([sender], now)
-        out = self.pending(now)
-        if not out:
-            self.left_out += 1
-        return out
+        return self.pending(now)
 
     def pending(self, now, spare=-0.5):
         """What waits for its turn while the connection is jammed, if it is its turn now."""
