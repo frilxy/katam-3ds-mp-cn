@@ -88,7 +88,7 @@ try "goes on sending less afterwards"       session.c  's/s->send_every \/= 2;/;
 # Colours and treasures in the lobby.
 try "told limit above the own one"         session.c  's/ \|\| cc\.max_rollback > limit//' "test_client"
 try "own limit told, not the lower one"    session.c  's/cfg->told_rollback \? cfg->told_rollback : limit/limit/' "test_client"
-try "plans with the limit nobody was told" rollback.c 's/rb->cfg\.peer_rollback\[rb->cfg\.local_slot\] -/rb->cfg.max_rollback -/' "test_sim:mixed"
+try "plans with the limit nobody was told" rollback.c 's/rb->cfg\.peer_rollback\[me\] -/rb->cfg.max_rollback -/' "test_sim:mixed"
 try "a lost choice is not repeated"        client.c   's/now - c->colour_at >= CHOICE_MS/0/' "test_client"
 try "no pause between two choices"         client.c   's/!c->colour_sent \|\| now - c->colour_at >= CHOICE_MS/1/' "test_client"
 try "a choice waits for the next poll"     client.c   's/c->colour_picks\[slot\]\+\+;\n    send_choices\(c, now\);/c->colour_picks[slot]++;/' "test_client"
