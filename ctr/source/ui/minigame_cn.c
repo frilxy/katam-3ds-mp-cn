@@ -51,7 +51,22 @@ static void logo(uint16_t *base, int stride, int game) {
     }
     const int w = game == 0 ? sizeof eat_logo[0] : game == 1 ? sizeof hack_logo[0] : sizeof wave_logo[0];
     const int h = game == 0 ? sizeof eat_logo / sizeof eat_logo[0] : game == 1 ? sizeof hack_logo / sizeof hack_logo[0] : sizeof wave_logo / sizeof wave_logo[0];
-    int left = (240-w)/2, top = game == 1 ? 9 : (64-h)/2;
+    int left = (240-w)/2, top = (64-h)/2;
+    // Fit the fork and knife into the single-line title's side margins.
+    // Ease back to their full widths where the handles meet the panels.
+    if (game == 0) {
+        for (int y = 4; y < 64; y++) {
+            uint16_t *row = base + y*stride;
+            int t = y > 51 ? y-51 : 0;
+            int fork = 20 + 21*t/12, knife = 18 + 14*t/12;
+            int l = 3 + 5*t/12, r = 236 - 8*t/12;
+            // Copy towards the outside, so no as-yet unread pixel is overwritten.
+            for (int x = 0; x < fork; x++) row[l+x] = row[8+(41*x+20)/fork];
+            for (int x = 0; x < knife; x++) row[r-x] = row[228-(32*x+16)/knife];
+            for (int x = l+fork; x < 49; x++) row[x] = base[0];
+            for (int x = r-knife; x >= 197; x--) row[x] = base[0];
+        }
+    }
     for (int y = 0; y < h; y++) {
         const uint8_t *src = game == 0 ? eat_logo[y] : game == 1 ? hack_logo[y] : wave_logo[y];
         for (int x = 0; x < w; x++) if (src[x]) base[(top+y)*stride + left+x] = pal[src[x]];
