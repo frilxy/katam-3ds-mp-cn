@@ -611,6 +611,8 @@ static void begin_read(void) {
     }
     memset(begin.data, 0xFF, KATAM_SAVE_SIZE);
     if (begin.chosen != SAVE_NEW) r = savelist_load(SAVE_DIR, begin.chosen, begin.data);
+    // Its number is only free if the whole list was read, and the first write replaces whatever has that number.
+    else if (looked->unreadable || !begin.save.id) r = SAVE_NOT_READ;
     if (r == SAVE_DONE && begin.online && !save_for_session(begin.data)) r = SAVE_IS_DAMAGED;
     begin.trouble = r == SAVE_DONE ? NULL : r == SAVE_IS_DAMAGED ? "This save is damaged." : r == SAVE_NOT_READ
                   ? "Can't read the save. Check the SD card." : "Can't write to the SD card. Is it full?";
