@@ -260,6 +260,20 @@ class Findings(unittest.TestCase):
         # 100 ms each of drawing and network passed before the first frame
         self.assertLess(log.frames[0].t.get("draw", 0) + log.frames[0].t.get("net", 0), 50000)
 
+    def test_wifi(self):
+        def bars(*rows):
+            out, last = b"\0", 0
+            for t, a, b in rows:
+                out += bytes([diag.R_EVENT]) + util.zigzag(t - last) + bytes([diag.EVENTS.index("WIFI")]) + util.zigzag(a) + util.zigzag(b) + b"\0"
+                last = t
+            log = diag.Log(util.FILE_HEADER + util.chunk(diag.CH_RECORDS, out))
+            return [f.title for f in diag.analyse(log) if "Wi-Fi" in f.title], [diag.event_line(e) for e in log.events]
+        # the app logs the bars before and after; a single frame with 0 is a bad reading
+        self.assertEqual(bars((0, -1, 3), (5000000, 3, 0), (5016000, 0, 3)), (
+            [], ["Wi-Fi 3 of 3 bars, at the start", "Wi-Fi lost, before 3", "Wi-Fi 3 of 3 bars, before 0"]))
+        self.assertEqual(bars((0, -1, 3), (5000000, 3, 0), (9000000, 0, 2))[0], ["Wi-Fi was lost 1 times, first at 0:05.00"])
+        self.assertEqual(bars((0, -1, 0), (5000000, 0, 3))[0], [])       # off until then
+
     def hand_made(self, rows, header=b"kind=game\n", events=b""):
         data = util.FILE_HEADER + util.chunk(diag.CH_HEADER, header)
         for i in range(0, len(rows), 60):

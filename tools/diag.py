@@ -382,8 +382,8 @@ def event_line(e):
         text = "DESYNC reported at frame %d" % a
     elif e.kind in ("HOME", "SLEEP"):
         text = "%s %s" % ("HOME menu" if e.kind == "HOME" else "sleep", "entered" if a else "left")
-    elif e.kind == "WIFI":
-        text = "Wi-Fi %s" % ("back" if a else "lost")
+    elif e.kind == "WIFI":      # its text only repeats this
+        return "Wi-Fi %s, %s" % ("%d of 3 bars" % b if b else "lost", "before %d" % a if a >= 0 else "at the start")
     elif e.kind in ("STUB", "BAD_DMA", "ASSERT"):
         text = {"STUB": "unfinished function reached", "BAD_DMA": "refused memory transfer",
                 "ASSERT": "check failed"}[e.kind] + " (0x%x, %d)" % (a & 0xFFFFFFFF, b)
@@ -512,9 +512,10 @@ def analyse(log, symbols=None):
             text or "0x%x" % (e.a & 0xFFFFFFFF), n, at_time(e.time_us)),
             "anything missing or odd at that moment may come from this")
 
-    gone = [e for e in log.events if e.kind == "WIFI" and not e.a]
+    gone = wifi_gaps(log)
     if gone:
-        add(58, "Wi-Fi was lost %d times, first at %s" % (len(gone), at_time(gone[0].time_us)), wifi_line(log))
+        add(58, "Wi-Fi was lost %d times, first at %s" % (len(gone), at_time(gone[0][0])),
+            "longest: %s" % seconds(max(t for _, t in gone)), wifi_line(log))
     for e in log.events:
         if e.kind == "NOTE" and e.text and "hang" in e.text:
             add(30, "It recovered from the hang after %s" % ms(e.a * 1000))
@@ -647,6 +648,22 @@ def waiting_lines(frames):
     if errors:
         more.append("%d network errors on this console" % errors)
     return out + [", ".join(more)] if more else out
+
+
+def wifi_gaps(log):
+    """(start, length) of each time without Wi-Fi. The console often reads 0 bars for one frame of a good connection:
+    that is no loss."""
+    out, since = [], None
+    bars = [e for e in log.events if e.kind == "WIFI"]
+    for e in bars:
+        if e.b and since is not None:
+            out.append((since, e.time_us - since))
+            since = None
+        elif not e.b and e.a > 0:
+            since = e.time_us
+    if since is not None:
+        out.append((since, max(e.time_us for e in log.events) - since))
+    return [x for x in out if x[1] >= 500000]
 
 
 def wifi_line(log):
