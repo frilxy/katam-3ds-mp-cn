@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import unittest
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -36,8 +37,16 @@ def build():
     subprocess.run(["make", "-s", "-C", str(ROOT / "port" / "diag"), "programs"], check=True, stdout=subprocess.DEVNULL)
 
 
+# The made-up console plays at 60 frames a second. On a computer that others use too, such as GitHub's, it stutters, and
+# its log rightly says so. run.py --shared leaves these tests out.
+SHARED = "DIAG_TESTS_SHARED" in os.environ
+real_time = unittest.skipIf(SHARED, "plays in real time")
+
+
 def console(*args, status=0, program=PROGRAM):
     """Runs the C program and returns the folder it wrote."""
+    if SHARED:
+        raise unittest.SkipTest("plays in real time")
     build()
     d = folder()
     p = subprocess.run([str(program), args[0], str(d), *map(str, args[1:])], capture_output=True, text=True)

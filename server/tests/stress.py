@@ -728,6 +728,7 @@ def main():
     parser.add_argument("--long", action="store_true", help="the long form")
     parser.add_argument("--host", action="store_true", help="net/host.c instead of the server")
     parser.add_argument("--list", action="store_true", help="show all scenarios")
+    parser.add_argument("--shared", action="store_true", help="without `socket`: it measures a computer that nobody else uses")
     parser.add_argument("-v", action="store_true", help="every second of every game")
     parser.add_argument("-j", type=int, default=3, metavar="N", help="programs at once (3)")
     options = parser.parse_args()
@@ -742,7 +743,8 @@ def main():
     if not COMPILER:
         parser.error("needs a C compiler")
     names = options.names or [n for n, (_, long, host) in SCENARIOS.items()
-                              if (options.long or not long) and (host or not options.host)]
+                              if (options.long or not long) and (host or not options.host)
+                              and not (options.shared and n == "socket")]
     load_library()
     if options.host:                    # build it once here: the programs below would all do it at once
         import test_host

@@ -558,6 +558,7 @@ class Computer:
         return ["".join(s.split()[:2]) for s in self.link.said if "Press A" in s]
 
 
+@util.real_time
 class WithProgram(unittest.TestCase):
     """The C library against the real server, over loopback."""
 
