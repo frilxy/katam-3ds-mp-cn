@@ -1081,7 +1081,7 @@ static void draw_play_bottom(const MapInput *touch, float black) {
     static UiView v;
     static bool faded;
     if (g.room) {
-        ui_room(&v, &g.lobby, current_notice());
+        ui_room(&v, &g.lobby, cfg.button[1], current_notice());
     } else if (g.asking) {
         const UiOver o = over_now();
         ui_leave(&v, &o);

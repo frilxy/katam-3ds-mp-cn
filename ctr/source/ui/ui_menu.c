@@ -334,10 +334,10 @@ void ui_players(UiView *v, const NifLobby *l, uint8_t cpu_mask, int ping_ms, con
     if (alert) SET(alert, "%s", alert);
 }
 
-void ui_room(UiView *v, const NifLobby *l, const char *alert) {
+void ui_room(UiView *v, const NifLobby *l, int back, const char *alert) {
     begin(v, UI_PLAY, UI_ICON_ONLINE, "");
     players(v, l, 0, -1, true);
-    button(v, 0, 'B', "Back", false);
+    button(v, 0, sign[back], "Back", false);
     if (alert) SET(alert, "%s", alert);
 }
 
