@@ -1443,6 +1443,13 @@ def main():
         if new != text:
             path.write_text(new)
 
+    # Where these match nothing the loops above say nothing or only add a line to the report. Without them the sources still
+    # compile, but consoles in a session save and move the story on differently, or the save memory is outside the map.
+    for what, count in (('files in which every console saves', 10), ('save-memory address relocated', 3),
+                        ('m4a sites patched', 11), ('null dereferences guarded', 1)):
+        if rep.counts.get(what) != count:
+            sys.exit('portify: "%s": %s, not %d. Has the decompilation changed there?' % (what, rep.counts.get(what), count))
+
     draw_order.apply(out, rep)
     gba_reads.apply(out, rep)
     rom_tables.apply(out, decomp / 'katam.elf', rep)
