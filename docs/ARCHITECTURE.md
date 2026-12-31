@@ -42,7 +42,7 @@ Commands and tools: [BUILDING.md](BUILDING.md). In short:
    the tool or the patches.
 3. `make -C port/core` builds the game for node. Nearly all tests of the game run there.
 4. `make -C port/ctr` builds `libkatam.a` for the console. `make layout` compares every struct with the original.
-5. `make -C ctr game` links the app and packs it. `make -C ctr` alone makes the app with the test pattern.
+5. `make -C ctr game` links the app and packs it, `make -C ctr GAME=1 NET=1 OWN=1 all cia` does so for yourself, without being a release. `make -C ctr` alone makes the app with the test pattern.
 
 `port/locked.sh` makes sure that nobody compiles the generated source while somebody else writes it.
 
@@ -114,5 +114,6 @@ each time the app ends.
 | `python3 -m unittest discover -s server/tests` | the relay, and that both sides speak the same protocol | Python, clang |
 | `make -C port/core/tests` | the real game: replays, rollback, saves | ROM, node build |
 | `make -C port/ppu` and `port/ppu/test/*.mk` | the picture | ROM, node build |
+| `bash tools/release/check.sh` | the tests of the app, the netcode and the server, and whole games on emulated consoles | ROM, all builds, a Mac with Azahar |
 
 The numbers that must be equal in C and in Python have no common source. The server's tests notice when the network's differ.

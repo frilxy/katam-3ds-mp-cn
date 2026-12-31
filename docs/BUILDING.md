@@ -45,15 +45,18 @@ make -C port/diag test
 5. `make -C port/ppu -f Makefile -f test/around.mk around-table` makes the table of what lies around small rooms. It takes
    about 15 minutes, once. Without it these rooms get plainer surroundings.
 6. `make -C port/ctr RELEASE=1` builds the game for the console, `build/game3ds/libkatam.a`.
-7. Raise the version in `ctr/meta/version.txt`: the build refuses one that was released already.
-8. Build the app with the checksum of the library from step 6:
+7. Build the app:
 
 ```
-make -C ctr GAME=1 NET=1 LIB_SHA1=$(shasum build/game3ds/libkatam.a | cut -d' ' -f1)
+make -C ctr GAME=1 NET=1 OWN=1 all cia
 ```
 
-The result is `build/ctr/katam-full.3dsx` for the Homebrew Launcher. A release `.cia` also needs the picture, the icon and the
-song of its banner, which are not in the repository.
+The results are `build/ctr/own/katam-full.cia` for FBI and `katam-full.3dsx` for the Homebrew Launcher. In the HOME Menu it is
+"Mirror test build", an app of its own beside a release, so neither replaces the other. They share their saves, in
+`/3ds/katam` on the SD card. The picture and the song of the release's banner are not in the repository; a plain picture and a
+generated sound take their place.
+
+To check a build as a release is checked, or to make a release, see [tools/release](../tools/release/README.md).
 
 After a change in `katam-port/tools/` or `port/patches/`, begin again at step 4. After one in `port/core`, `port/ppu` or
 `port/ctr`, at step 6.

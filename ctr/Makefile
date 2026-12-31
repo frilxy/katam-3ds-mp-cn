@@ -1,4 +1,6 @@
 # make -C ctr game       the whole thing: build/ctr/katam-full.3dsx and katam-full.cia
+# make -C ctr GAME=1 NET=1 OWN=1 all cia     the same for yourself: build/ctr/own/katam-full.3dsx and .cia, a separate app
+#                        that needs no version, no LIB_SHA1 and no banner files
 # make -C ctr            build/ctr/katam.3dsx: the shell with a test pattern as the game
 # make -C ctr cia        build/ctr/katam.cia, to install with FBI
 # make -C ctr hosttest   run the tests on the host
@@ -25,13 +27,14 @@ ABOUT   := $(TITLE)
 AUTHOR  := nyannurs
 GAME    ?= # 1 = the real game
 AUTO    ?= # 1 = driven by a script
+OWN     ?= # 1 = the real game, but not a release
 NAME    := katam$(if $(GAME),-full)
 OBJDIR   = $(OUT)/obj$(if $(GAME),,-menu)# the same source is another object with REAL_GAME
 
 # Only a release has the title ID and name of the app, and the version in
 # meta/version.txt, which must be raised for each one (tools/release.py). The other builds
 # are a separate app. tools/check_cia.py checks this.
-KIND    := $(if $(GAME),$(if $(AUTO),test,release),test)
+KIND    := $(if $(GAME),$(if $(AUTO)$(OWN),test,release),test)
 ifeq ($(KIND),release)
 UNIQUE_ID := 0xFB5E3
 CODE      := CTR-H-AMMP
@@ -43,7 +46,7 @@ TITLE     := Mirror test build
 VERSION   := $(or $(TEST_VERSION),0)
 endif
 
-OUT     := ../build/ctr$(if $(AUTO),/auto)
+OUT     := ../build/ctr$(if $(AUTO),/auto,$(if $(OWN),/own))
 TMP     := ../tmp/ctr
 ART     := ../build/ctr/banner
 BANNER  ?= 3d# or flat
