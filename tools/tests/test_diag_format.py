@@ -120,6 +120,18 @@ class Format(unittest.TestCase):
             for typ in (diag.CH_RECORDS, diag.CH_BLOB):
                 self.assertTrue(diag.Log(util.FILE_HEADER + util.chunk(typ, body)).problems)
 
+    def test_small_file_cannot_fill_the_memory(self):
+        many = b"\0" + bytes([diag.R_INPUT | 16]) + util.varint(1 << 20)
+        log = diag.Log(util.FILE_HEADER + util.chunk(diag.CH_RECORDS, many) * 40)
+        self.assertLessEqual(len(log.inputs), diag.MAX_INPUTS)
+        self.assertTrue(log.problems)
+
+    def test_words_in_place_of_numbers(self):
+        log = diag.Log(util.FILE_HEADER + util.chunk(diag.CH_REPORT, b"id=1\ntime_us=soon\nframe=-\n")
+                       + util.chunk(diag.CH_END, b"reason=x\ndisk_errors=some\n"))
+        quiet_report(log)
+        self.assertEqual(diag.reported_end(log), 1)
+
     def test_no_control_codes_reach_the_terminal(self):
         text = b"\x1b]0;owned\x07\n\x9b31m"
         body = b"\0" + bytes([diag.R_EVENT]) + b"\0" + bytes([15]) + b"\0\0\x01" + util.varint(len(text)) + text

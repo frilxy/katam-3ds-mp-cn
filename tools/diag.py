@@ -41,6 +41,8 @@ FILE_MAGIC = b"KATAMDIA"
 SYNC = b"KDGc"
 MAX_PAYLOAD = 65536
 MAX_BLOB = 64 << 20
+MAX_BLOBS = 256 << 20       # of one file, unpacked: a few bytes can stand for 64 KB
+MAX_INPUTS = 1 << 22        # of one file: 19 hours. A few bytes can stand for a million
 CH_HEADER, CH_RECORDS, CH_BLOB, CH_CRASH, CH_REPORT, CH_END = range(1, 7)
 R_FRAME, R_INPUT, R_REMOTE, R_HASH, R_EVENT, R_STEP, R_REPORT, R_DROPS, R_SYS = range(1, 10)
 BLOB_SAVE, BLOB_STATE, BLOB_TOP, BLOB_BOTTOM = range(1, 5)
@@ -113,6 +115,11 @@ def clean(text, limit=200):
     return "".join(c if " " <= c <= "~" else "?" for c in text[:limit])
 
 
+def number(text):
+    """From a key=value line; 0 if it is not a number."""
+    return int(text) if re.fullmatch("[0-9]{1,20}", text or "") else 0
+
+
 def key_values(data):
     out = {}
     for line in data[:MAX_PAYLOAD].decode("ascii", "replace").split("\n"):
@@ -170,7 +177,7 @@ class Log:
         self.frames, self.inputs, self.remotes, self.steps = [], [], [], []
         self.trace = []     # remotes and steps together, in the order in which they happened
         self.hashes, self.events, self.reports, self.drops, self.sys = [], [], [], [], []
-        self.crashes, self.blobs, self._parts = [], [], {}
+        self.crashes, self.blobs, self._parts, self._unpacked = [], [], {}, 0
         for _, typ, thread, _, _, body in split_chunks(data, self.problems):
             try:
                 self.chunk(typ, thread, body)
@@ -214,7 +221,7 @@ class Log:
             elif typ == R_INPUT and hi & 1:
                 n = b.u()
                 runs += n
-                if runs > 1 << 20:
+                if runs > 1 << 20 or len(self.inputs) + n > MAX_INPUTS:
                     raise Bad("too many repeated inputs")
                 self.inputs += [Input(inp + 1 + i & 0xFFFFFFFF, keys, cpu) for i in range(n)]
                 inp += n
@@ -268,6 +275,9 @@ class Log:
         kind, codec, unsafe, _, w, h, frame, rid, total, at, raw, _ = struct.unpack_from("<BBBBHHIIIIII", body)
         if total > MAX_BLOB or raw > MAX_PAYLOAD or at + raw > total:
             raise Bad("bad block size")
+        self._unpacked += raw
+        if self._unpacked > MAX_BLOBS:
+            raise Bad("too much data in blocks")
         key = (kind, rid)
         part = self._parts.setdefault(key, bytearray())
         if at != len(part):
@@ -531,7 +541,7 @@ def analyse(log, symbols=None):
         add(25, "%d input or hash records were lost: replay stops at the gap" % essential)
     if minor:
         add(10, "%d log records were lost (buffer full)" % minor)
-    if log.end and int(log.end.get("disk_errors", "0") or 0):
+    if log.end and number(log.end.get("disk_errors")):
         add(28, "The SD card reported %s write errors" % log.end["disk_errors"])
     if log.end and log.end.get("truncated", "0") != "0":
         add(12, "The session was longer than the size limit; its tail is missing")
@@ -681,7 +691,7 @@ def report(log, symbols=None, events=20, out=print):
     out("%s session, %d frames in %s" % (h.get("kind", "unknown"), n, at_time(span)) + (
         ", player %d, seed %d" % (log.number("local_slot") + 1, log.number("seed")) if h.get("kind") == "game" else ""))
     for r in log.reports:
-        out("reported at %s, frame %s: %s" % (at_time(int(r.get("time_us", "0") or 0)), r.get("frame", "?"),
+        out("reported at %s, frame %s: %s" % (at_time(number(r.get("time_us"))), r.get("frame", "?"),
                                               r.get("reason", "?")))
         got = log.copied(r)
         if BLOB_STATE in got:
@@ -974,7 +984,7 @@ def run_game(log, ops, game, rom=None, node="node"):
 def reported_end(log):
     """Where a replay stops by itself: the frame of the last report has run, and the state is the one the report holds."""
     r = log.reports[-1]
-    at, state = int(r.get("frame", "0") or 0) + 1, log.copied(r).get(BLOB_STATE)
+    at, state = number(r.get("frame")) + 1, log.copied(r).get(BLOB_STATE)
     return max(at, state.frame) if state and not state.unsafe else at
 
 
