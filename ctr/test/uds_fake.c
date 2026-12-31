@@ -326,7 +326,6 @@ uint64_t usys_ticks(void) {
     return t;
 }
 uint32_t usys_ms(void) { return (uint32_t)(now_us() / 1000); }
-void usys_sleep_us(uint32_t us) { usleep(us); }
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER, sig = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;

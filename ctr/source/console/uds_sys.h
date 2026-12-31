@@ -59,6 +59,5 @@ bool usys_thread(int which, void (*run)(void), bool urgent); // false: no memory
 bool usys_join(int which, uint32_t ms); // false: still running
 void usys_wait(uint32_t ms);  // USYS_WORK: until usys_wake(), at most so long
 void usys_wake(void);
-void usys_sleep_us(uint32_t us);
 void usys_lock(void); // for a few instructions only
 void usys_unlock(void);

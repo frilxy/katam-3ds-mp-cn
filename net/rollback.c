@@ -452,11 +452,6 @@ uint32_t kn_rb_frame(const kn_rollback *rb) { return rb->frame; }
 uint32_t kn_rb_confirmed_frame(const kn_rollback *rb) { return rb->confirmed; }
 uint32_t kn_rb_last_depth(const kn_rollback *rb) { return rb->last_depth; }
 
-uint32_t kn_rb_pending(const kn_rollback *rb)
-{
-    return rb->first_bad < rb->frame ? rb->frame - snapshot_before(rb, rb->first_bad) : 0;
-}
-
 int kn_rb_confirmed_snapshot(const kn_rollback *rb, uint32_t *frame)
 {
     uint32_t f = snapshot_before(rb, rb->confirmed);

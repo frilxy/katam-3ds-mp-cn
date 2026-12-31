@@ -183,7 +183,6 @@ corrections on the Old one, few on the New one, which is what the simulation say
 | Place | Assumption | For local wireless |
 |---|---|---|
 | `udp.c`, `udp.h` | Everything about sockets and IPv4 | Not used |
-| `proto.h` `KN_DEFAULT_PORT` | A port | Not used |
 | `proto.h` `KN_MAX_DATAGRAM` = 1200 | Fits an internet path | Fits a UDS frame |
 | HELLO padded to 128 bytes | Protects others from forged addresses | Harmless |
 | `client.c`, `rollback.c`, `session.c` | Nothing: bytes in, bytes out, a clock | Unchanged |

@@ -88,10 +88,6 @@ RomStage romload_stage(void) {
 
 const uint8_t *romload_data(void) { return load.read.to; }
 size_t romload_size(void) { return load.read.size; }
-int romload_percent(void) {
-    size_t all = thread ? load.read.size : 0;
-    return all ? (int)((uint64_t)__atomic_load_n(&load.read.front, __ATOMIC_ACQUIRE) * 100 / all) : 0;
-}
 bool romload_other(void) { return __atomic_load_n(&load.read.other, __ATOMIC_ACQUIRE); }
 bool romload_busy(void) { return thread && !__atomic_load_n(&done, __ATOMIC_ACQUIRE); }
 void romload_pause(bool paused) { __atomic_store_n(&load.read.paused, paused, __ATOMIC_RELEASE); }

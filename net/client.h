@@ -64,7 +64,7 @@ typedef struct {
  * so lost is an estimate: frames skipped by a peer's newest input, less the
  * packets that turned up late. */
 typedef struct {
-    uint32_t packets_in, packets_out, bytes_in, bytes_out;
+    uint32_t packets_in, packets_out;
     uint32_t rejected;                      /* malformed, wrong token or wrong sender */
     uint32_t input_late, input_lost;    /* lost is an estimate, low with strong jitter */
 } kn_client_stats;
