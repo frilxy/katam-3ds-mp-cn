@@ -230,7 +230,8 @@ hosttest:
 	$(OUT)/host/speedtest_test
 	$(OUT)/host/ring_threads
 	@$(MAKE) --no-print-directory -f test/picture.mk test TMP=$(TMP)/picture
-	$(PYTHON) test/check_tiles.py $(OUT)/host/test_main $(TOOLS)/tex3ds $(TMP)
+	@if [ -x $(TOOLS)/tex3ds ]; then $(PYTHON) test/check_tiles.py $(OUT)/host/test_main $(TOOLS)/tex3ds $(TMP); \
+	else echo "skipped: the comparison with tex3ds, which comes with devkitPro"; fi
 	@rm -rf $(TMP)/*
 
 # test/net_peer.c plays without a screen; test/net_test.py runs server, delays and peers.

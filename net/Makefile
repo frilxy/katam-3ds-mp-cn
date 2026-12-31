@@ -1,4 +1,5 @@
 # make -C net test          build with sanitizers and run every test
+# make -C net hosttest      the same without the 3DS compiler
 # make -C net mutants       prove the tests catch injected bugs
 # make -C net test-server   sanitized bots against server/katam_server.py on loopback
 # make -C net test-core     2-4 real game cores (build/core) online over bad links, in node: tests/core_net.js
@@ -28,7 +29,7 @@ FRAMES ?= 36000
 MIXED  ?= 12000
 GAME   ?= 1200
 
-.PHONY: all test mutants test-server test-core test-local bot arm dirs
+.PHONY: all test hosttest mutants test-server test-core test-local bot arm dirs
 all: bot arm
 dirs:
 	@mkdir -p $(B)/arm $(B)/san $(TMPDIR)
@@ -50,7 +51,8 @@ $(B)/arm/%.o: $(NET)/%.c $(HDR) | dirs
 arm: $(CORE:%=$(B)/arm/%.o) $(B)/arm/udp.o
 	$(DKA)size $^
 
-test: arm bot $(TESTS:%=$(B)/san/%)
+test: arm bot hosttest
+hosttest: $(TESTS:%=$(B)/san/%)
 	$(B)/san/test_proto
 	$(B)/san/test_rollback
 	$(B)/san/test_border

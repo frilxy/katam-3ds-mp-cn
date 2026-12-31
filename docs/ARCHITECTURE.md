@@ -116,4 +116,7 @@ each time the app ends.
 | `make -C port/ppu` and `port/ppu/test/*.mk` | the picture | ROM, node build |
 | `bash tools/release/check.sh` | the tests of the app, the netcode and the server, and whole games on emulated consoles | ROM, all builds, a Mac with Azahar |
 
+GitHub runs the tests of the app, the netcode, the server and the logs after every change (`.github/workflows/tests.yml`). They need no
+ROM. The tests of the game itself do, so they run only on a computer that has one.
+
 The numbers that must be equal in C and in Python have no common source. The server's tests notice when the network's differ.
