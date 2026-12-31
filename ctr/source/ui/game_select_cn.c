@@ -83,7 +83,7 @@ static void button(const AppPicture *p, uint16_t *px, int id, int window) {
     // the right. Ignore bars still sliding or stacked during transitions.
     static const unsigned sums[] = {22298, 18443, 23598, 22418, 20258, 18891, 14295, 20776};
     static const char *const labels[] = {
-        "开始游戏", "小游戏", "收藏室", "删除存档", "极速大胃王", "十亿吨拳击", "卡比冲浪", "首领连战",
+        "开始游戏", "小游戏", "收藏室", "删除存档", "刹那争食", "十亿吨拳击", "乘星踏浪", "首领连战",
     };
     int sample = id == 4 || id == 7 ? 81 : 78;
     uint16_t ink = px[6 * stride + sample], edge = px[4 * stride + sample];
@@ -107,7 +107,7 @@ static void button(const AppPicture *p, uint16_t *px, int id, int window) {
     }
     // Grey buttons have dark outlines and light interiors; gold ones the reverse.
     if (brightness(p, edge) < brightness(p, ink)) ink = edge;
-    const char *label = covered && id == 4 ? "大胃王" : covered && id == 0 ? "开始" : labels[id];
+    const char *label = covered && id == 0 ? "开始" : labels[id];
     // The five-character title fits exactly before the player-count popup at x=95.
     int centre = !covered ? 106 : id == 5 ? 65 : strlen(label) <= 9 ? 76 : 71;
     text(px, stride, centre, 4, label, ink, paper, stripe);

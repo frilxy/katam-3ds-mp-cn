@@ -4,9 +4,9 @@ import sys
 from PIL import Image
 
 assets = [
-    ('eat', (129, 60), ['f8f800', 'f88040', 'f80000']),
+    ('eat', (128, 32), ['f8f800', 'f88040', 'f80000']),
     ('hack', (197, 39), ['505050', 'f8b000', 'f0f0f0', '909090', 'c0c0c0', '707070']),
-    ('wave', (134, 55), ['000000', 'f89800', 'f8d030', '2800f8', '6080f8', '98b8f8', 'f0f0f0']),
+    ('wave', (212, 53), ['000000', 'f89800', 'f8d030', '2800f8', '6080f8', '98b8f8', 'f0f0f0']),
 ]
 if len(sys.argv) != 4:
     sys.exit('usage: minigame_logos.py eat.png hack.png wave.png')

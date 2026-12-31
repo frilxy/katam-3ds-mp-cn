@@ -22,10 +22,11 @@ static void logo(uint16_t *base, int stride, int game) {
         uint16_t *row = base + y * stride;
         if (game == 0) {
             for (int x = 75; x < 165; x++) {
-                if (row[x] != pal[1] && row[x] != pal[2] && row[x] != pal[3]) continue;
-                int dx = x - 120, dy = y - 87;
-                int d = dx*dx + 2*dy*dy;
-                row[x] = d < 3510 ? base[8*stride+13] : d < 4500 ? base[4*stride+10] : base[0];
+                // The original two-line title also left gaps inside the plate.
+                // Rebuild the entire arc so these gaps cannot show through.
+                int dx = 2*x - 239, dy = 2*y - 174;
+                int d = dx*dx + dy*dy;
+                row[x] = d <= 104*104 ? base[8*stride+13] : d <= 115*115 ? base[4*stride+10] : base[0];
             }
         } else if (game == 1 && y >= 8 && y <= 50) {
             for (int x = 11; x < 229; x++) {
