@@ -2117,6 +2117,8 @@ def parse_args(argv):
         args.bind = ipv4_address(args.bind)
     except OSError:
         parser.error("--bind needs an IPv4 address such as 192.168.1.20")
+    if args.open_port and sys.platform == "win32":      # select() takes only sockets there
+        parser.error("--open-port works on a Mac and on Linux only. Forward the port by hand.")
     return args
 
 
