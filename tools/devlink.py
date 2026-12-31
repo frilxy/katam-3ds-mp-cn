@@ -218,12 +218,15 @@ class Store:
         return used + size <= self.total and n < MAX_FILES
 
     def offer(self, number, size, name):
-        """Returns the offset to go on from, or None if there is no room."""
-        if not NAME.fullmatch(name) or not 0 < size <= MAX_FILE or int(name[:5]) != number:
+        """Returns the offset to go on from, None if there is no room, -1 if it is never wanted: an empty file, which a
+        power cut can leave, or one that is too large."""
+        if not NAME.fullmatch(name) or int(name[:5]) != number:
             raise Refused("bad file offer")
         if self.f:
             self.f.close()
             self.f = None
+        if not 0 < size <= MAX_FILE:
+            return -1
         done, part = self.dir / name, self.dir / (name + ".part")
         have = max(p.stat().st_size if p.is_file() else 0 for p in (done, part))
         if not self.room_for(max(0, size - have) + (have if done.is_file() else 0)):
@@ -470,6 +473,9 @@ class Peer:
             at = self.store.offer(number, size, b[10:].decode("ascii", "replace"))
             if at is None:
                 self.link.say("devlink: no room in %s; move or delete old files" % self.link.logs.name)
+            elif at < 0:
+                self.send(RESULT, struct.pack("<IB", number, 2))    # or it would be offered for ever, before all others
+                self.link.say("devlink: left out %s: %d bytes" % (b[10:].decode("ascii", "replace"), size))
             else:
                 self.send(WANT, struct.pack("<II", number, at))
         elif typ == DATA:
