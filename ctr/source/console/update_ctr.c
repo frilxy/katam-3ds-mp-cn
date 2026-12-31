@@ -17,6 +17,7 @@ static char own_version[16], answer[UPDATE_ANSWER_MAX], found[40], notice[40];
 static size_t got;
 static int result, status; // of curl, of GitHub
 static bool answered;      // no second try
+static bool tried;         // not again before the main menu was left
 static u64 wanted_since, began;
 
 static size_t take(char *data, size_t size, size_t n, void *user) {
@@ -85,12 +86,18 @@ static bool reap(u64 ns) { // true: no thread any more
 void update_step(bool wanted, const char *own) {
     const u64 now = platform_ms();
     if (!reap(0)) {
-        if (!wanted) atomic_store(&stop, true);
+        if (!wanted) atomic_store(&stop, true), tried = false;
         return;
     }
-    if (!wanted || answered) wanted_since = 0;
+    if (!wanted) tried = false;
+    if (!wanted || answered || tried) wanted_since = 0;
     else if (!wanted_since) wanted_since = now;
-    if (!wanted_since || now - wanted_since < WAIT_MS || !osGetWifiStrength() || network_up(NET_FOR_UPDATE)) return;
+    if (!wanted_since || now - wanted_since < WAIT_MS || !osGetWifiStrength()) return;
+    if (network_up(NET_FOR_UPDATE)) { // no internet yet: ask again after WAIT_MS, not in every picture
+        wanted_since = now;
+        return;
+    }
+    tried = true;
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     strncpy(own_version, own, sizeof own_version - 1);
