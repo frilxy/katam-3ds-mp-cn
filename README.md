@@ -83,7 +83,7 @@ The game is not included. The app reads its graphics, music and sounds from your
 | [`net/`](net/README.md) | client, session and rollback code |
 | [`server/`](server/README.md) | relay server in Python 3, no dependencies |
 | [`docs/`](docs/) | [how the parts fit together](docs/ARCHITECTURE.md), [building](docs/BUILDING.md), network protocol, diagnostics, third-party sources |
-| `probe/`, `tools/` | hardware tests, build and debugging tools |
+| `probe/`, `tools/` | hardware tests, build and debugging tools, [checks before a release](tools/release/README.md) |
 
 ## Credits
 

@@ -1,0 +1,17 @@
+# player 2. The door 41 frames after the first button of the route makes a save, in frame 0.69 s
+5 DOWN
+5.6 A
+6.6 A
+7.6 A
+45 hold ZL+ZR+START+SELECT 0.1
+46 touch 175 225
+50 route ctr/test/online_b.txt 50
+51.05 touch 95 145
+80 A
+110 route ctr/test/online_b.txt 1200
+145 hold ZL+ZR+START+SELECT 0.1
+146 touch 175 225
+147 touch 95 145
+160 B
+161 B
+163 START

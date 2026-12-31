@@ -1,0 +1,12 @@
+5 A
+6 A
+6.3 route port/ctr/test/natural.txt
+127 hold ZL+ZR+START+SELECT 0.1
+127.6 touch 175 225
+128.4 touch 95 145
+132 A
+150 hold ZL+ZR+START+SELECT 0.1
+150.6 touch 175 225
+151.4 touch 95 145
+155 B
+157 START
