@@ -36,6 +36,7 @@ over the network.
   classic picture is a setting.
 - **Live map** on the touch screen that shows where everybody is.
 - **Nametags and spray paints**: every Kirby carries its player's name, in the colour picked in the Collection Room.
+- **Buttons**: every button of the game can be changed in the settings.
 - **Saves**: every console has a list of saves. The host picks one and everyone plays in it.
 - **60 frames per second**, also where the original slows down. Apart from that it plays like the original,
   and is tested against it frame by frame.
@@ -49,7 +50,8 @@ You need a 3DS with Luma3DS and your own dump of the **USA** version of the game
 1. Check your dump. Its SHA-1 is `274b102b6d940f46861a92b4e65f89a51815c12c`.
 2. Copy it to the SD card as `/3ds/katam/katam.gba`.
 3. Install the `.cia` from the [latest release](https://github.com/nyannurs/katam-3ds-mp/releases/latest) with FBI:
-   scan the QR code there with **Remote Install**, or copy the file to the SD card.
+   scan the QR code there with **Remote Install**, or copy the file to the SD card. A `.3dsx` for the Homebrew Launcher
+   is attached there, too.
 4. Start it from the HOME Menu. If the ROM is missing or a different one, the app says so.
 
 Sound, menus, buttons and multiplayer: [ctr/README.md](ctr/README.md).

@@ -20,7 +20,7 @@ This is an unofficial fan project. The game is not included: you need your own c
 
        /3ds/katam/katam.gba
 
-2. Copy `katam.cia` to the SD card and install it with FBI.
+2. Copy `katam.cia` to the SD card and install it with FBI. Or copy the `.3dsx` to `/3ds` and start it from the Homebrew Launcher.
 3. Start it from the HOME Menu. If the game file is missing or wrong, the app says so.
 
 A newer `.cia` installs over the old one. Your saves and settings stay.
