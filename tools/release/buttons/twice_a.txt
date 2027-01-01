@@ -1,0 +1,24 @@
+# player 1. First game: player 2 leaves early, then this one. Second game in the same run, with the save of the first, and a problem report
+5 DOWN
+5.6 A
+6.6 A
+7.6 A
+30 A
+31.5 A
+45 START
+50 route ctr/test/online_a.txt 400
+66 hold ZL+ZR+START+SELECT 0.1
+67 touch 175 225
+72 touch 95 145
+82 A
+95 A
+96.5 A
+112 START
+117 route ctr/test/online_a.txt 1200
+140 hold ZL+ZR+START+SELECT 0.1
+141 touch 60 225
+147 touch 175 225
+148 touch 95 145
+160 B
+161 B
+163 START

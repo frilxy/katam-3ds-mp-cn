@@ -455,6 +455,7 @@ void app_state_load(const void *src)
     sSramVersion = h->sram_version;
 }
 
+_Static_assert(APP_HASH_PARTS == KATAM_HASH_REGIONS, "the shell has room for this many");
 uint64_t app_state_hash(void) { return KatamStateHash(NULL); }
 bool app_session_over(void) { return KatamSessionOver(); }
 uint8_t app_room_colour(void) { return KatamRoomColour(); }

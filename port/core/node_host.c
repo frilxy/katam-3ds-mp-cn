@@ -49,7 +49,7 @@ int NodeWarp(int slot, int room, int x, int y)
 }
 
 // Tests only: several players in the original's own way, without what a session changes (gPortSession stays
-// FALSE). The same calls that tests/reference/together.js makes in the original; their buttons go to gUnk_020382D0.
+// FALSE). The same calls that tests/reference/scenes.js makes in the original; their buttons go to gUnk_020382D0.
 #include "save.h"
 #include "multi_08030C94.h"
 #include "code_080332BC.h"

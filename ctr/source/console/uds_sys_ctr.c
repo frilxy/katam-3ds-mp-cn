@@ -144,7 +144,6 @@ int usys_channel(void) {
 const double usys_ticks_per_us = SYSCLOCK_ARM11 / 1e6;
 uint64_t usys_ticks(void) { return svcGetSystemTick(); }
 uint32_t usys_ms(void) { return (uint32_t)platform_ms(); }
-void usys_sleep_us(uint32_t us) { svcSleepThread((s64)us * 1000); }
 
 static LightLock lock = 1; // free; as LightLock_Init() leaves it
 void usys_lock(void) { LightLock_Lock(&lock); }

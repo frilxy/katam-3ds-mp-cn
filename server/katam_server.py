@@ -6,6 +6,13 @@
 The wire format is defined in docs/PROTOCOL.md. This program never runs the game
 and needs no ROM. `Relay` holds all protocol rules and touches no socket, clock or
 random source of its own; `serve` connects it to a real UDP socket.
+
+It is one file on purpose: people copy it to a computer and start it. Its parts, in order:
+    Forwarding      which INPUTs a player with a jammed connection gets, and when
+    Relay           the protocol: joining, save, game, leaving, timers. Same rules as net/host.c
+    serve           socket, clock and signals
+    Pcp...PortOpener, port_helper    --open-port, in a process of its own
+    Writer, LogFile, main            output and command line
 """
 import argparse
 import collections
@@ -220,7 +227,7 @@ class Forwarding:
         self.open = {}                  # sender -> {end: time it first went out}, not confirmed yet
         self.took = []                  # the late answers in a row, seconds
         self.marks = collections.deque()    # (time, frame that all others had reached)
-        self.jams = self.left_out = 0
+        self.jams = 0                   # how often, for the tests
 
     @property
     def ticks(self):
@@ -326,10 +333,7 @@ class Forwarding:
                 self.marks.popleft()
         if self.step is None:
             return self.send([sender], now)
-        out = self.pending(now)
-        if not out:
-            self.left_out += 1
-        return out
+        return self.pending(now)
 
     def pending(self, now, spare=-0.5):
         """What waits for its turn while the connection is jammed, if it is its turn now."""
@@ -2117,6 +2121,8 @@ def parse_args(argv):
         args.bind = ipv4_address(args.bind)
     except OSError:
         parser.error("--bind needs an IPv4 address such as 192.168.1.20")
+    if args.open_port and sys.platform == "win32":      # select() takes only sockets there
+        parser.error("--open-port works on a Mac and on Linux only. Forward the port by hand.")
     return args
 
 

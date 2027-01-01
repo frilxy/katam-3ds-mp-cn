@@ -57,7 +57,7 @@ static bool32 Unpack(const u8 *from, u8 *out, u32 bytes)
         return FALSE;
     from += 4;
     while (o < end) {
-        u32 flags = *from++ << 24, i;
+        u32 flags = (u32)*from++ << 24, i;
 
         for (i = 0; i < 8 && o < end; i++, flags <<= 1) {
             u32 n, back;

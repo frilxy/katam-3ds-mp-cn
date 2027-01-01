@@ -1,4 +1,5 @@
 # make -C net test          build with sanitizers and run every test
+# make -C net hosttest      the same without the 3DS compiler
 # make -C net mutants       prove the tests catch injected bugs
 # make -C net test-server   sanitized bots against server/katam_server.py on loopback
 # make -C net test-core     2-4 real game cores (build/core) online over bad links, in node: tests/core_net.js
@@ -23,12 +24,12 @@ ARM  := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -O2
 CORE := proto rollback client session host
 SRC  := $(CORE:%=$(NET)/%.c)
 HDR  := $(wildcard $(NET)/*.h $(NET)/tests/*.h $(ROOT)/ctr/source/pacing.*) $(NET)/Makefile
-TESTS := test_proto test_rollback test_border test_client test_host test_slow test_udp test_sim
+TESTS := test_proto test_rollback test_border test_client test_host test_slow test_udp test_sim test_chaos
 FRAMES ?= 36000
 MIXED  ?= 12000
 GAME   ?= 1200
 
-.PHONY: all test mutants test-server test-core test-local bot arm dirs
+.PHONY: all test hosttest mutants test-server test-core test-local bot arm dirs
 all: bot arm
 dirs:
 	@mkdir -p $(B)/arm $(B)/san $(TMPDIR)
@@ -50,7 +51,8 @@ $(B)/arm/%.o: $(NET)/%.c $(HDR) | dirs
 arm: $(CORE:%=$(B)/arm/%.o) $(B)/arm/udp.o
 	$(DKA)size $^
 
-test: arm bot $(TESTS:%=$(B)/san/%)
+test: arm bot hosttest
+hosttest: $(TESTS:%=$(B)/san/%)
 	$(B)/san/test_proto
 	$(B)/san/test_rollback
 	$(B)/san/test_border
@@ -62,6 +64,8 @@ test: arm bot $(TESTS:%=$(B)/san/%)
 	$(B)/san/test_sim 3000 queued
 	$(B)/san/test_sim $(MIXED) mixed
 	$(B)/san/test_sim $(MIXED) local
+	$(B)/san/test_chaos 1 1500
+	$(B)/san/test_chaos 1 1500 hostile
 	@echo "net: all tests passed"
 
 mutants: | dirs

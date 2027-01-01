@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Runs the diagnostics tests several at a time: run.py [-j N] [-n TIMES] [TEXT]
+"""Runs the diagnostics tests several at a time: run.py [-j N] [-n TIMES] [--shared] [TEXT]
 
 TEXT picks the tests whose name contains it; -n repeats them. Each test is a process of its own, apart
-from classes with a shared set-up. If a source file changes during the run, the result does not count.
+from classes with a shared set-up. --shared is for a computer that others use too:
+it leaves out the tests that play in real time. If a source file changes during the run, the result does not count.
 """
 import argparse
 import concurrent.futures as futures
@@ -22,6 +23,8 @@ C_TESTS = ["test_asan unit", "test_tsan threads", "test_tsan session 1500", "tes
            "test_asan stopping", "test_tsan stopping"]
 C_TESTS += ["test_card " + x for x in ("small", "reserve", "squeezed", "filled", "blind", "wrong", "faulty", "order", "asleep")]
 
+REAL_TIME = ("test_asan stopping", "test_tsan stopping")      # those in Python: util.real_time
+
 
 def python_tests():
     def walk(x):
@@ -30,7 +33,7 @@ def python_tests():
                 yield from walk(t)
             else:
                 yield t
-    for t in walk(unittest.defaultTestLoader.discover(str(HERE), "test_[ad]*.py")):
+    for t in walk(unittest.defaultTestLoader.discover(str(HERE), "test_*.py")):
         shared = "setUpClass" in type(t).__dict__
         yield t.id().rsplit(".", 1)[0] if shared else t.id()
 
@@ -59,6 +62,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-j", type=int, default=6)
     ap.add_argument("-n", type=int, default=1)
+    ap.add_argument("--shared", action="store_true")
     ap.add_argument("text", nargs="?", default="")
     a = ap.parse_args()
     subprocess.run(["make", "-s", "-C", str(ROOT / "port/diag"), "programs"], check=True)
@@ -67,6 +71,9 @@ def main():
     TMP.mkdir(parents=True)
     try:
         names = [n for n in dict.fromkeys(C_TESTS + list(python_tests())) if a.text in n]
+        if a.shared:
+            os.environ["DIAG_TESTS_SHARED"] = "1"
+            names = [n for n in names if n not in REAL_TIME]
         slow = ("little_by_little", "rotate", "test_card", "WithProgram", "Start")       # these first, so that nothing waits for them
         names.sort(key=lambda n: next((i for i, x in enumerate(slow) if x in n), len(slow)))
         before, begun, bad, skip = sources(), time.monotonic(), 0, 0

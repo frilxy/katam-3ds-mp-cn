@@ -19,8 +19,10 @@ change it first, then both sides.
 | 7 | u8 | flags = 0 |
 | 8 | u64 | token; 0 in HELLO and REFUSE, otherwise the random token from WELCOME |
 
-Drop silently: bad magic, bad length for the type, unknown type, or a token that does not match
-the slot. A HELLO with a wrong version gets REFUSE. The header, the nonce at the start of HELLO, and all of
+Drop silently: bad magic, bad length for the type, unknown type, a wrong version in anything but a HELLO, or a
+HELLO with a slot other than 0xFF, a token other than 0 or a max_rollback outside 1..24. A HELLO with a wrong
+version gets REFUSE. A packet whose token does not match the slot has no effect, but the server may answer it with
+BYE (see Clarifications). The header, the nonce at the start of HELLO, and all of
 REFUSE are the same in every version: that way a server and a client of different versions can tell each other.
 A type's length must match exactly, except HELLO, which may be longer than its minimum. INPUTS is refused as a
 whole if a slot appears twice or any of its parts would be refused as an INPUT.
@@ -165,7 +167,8 @@ of the waiting consoles keep the queue full. So, on every connection:
   6 frames.
 - A client that stalls and whose own round trip to the server is more than 100 ms above the best one sends an INPUT only
   every 2nd, 4th, 8th, 12th frame, at most as rarely as the lowest max_rollback in the game. Nothing is missing, since
-  each INPUT carries all unacked inputs. When the round trip is normal again, it goes back the same way.
+  each INPUT carries all unacked inputs. When the round trip is normal again, it goes back the same way. If 4 round
+  trips in a row differ by less than 40 ms meanwhile, the route is just longer: it sends every frame again at once.
 - The server may do the same for a player whose connection is **jammed**: PONGs come more than 200 ms later than
   the best one, or acks of forwarded inputs more than 500 ms later, and the client was not silent in between. That player then
   gets the latest INPUT of all others in one INPUTS packet, at most every frame, then every 2nd, 4th, 8th, 12th,

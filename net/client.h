@@ -64,7 +64,7 @@ typedef struct {
  * so lost is an estimate: frames skipped by a peer's newest input, less the
  * packets that turned up late. */
 typedef struct {
-    uint32_t packets_in, packets_out, bytes_in, bytes_out;
+    uint32_t packets_in, packets_out;
     uint32_t rejected;                      /* malformed, wrong token or wrong sender */
     uint32_t input_late, input_lost;    /* lost is an estimate, low with strong jitter */
 } kn_client_stats;
@@ -95,6 +95,7 @@ typedef struct {
 
     int have_rtt;
     uint32_t rtt_ms, last_rtt;      /* smoothed; the last one as measured */
+    uint32_t pongs;                 /* how often last_rtt was measured */
 
     uint32_t save_len, save_crc;
     unsigned chunk_total, chunk_done, chunk_next;

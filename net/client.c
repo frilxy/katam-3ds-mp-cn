@@ -39,7 +39,6 @@ static void send_msg(kn_client *c, kn_msg *m)
     if (!n)
         return;
     c->stats.packets_out++;
-    c->stats.bytes_out += (uint32_t)n;
     c->cfg.send(c->cfg.send_user, buf, n);
 }
 
@@ -440,7 +439,6 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
     kn_msg m;
     kn_err err = kn_decode(&m, data, len);
     c->stats.packets_in++;
-    c->stats.bytes_in += (uint32_t)len;
     if ((err == KN_OK && m.type == KN_WELCOME && m.u.welcome.nonce == c->nonce) ||
         ((err == KN_OK || err == KN_ERR_VERSION) && m.type == KN_REFUSE && m.u.refuse.nonce == c->nonce))
         c->answers++;
@@ -494,8 +492,10 @@ void kn_client_recv(kn_client *c, const uint8_t *data, size_t len, uint32_t now)
     }
     case KN_PONG: {
         uint32_t rtt = now - m.u.ping.stamp;
-        if (rtt <= LATE_MS)
+        if (rtt <= LATE_MS) {
             c->last_rtt = rtt;
+            c->pongs++;
+        }
         c->unanswered = 0;      /* also a late one: something came through both ways */
         if (rtt > TIMEOUT_MS)
             break;

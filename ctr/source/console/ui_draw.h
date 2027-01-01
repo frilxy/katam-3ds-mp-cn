@@ -32,9 +32,3 @@ void ui_draw_tags(const char *const tag[4], const uint8_t colour[4], const TagHe
 
 // After ui_draw_tags(), while the game stands still: for whom, or -1 if this console has lost its connection.
 void ui_draw_waiting(int who, PicturePlace place);
-
-typedef struct {
-    float worst_us;      // CPU time of one call
-    float worst_play_us; // the same for the bottom screen in play
-} UiTimes;
-UiTimes ui_draw_times(void);

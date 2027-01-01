@@ -1,5 +1,5 @@
-// Game pictures (BGR555, red low) to PICA200 textures: RGBA5551, 8x8 tiles in Z
-// order, first row at the start of memory.
+// Game pictures to PICA200 textures on the processor: RGBA5551, 8x8 tiles in Z order, first row at the start of memory.
+// The app normally leaves this to the graphics chip (console/picture_gx.h) and comes here only without that, or if the chip does not answer.
 #pragma once
 #include <stdint.h>
 
@@ -7,6 +7,7 @@
 #define VTEX_WIDE_W 512
 #define VTEX_WIDE_H 256
 
+// For pictures in BGR555, red low, which a library built with COLOURS=1 draws.
 // 240x160 without gaps to a 256x256 texture. The last column and row are
 // repeated once so that smoothing does not mix in black.
 void video_tile(const uint16_t *src, uint16_t *dst);

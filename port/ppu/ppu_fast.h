@@ -32,7 +32,7 @@ extern "C" {
 // exactly the GBA's 5 bits per channel; RGB565 would add a green bit that has no source.
 // The spare bit also serves as a marker while a line is being blended.
 //
-// BGR555: the GBA's own order, bit 15 = 0, for ctr/source/video_conv.c as it is today.
+// BGR555: the GBA's own order, bit 15 = 0. For the tests; the app uses RGBX5551, see COLOURS in port/ctr/Makefile.
 #define PPU_FMT_RGBA5551 0
 #define PPU_FMT_BGR555 1
 // RGBX5551: as RGBA5551, but bit 0 is only the marker and may stay in the finished picture. For a texture that is drawn without its alpha.
@@ -84,9 +84,10 @@ typedef struct {
 #ifdef PPU_WIDE
     uint32_t layers; // backgrounds that can be drawn
     const struct PpuWideScene *scene;
-    int keeps;               // the next three are in use
-    uint16_t kept[31][51];   // slot of each cell in scene->tiles
-    int16_t open[31][2 * PPU_WIDE_SPANS]; // where the room does not hide the background
+    int keeps;               // the room is drawn from the tiles kept in sRoom, see ppu_wide_bg.h
+    // Only for the painters of version 9, which the tests wide_fuzz.sh and screens_fuzz.sh build with this header.
+    uint16_t kept[31][51];
+    int16_t open[31][2 * PPU_WIDE_SPANS];
     uint8_t opens[31];
 #endif
 } PpuFrame;

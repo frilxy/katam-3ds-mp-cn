@@ -20,7 +20,7 @@ typedef struct PsgTone { // a wave of 32 or 64 digits, zero on average
 } PsgTone;
 
 typedef struct PsgChannel {
-    uint8_t on, volume, pace, up, timer, timed;
+    uint8_t on, volume, pace, up, timer;
     uint16_t length;
     int32_t left, right; // gain now, in 16.16
 } PsgChannel;

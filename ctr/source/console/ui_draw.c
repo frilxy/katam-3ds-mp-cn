@@ -9,7 +9,6 @@ enum { TAGS = UI_TEX_COUNT, TEXTURES };
 static C3D_Tex tex[TEXTURES];
 static uint16_t *spare;
 static bool ready, page_ready, simple_due;
-static UiTimes times;
 
 static float since(u64 start) { return (float)(svcGetSystemTick() - start) * (1000000.0f / (float)SYSCLOCK_ARM11); }
 
@@ -44,7 +43,6 @@ bool ui_draw_init(void) {
     for (int i = 0; i < UI_TEX_COUNT; i++) memset(tex[i].data, 0, tex[i].size);
     uint16_t *const texels[UI_TEX_COUNT] = {tex[UI_TEX_TOP].data, tex[UI_TEX_BOTTOM].data, tex[UI_TEX_SPRITES].data};
     ui_init(texels, spare);
-    times = (UiTimes){0};
     return ready = true;
 }
 
@@ -83,26 +81,14 @@ static void show(bool low, float black) {
     if (black > 0) box(0, 0, low ? 320 : 400, 240, C2D_Color32(0, 0, 0, (u8)(black >= 1 ? 255 : black * 255)));
 }
 
-static void count_play(u64 start) {
-    float us = since(start);
-    if (us > times.worst_play_us) times.worst_play_us = us;
-}
-
-static void count(u64 start) {
-    float us = since(start);
-    if (us > times.worst_us) times.worst_us = us;
-}
-
 int ui_draw(const UiView *v, const MapInput *touch, float black) {
     if (!ready) return UI_NOTHING;
-    u64 start = svcGetSystemTick();
     if (simple_due) after_art(ui_art(NULL)); // only now is the GPU done with the last picture
     simple_due = false;
     int tapped = ui_update(v, touch);
     any_dirty();
     show(false, black);
     show(true, black);
-    count(start);
     return tapped;
 }
 
@@ -116,7 +102,6 @@ int ui_draw_bottom(const UiView *v, const MapInput *touch, bool again, float bla
     while (ui_page_step() && since(start) < PAGE_BUDGET_US) {}
     page_ready = ui_page_ready();
     if (page_ready && (any_dirty() || again)) show(true, black);
-    count_play(start);
     return tapped;
 }
 
@@ -129,7 +114,6 @@ int ui_draw_over(const UiView *v, const MapInput *touch, bool *shown) {
     while (ui_page_step() && waits && since(start) < PAGE_BUDGET_US) {}
     any_dirty();
     *shown = ui_list(true).count > 0;
-    count_play(start);
     return tapped;
 }
 
@@ -155,5 +139,3 @@ void ui_draw_waiting(int who, PicturePlace place) {
     int n = tag_waiting(who, place.seen, q);
     for (int i = 0; i < n; i++) draw_quad(&q[i], &tex[TAGS]);
 }
-
-UiTimes ui_draw_times(void) { return times; }

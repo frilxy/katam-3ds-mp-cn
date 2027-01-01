@@ -11,7 +11,9 @@ enum {
     CALM = 4,               /* windows without trouble before sending more often again... */
     CALM_MAX = 128,         /* ...and at most, after attempts that failed */
     CALM_AGAIN = 20,        /* trouble within so many windows after sending more was caused by that */
-    NEW_ROUTE = 40          /* windows of sending less without effect: the way is just longer now */
+    NEW_ROUTE = 40,         /* windows of sending less without effect: the way is just longer now */
+    SAME_ANSWERS = 4,       /* the same, much sooner, if so many round trips in a row... */
+    SAME_MS = 40            /* ...differ by less than this. A queue would grow or shrink */
 };
 
 static int on_event(void *user, const kn_event *ev)
@@ -93,6 +95,9 @@ void kn_session_recv(kn_session *s, const uint8_t *data, size_t len, uint32_t no
  *    longer. When the round trip is normal again, so is the rate. If that brings the queue back at
  *    once, the next attempt waits twice as long.
  *
+ * A route can also become longer without any queue. Then sending less only costs speed. The round
+ * trips tell: they stay the same, while those through a queue change with what we send.
+ *
  * Without stalls every tick sends its INPUT at once. Only the sending depends on the round trip,
  * never the simulation, the pacing or the rollback limit. */
 static int input_due(kn_session *s, const kn_input_msg *in)
@@ -125,7 +130,8 @@ static void watch_link(kn_session *s, int stalled)
     s->stalled += (unsigned)stalled;
     if (++s->ticks < WINDOW)
         return;
-    if (s->send_every < s->send_every_max && (s->stalled || s->send_every > 1))
+    if ((s->send_every < s->send_every_max && (s->stalled || s->send_every > 1)) ||
+        (s->slow_for && s->slow_for <= 2 * SAME_ANSWERS))       /* no longer: PINGs take up room too */
         kn_client_ping_soon(&s->client);
     int trouble = s->stalled >= STALLS, delay = kn_client_delay_ms(&s->client);
     s->ticks = s->stalled = 0;
@@ -135,7 +141,23 @@ static void watch_link(kn_session *s, int stalled)
         s->least_delay = delay;
     int slow = delay > s->least_delay + SLOW_MS;
     s->slow_for = slow && s->send_every == s->send_every_max ? s->slow_for + 1 : 0;
-    if (s->slow_for >= NEW_ROUTE) {
+    if (!s->slow_for) {
+        s->same = 0;
+    } else if (s->client.pongs != s->pongs_seen) {
+        if (!s->same || delay < s->same_least)
+            s->same_least = delay;
+        if (!s->same || delay > s->same_most)
+            s->same_most = delay;
+        s->same = s->same_most - s->same_least < SAME_MS ? s->same + 1 : 0;
+    }
+    s->pongs_seen = s->client.pongs;
+    if (s->same >= SAME_ANSWERS) {
+        s->slow_for = s->same = 0;
+        s->least_delay = s->same_least;
+        s->send_every = 1;      /* at once: there is no queue that could come back */
+        s->calm_for = 1;
+        slow = 0;
+    } else if (s->slow_for >= NEW_ROUTE) {
         s->slow_for = 0;
         s->least_delay = delay;
         slow = 0;

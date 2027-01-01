@@ -1,6 +1,8 @@
 # 星之卡比 镜之大迷宫 3DS 联机版 · 简体中文实验分支
 
-基于 [nyannurs/katam-3ds-mp](https://github.com/nyannurs/katam-3ds-mp) 0.13.0。**[0.13.0-cn-rc.6 简体中文预览版](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.13.0-cn-rc.6)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
+基于 [nyannurs/katam-3ds-mp 0.14.1](https://github.com/nyannurs/katam-3ds-mp/releases/tag/v0.14.1)，同步至 [7ed160b](https://github.com/nyannurs/katam-3ds-mp/commit/7ed160be12bf26b53a17b2d018baa5d71a2ea422)。**[0.14.1-cn-rc.1 简体中文预览版](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.14.1-cn-rc.1)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
+
+**设置 → 按键设置**：选中动作后按 A，再按想使用的按键。若该键已分配，两项会互换。触摸下屏取消，按 X 恢复默认。摇杆仍控制移动，3DS 外层菜单操作不变。游戏原图中的按键标识仍按默认布局显示，改键后以设置页为准。
 
 - 3DS 界面：主菜单和 HOME 横幅采用中文 LOGO，联机大厅、存档管理、设置、触屏地图、暂停标记及常见错误提示已汉化。
 - 游戏内：游戏与小游戏选择、三款小游戏的玩法及难度、收藏室、27 张能力卡、状态栏和常见敌名、上屏世界地图与九张区域地图、手机操作说明、结局六段旁白及结束题字。文字在画面绘制完成后替换，不改存档格式或联机模拟。图案被遮挡或过渡时可能保留英文。
@@ -74,6 +76,7 @@ over the network.
   classic picture is a setting.
 - **Live map** on the touch screen that shows where everybody is.
 - **Nametags and spray paints**: every Kirby carries its player's name, in the colour picked in the Collection Room.
+- **Buttons**: every button of the game can be changed in the settings.
 - **Saves**: every console has a list of saves. The host picks one and everyone plays in it.
 - **60 frames per second**, also where the original slows down. Apart from that it plays like the original,
   and is tested against it frame by frame.
@@ -87,7 +90,8 @@ You need a 3DS with Luma3DS and your own dump of the **USA** version of the game
 1. Check your dump. Its SHA-1 is `274b102b6d940f46861a92b4e65f89a51815c12c`.
 2. Copy it to the SD card as `/3ds/katam/katam.gba`.
 3. Install the `.cia` from the [latest release](https://github.com/nyannurs/katam-3ds-mp/releases/latest) with FBI:
-   scan the QR code there with **Remote Install**, or copy the file to the SD card.
+   scan the QR code there with **Remote Install**, or copy the file to the SD card. A `.3dsx` for the Homebrew Launcher
+   is attached there, too.
 4. Start it from the HOME Menu. If the ROM is missing or a different one, the app says so.
 
 Sound, menus, buttons and multiplayer: [ctr/README.md](ctr/README.md).
@@ -118,8 +122,8 @@ The game is not included. The app reads its graphics, music and sounds from your
 | [`port/`](port/ctr/README.md) | the game on the 3DS: core, renderer, wide view, diagnostics |
 | [`net/`](net/README.md) | client, session and rollback code |
 | [`server/`](server/README.md) | relay server in Python 3, no dependencies |
-| [`docs/`](docs/) | network protocol, diagnostics, third-party sources |
-| `probe/`, `tools/` | hardware tests, build and debugging tools |
+| [`docs/`](docs/) | [how the parts fit together](docs/ARCHITECTURE.md), [building](docs/BUILDING.md), network protocol, diagnostics, third-party sources |
+| `probe/`, `tools/` | hardware tests, build and debugging tools, [checks before a release](tools/release/README.md) |
 
 ## Credits
 

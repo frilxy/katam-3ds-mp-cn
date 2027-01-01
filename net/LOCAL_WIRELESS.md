@@ -56,7 +56,7 @@ computer-controlled. The relay already answers all of that, and all tests cover 
 - **The host's own packets do not wait.** Its client hands them straight to the relay, and the input is on the
   air before its frame is simulated. What the relay has for this client goes through a mailbox in memory.
 - **For everybody else the relay runs once per frame,** on the main thread, right after the console has
-  fetched its packets. Passing on at once would need a thread, on an Old 3DS on the same core as the game, and
+  fetched its packets, and again every millisecond while the host itself waits for somebody's buttons. Passing on at once would need a thread, on an Old 3DS on the same core as the game, and
   saves at most one replayed frame, see "Delay".
 - **Latency on the screen:** the host shows 0. The others' values include the wait for the next frame on both sides,
   so up to about 35 ms are normal here.
@@ -183,7 +183,6 @@ corrections on the Old one, few on the New one, which is what the simulation say
 | Place | Assumption | For local wireless |
 |---|---|---|
 | `udp.c`, `udp.h` | Everything about sockets and IPv4 | Not used |
-| `proto.h` `KN_DEFAULT_PORT` | A port | Not used |
 | `proto.h` `KN_MAX_DATAGRAM` = 1200 | Fits an internet path | Fits a UDS frame |
 | HELLO padded to 128 bytes | Protects others from forged addresses | Harmless |
 | `client.c`, `rollback.c`, `session.c` | Nothing: bytes in, bytes out, a clock | Unchanged |

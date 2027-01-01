@@ -56,7 +56,7 @@ void diag_report(const char *reason);
  *    Send one for frame 0 too: it proves that a replay started from the same state.
  *  - Event arguments:  ROOM slot, room.  DEATH slot, 0.  BOSS boss, phase.  CPU_SWITCH slot, first
  *    CPU frame.  DESYNC frame, slots compared.  STUB/BAD_DMA/ASSERT value or address, line.
- *    WIFI 1 = back 0 = lost, detail.  HOME/SLEEP 1 = entered 0 = back.
+ *    WIFI bars before (-1 = at the start), bars now (0 = lost).  HOME/SLEEP 1 = entered 0 = back.
  *  - diag_report copies `reason` (63 bytes), so it need not be a literal. No names or addresses.
  */
 
@@ -84,7 +84,7 @@ struct diag_config {            /* everything is copied; zero or NULL = default 
     const struct diag_supplier *supplier;
     uint32_t total_limit;       /* bytes on the card for all logs together, default 64 MB */
     uint32_t slow_frame_us;     /* work above this is a slow frame, default 16700 */
-    uint32_t dev_link;          /* 0 = link code never runs. Set it only in development builds */
+    uint32_t dev_link;          /* 0 = link code never runs. The user still has to switch the link on */
     int32_t core;               /* 3DS core of the writer: 1..3, or 0 = try 2, then 1, then 0 */
     /* Sees every diag_event while diagnostics run, on the caller's thread, and one line from the
      * writer thread if the card is nearly full: for a log on the screen. Must be quick. */

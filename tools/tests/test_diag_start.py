@@ -26,6 +26,7 @@ def fill(d, count, bad=0, reported=0):
             (d / (stem + ".rep")).touch()
 
 
+@util.real_time
 class Start(unittest.TestCase):
     def start(self, count, how="play", frames=600, ms=0, status=0, **kw):
         util.build()

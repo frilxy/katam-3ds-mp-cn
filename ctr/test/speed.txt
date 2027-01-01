@@ -1,7 +1,6 @@
 40 UP
 50 A
 60 shot settings settings
-70 UP
 77 UP
 84 UP
 91 A

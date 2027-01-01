@@ -470,10 +470,10 @@ static void test_config(void) {
     config_parse(&c, s, strlen(s));
     config_defaults(&d);
     CHECK(!memcmp(&c, &d, sizeof c));
-    static const char *const bits[] = {"nametag=", "server=", "picture=", "classic_1.5x", "classic_1x", "late_input=", "mac_link=", "\n", "\r\n", "=", "1.2.3.4", ":99",
+    static const char *const bits[] = {"nametag=", "server=", "picture=", "classic_1.5x", "classic_1x", "late_input=", "mac_link=", "buttons=", "b,a,select,start,right,left,up,down,zr,zl", "y,b,select,start,right,left,up,down,r,l", "a,", "zl", "\n", "\r\n", "=", "1.2.3.4", ":99",
                                        "Kirby Fan", "0", "1", " ", "\xff"};
     for (int i = 0; i < 300000; i++) {
-        char raw[200];
+        char raw[640];
         size_t len = 0;
         for (uint32_t parts = rnd(12); parts; parts--) {
             const char *b = bits[rnd(sizeof bits / sizeof *bits)];
@@ -493,7 +493,10 @@ static void test_config(void) {
         CHECK(n < CONFIG_TEXT_MAX);
         config_parse(&d, text, n);
         CHECK(!strcmp(c.tag, d.tag) && !strcmp(c.server, d.server) && c.picture == d.picture &&
-              c.late_input == d.late_input && c.mac_link == d.mac_link);
+              c.late_input == d.late_input && c.mac_link == d.mac_link && !memcmp(c.button, d.button, sizeof c.button));
+        uint32_t seen = 0; // whatever the file says, every button of the game has one of its own
+        for (int b = 0; b < GAME_BUTTONS; b++) seen |= 1u << c.button[b];
+        CHECK(!(seen & ~BUTTONS_ALL) && __builtin_popcount(seen) == GAME_BUTTONS);
     }
 }
 
@@ -503,6 +506,46 @@ static void test_keys(void) {
           keys_to_gba(1u << 31) == 0x80);
     CHECK(keys_to_gba(1u << 28 | 0x20) == 0 && keys_to_gba(0x50) == 0x50);
     CHECK(keys_to_gba(0x0F00FC00u) == 0); // X Y ZL ZR touch C-stick never reach the game
+}
+
+static void test_buttons(void) {
+    uint8_t b[GAME_BUTTONS], was[GAME_BUTTONS];
+    char text[BUTTONS_TEXT_MAX];
+    buttons_defaults(b);
+    CHECK(buttons_are_default(b));
+    for (uint32_t i = 0; i < 100000; i++) { // untouched, the game gets exactly what it got before
+        const uint32_t held = rnd(1u << 16) << 16 | rnd(1u << 16);
+        CHECK(keys_to_gba(keys_chosen(held, b)) == keys_to_gba(held));
+    }
+    CHECK(!buttons_choose(b, 0, 0) && !buttons_choose(b, 0, 1u << 20 | 1u << 28 | 1u << 12) && buttons_are_default(b)); // touch, sticks
+    CHECK(buttons_choose(b, 0, 2) && b[0] == 1 && b[1] == 0); // jump with B: they change places
+    CHECK(buttons_choose(b, 1, 1u << 11) && b[1] == 11 && !buttons_are_default(b)); // inhale with Y: nobody has A now
+    CHECK(keys_to_gba(keys_chosen(2, b)) == 1 && keys_to_gba(keys_chosen(1u << 11, b)) == 2 && !keys_to_gba(keys_chosen(1, b)));
+    CHECK(buttons_choose(b, 1, 1u << 11) && b[1] == 11); // the one it has
+    CHECK(buttons_choose(b, 6, 1u << 14) && !keys_to_gba(keys_chosen(0x40, b)) && keys_to_gba(keys_chosen(1u << 14, b)) == 0x40);
+    CHECK(keys_to_gba(keys_chosen(1u << 30, b)) == 0x40); // the Circle Pad always walks
+    CHECK(keys_to_gba(keys_chosen(1u << 14 | 0x80, b)) == 0); // opposite directions still cancel
+    buttons_format(b, text);
+    CHECK(!strcmp(text, "b,y,select,start,right,left,zl,down,r,l"));
+    size_t longest = 0;
+    for (int i = 0; i < 200000; i++) {
+        buttons_choose(b, (int)rnd(GAME_BUTTONS), 1u << rnd(16));
+        uint32_t seen = 0;
+        for (int k = 0; k < GAME_BUTTONS; k++) seen |= 1u << b[k];
+        CHECK(!(seen & ~BUTTONS_ALL) && __builtin_popcount(seen) == GAME_BUTTONS);
+        buttons_format(b, text);
+        if (strlen(text) > longest) longest = strlen(text);
+        buttons_defaults(was);
+        CHECK(buttons_parse(was, text) && !memcmp(was, b, sizeof b));
+    }
+    CHECK(longest < BUTTONS_TEXT_MAX - 1);
+    static const char *const bad[] = {"", "a", "a,b,select,start,right,left,up,down,r", "a,b,select,start,right,left,up,down,r,l,x", "a,a,select,start,right,left,up,down,r,l",
+                                      "a,b,select,start,right,left,up,down,r,l,", "a,b,select,start,right,left,up,down,r,c", "A,b,select,start,right,left,up,down,r,l", ",,,,,,,,,"};
+    buttons_defaults(b);
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) CHECK(!buttons_parse(b, bad[i]) && buttons_are_default(b));
+    uint32_t rows = 0;
+    for (int i = 0; i < GAME_BUTTONS; i++) rows |= 1u << buttons_in_row(i);
+    CHECK(rows == 0x3FF);
 }
 
 static void test_combo(void) {
@@ -1277,7 +1320,9 @@ static void test_menu_sound(void) {
         {SCR_MAIN, 0, MK_A, NIF_OFF, false, MENU_OK},        {SCR_MAIN, 1, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_MAIN, 2, MK_A, NIF_OFF, false, MENU_OK},        {SCR_MAIN, 0, MK_START, NIF_OFF, false, MENU_BACK},
         {SCR_MAIN, 0, MK_B, NIF_OFF, false, -1},             {SCR_SETTINGS, 1, MK_A, NIF_OFF, false, MENU_OK},
-        {SCR_SETTINGS, 5, MK_A, NIF_OFF, false, MENU_BACK},  {SCR_SETTINGS, 2, MK_B, NIF_OFF, false, MENU_BACK},
+        {SCR_SETTINGS, 5, MK_A, NIF_OFF, false, MENU_OK},    {SCR_SETTINGS, 2, MK_B, NIF_OFF, false, MENU_BACK},
+        {SCR_SETTINGS, 2, MK_A, NIF_OFF, false, MENU_OK},    {SCR_BUTTONS, 9, MK_A, NIF_OFF, false, MENU_OK},
+        {SCR_BUTTONS, 0, MK_B, NIF_OFF, false, MENU_BACK},   {SCR_BUTTONS, 0, MK_X, NIF_OFF, false, -1}, // nothing to reset
         {SCR_SETTINGS, 4, MK_A, NIF_OFF, false, MENU_OK},    {SCR_CREDITS, 0, MK_A, NIF_OFF, false, MENU_OK},
         {SCR_CREDITS, 0, MK_B, NIF_OFF, false, MENU_BACK},   {SCR_CREDITS, 0, MK_DOWN, NIF_OFF, false, -1},
         {SCR_SETTINGS, 3, MK_UP, NIF_OFF, false, MENU_CURSOR}, {SCR_LINK, 0, MK_A, NIF_OFF, false, MENU_OK},
@@ -1582,17 +1627,33 @@ static void test_menu(void) {
     CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MULTI && UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_MAIN && m.cursor == 1); // on the row it came from
 
     menu_init(&m);
-    m.screen = SCR_SETTINGS, m.cursor = 3;
-    menu_row_text(&m, &c, 3, row, sizeof row);
-    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 6);
-    CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 3);
+    m.screen = SCR_SETTINGS, m.cursor = 4;
     menu_row_text(&m, &c, 4, row, sizeof row);
+    CHECK(!strcmp(row, "Speed test") && menu_rows(&m, &c) == 6);
+    CHECK(UP(MK_A, NIF_OFF) == ACT_SPEED_TEST && m.screen == SCR_SETTINGS && m.cursor == 4);
+    menu_row_text(&m, &c, 5, row, sizeof row);
     CHECK(!strcmp(row, "Credits") && UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_CREDITS && menu_rows(&m, &c) == 0);
     CHECK(UP(MK_START | MK_UP | MK_DOWN, NIF_OFF) == 0 && m.screen == SCR_CREDITS);
-    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 4); // on the row it came from
-    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_CREDITS && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 4);
-    CHECK(UP(MK_DOWN, NIF_OFF) == 0 && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_MAIN); // "Back" is still the last
-    m.screen = SCR_SETTINGS, m.cursor = 2;
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 5); // on the row it came from
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_CREDITS && UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 5);
+    m.cursor = 2;
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_BUTTONS && !m.cursor && menu_rows(&m, &c) == GAME_BUTTONS && !m.choosing);
+    menu_row_text(&m, &c, 0, row, sizeof row);
+    CHECK(!strcmp(row, "Jump: A") && UP(MK_X, NIF_OFF) == 0);
+    m.pressed = 1; // the A that begins it is not the answer
+    CHECK(UP(MK_A, NIF_OFF) == 0 && m.choosing && c.button[0] == 0);
+    m.pressed = 0;
+    CHECK(UP(0, NIF_OFF) == 0 && UP(MK_UP, NIF_OFF) == 0 && m.choosing && !m.cursor); // the Circle Pad
+    m.pressed = 2;
+    CHECK(UP(MK_B, NIF_OFF) == ACT_SAVE_CONFIG && !m.choosing && m.screen == SCR_BUTTONS && c.button[0] == 1 && c.button[1] == 0);
+    menu_row_text(&m, &c, 0, row, sizeof row);
+    CHECK(!strcmp(row, "Jump: B") && UP(MK_A, NIF_OFF) == 0 && m.choosing);
+    m.pressed = 0;
+    CHECK(UP(MK_TAP, NIF_OFF) == 0 && !m.choosing && c.button[0] == 1); // a finger ends it
+    CHECK(UP(MK_UP, NIF_OFF) == 0 && m.cursor == GAME_BUTTONS - 1 && m.first == GAME_BUTTONS - MENU_LIST_ROWS); // round to the end
+    CHECK(UP(MK_X, NIF_OFF) == ACT_SAVE_CONFIG && buttons_are_default(c.button));
+    CHECK(UP(MK_B, NIF_OFF) == 0 && m.screen == SCR_SETTINGS && m.cursor == 2);
+    m.cursor = 3;
     CHECK(UP(MK_A, NIF_OFF) == 0 && m.screen == SCR_LINK && !c.mac_link && menu_rows(&m, &c) == 3);
     menu_row_text(&m, &c, 1, row, sizeof row);
     CHECK(!strcmp(row, "Wireless test")); // nothing to forget while it is off
@@ -1806,6 +1867,7 @@ int main(int argc, char **argv) {
     RUN(test_fade)();
     RUN(test_config)();
     RUN(test_keys)();
+    RUN(test_buttons)();
     RUN(test_combo)();
     RUN(test_log)();
     RUN(test_pacing)();

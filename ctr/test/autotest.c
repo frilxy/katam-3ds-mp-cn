@@ -88,7 +88,7 @@ static int loudest;
 static const char *on = "black"; // before the menu
 static const char *const screens[] = {
     [SCR_MAIN] = "main", [SCR_MULTI] = "multi", [SCR_ONLINE] = "online", [SCR_LOCAL] = "local", [SCR_NEAR] = "near", [SCR_CONNECTING] = "connecting", [SCR_LOBBY] = "lobby",
-    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_FORGET] = "forget", [SCR_SAVES] = "saves", [SCR_SAVE_EDIT] = "edit", [SCR_MESSAGE] = "message", [SCR_GAME] = "game", [SCR_ROOM] = "room", [SCR_CREDITS] = "credits"};
+    [SCR_SETTINGS] = "settings", [SCR_LINK] = "link", [SCR_FORGET] = "forget", [SCR_SAVES] = "saves", [SCR_SAVE_EDIT] = "edit", [SCR_MESSAGE] = "message", [SCR_GAME] = "game", [SCR_ROOM] = "room", [SCR_CREDITS] = "credits", [SCR_BUTTONS] = "buttons"};
 static u32 next_game_frame, route_left, route_keys;
 static FILE *route;
 static bool in_game;

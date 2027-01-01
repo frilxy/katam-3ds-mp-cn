@@ -3,8 +3,8 @@
 #
 #   tools/azahar.sh [options] FILE
 #     -n NAME      instance, a or b (default: whichever is free; with AZAHAR_PAIR=2 the second two, c and d). Each has its own
-#                  data folder. There are only these two, so never more than two
-#                  emulators run; a further start waits for its turn.
+#                  data folder. No more than two emulators of a pair run at once;
+#                  a further start waits for its turn.
 #     -w SECONDS   how long to wait for a turn (default 900)
 #     -t SECONDS   time limit (default 60)
 #     -r PATH      result file on the emulated SD card, e.g. 3ds/katam/probe.txt

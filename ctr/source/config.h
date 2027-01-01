@@ -1,4 +1,5 @@
 #pragma once
+#include "buttons.h"
 #include "nametag.h"
 #include "netaddr.h"
 #include "picture.h"
@@ -12,6 +13,7 @@ typedef struct {
     PictureSize picture;           // CONFIG_PICTURE unless changed
     bool late_input;               // see pacing.h; off only to compare latency
     bool mac_link;                 // wireless diagnostics link; off by default
+    uint8_t button[GAME_BUTTONS];  // see buttons.h
 } Config;
 
 void config_defaults(Config *c);

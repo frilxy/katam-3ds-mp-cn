@@ -18,23 +18,17 @@ struct Sprite;
 typedef struct {
     // Given.
     const PpuCapture *c;  // this frame: registers of each line, palettes, OAM, VRAM
-    uint32_t frame;       // the game's frame number; it can go back after a rollback
     bool entered;         // the picture drawn before was a room, or none
     bool in_room;         // a room that ppu_wide_game.c could not draw: show what the original shows
-    // To fill in, one of the two. The scene and the pixels still hold the picture drawn last.
-    PpuWideScene *scene;  // way 1: set all of it except tiles, which stays as it is
-    uint16_t *pixels;     // way 2: PPU_WIDE_W * PPU_WIDE_H, in PPU_FORMAT
+    // Holds the registers, colours and matrices of this frame. The sprites are put in here.
+    PpuWideScene *scene;
+    uint16_t *pixels;     // to fill in: PPU_WIDE_W * PPU_WIDE_H, in PPU_FORMAT
     size_t stride;        // from one line of them to the next
     // Where the corner of the original screen is in the picture. Given: the middle, 80 and 40.
     int left, top;
 } PpuWideScreen;
 
-typedef enum {
-    PPU_SCREEN_SCENE,     // way 1: ppu_wide_game.c draws the scene, on as many cores as there are
-    PPU_SCREEN_PIXELS,    // way 2: the picture is finished
-} PpuWideScreenWay;
-
-PpuWideScreenWay PpuWideScreenDraw(PpuWideScreen *s);
+void PpuWideScreenDraw(PpuWideScreen *s);
 
 typedef struct {
     uint32_t frames;

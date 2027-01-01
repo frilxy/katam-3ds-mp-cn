@@ -20,7 +20,7 @@ This is an unofficial fan project. The game is not included: you need your own c
 
        /3ds/katam/katam.gba
 
-2. Copy `katam.cia` to the SD card and install it with FBI.
+2. Copy `katam.cia` to the SD card and install it with FBI. Or copy the `.3dsx` to `/3ds` and start it from the Homebrew Launcher.
 3. Start it from the HOME Menu. If the game file is missing or wrong, the app says so.
 
 A newer `.cia` installs over the old one. Your saves and settings stay.
@@ -73,6 +73,9 @@ the CPU takes over that Kirby, and its name changes to "CPU". If that was the pl
 
 The game's buttons are the same as on the Game Boy Advance. The Circle Pad works like the D-Pad.
 
+**Settings**, **Buttons** changes them: choose what you want to do, then press the button for it. If that button was already taken, the
+two swap. The Circle Pad always walks, and the app's own menus keep their buttons.
+
 The bottom screen shows a live map; before the first area there is only the door, at the lower right. A hopping frame marks your room and arrows show its exits: white if you
 have been there, orange if not.
 
@@ -99,8 +102,9 @@ menu is open. All three are also buttons of the game, so avoid that combination,
 2. After a crash or a freeze there is nothing to touch: a report is saved by itself.
 3. The reports are on the SD card in `/3ds/katam/diag/`. Send the `.kdg` file with the highest number.
 
-A report holds your button presses, your save, timings and pictures of both screens. It holds no names or
-network addresses. Do not send `link.key` from that folder.
+A report holds your button presses, your save, timings and pictures of both screens. The pictures show the
+nametags of all players, and after a crash in a menu whatever was on the screen, such as the server's address.
+Apart from the pictures it holds no names or network addresses. Do not send `link.key` from that folder.
 
 **Debug link** in Settings sends the logs and reports to a computer in your own network. It is for testing and
 off at first. Start `python3 tools/devlink.py pair` on the computer, switch the link on, and compare the number
