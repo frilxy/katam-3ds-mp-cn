@@ -4,6 +4,7 @@
 #include "../source/ui/ui_tag.h"
 #include "../source/ui/ui_int.h"
 #include "../source/ui/ui_pause.h"
+#include "../source/ui/game_select_cn.h"
 #include "../source/nametag.h"
 #include "../../port/core/paints.h"
 #include <dirent.h>
@@ -1093,6 +1094,48 @@ static void check_over(const char *dir) {
     expect(!ui_list(true).count, "nothing to say, nothing over the map");
 }
 
+// Simulate idle animation above every row. OAM changes must not cause a
+// fallback to English, nor may the translated graphics enter game state.
+static void check_select_tiles(const uint8_t *rom) {
+    static uint8_t v[0x18000], original[sizeof v], expected[sizeof v];
+    uint8_t *obj = v + 0x10000;
+    for (int menu = 0; menu < 3; menu++) {
+        int rows = menu == 1 ? 3 : 4;
+        memcpy(obj, rom + (menu ? 0x767C6C : 0x76754C), 57*32);
+        memcpy(obj + 154*32, rom + (menu ? 0x78A2CC : 0x7840CC), 4*66*32);
+        memcpy(obj + 418*32, rom + 0x7861CC, 84*32);
+        memcpy(original, v, sizeof v);
+        uint16_t oam[512] = {0};
+        oam[0] = 0x4000; oam[1] = 0x8000;
+        for (int i = 0; i < rows; i++) {
+            oam[4+i*4] = 0x4000 + (rows == 3 ? 43 : 27) + i*21;
+            oam[5+i*4] = 0x8020;
+            oam[6+i*4] = 0x3000 + 154 + i*66;
+        }
+        for (int bank = 4; bank <= 6; bank++) {
+            oam[20] = bank == 4 ? 0x200 : 0x400D;
+            oam[21] = 0xC07C; oam[22] = bank*4096 + 418;
+            const uint8_t *out = game_select_cn_tiles(v, oam);
+            expect(out != v && memcmp(out+0x10000, obj, 57*32), "translated menu heading");
+            for (int i = 0; i < rows; i++) {
+                int at = 0x10000 + (154+i*66)*32;
+                expect(memcmp(out+at, v+at, 66*32) != 0, "translated option");
+            }
+            int pop = 0x10000 + 418*32;
+            expect((memcmp(out+pop, v+pop, 84*32) != 0) == (bank != 4), "active player popup");
+            expect(!memcmp(out+pop, v+pop, 32), "popup top left border stays intact");
+            memcpy(expected, out, sizeof v);
+            for (int x = 0; x < 240; x++) {
+                oam[24] = x%128; oam[25] = 0x8000+x; oam[26] = 512;
+                expect(!memcmp(expected, game_select_cn_tiles(v, oam), sizeof v), "foreground cannot change menu text");
+            }
+            expect(!memcmp(original, v, sizeof v), "live VRAM unchanged");
+        }
+        obj[0] ^= 1;
+        expect(game_select_cn_tiles(v, oam) == v, "unrelated screen is untouched");
+    }
+}
+
 int main(int n, char **arg) {
     static uint8_t rom[16 << 20];
     if (n < 3) return 1;
@@ -1109,6 +1152,7 @@ int main(int n, char **arg) {
             for (int x = 0; x < (i ? 320 : 400); x++) dark &= read(i ? UI_TEX_BOTTOM : UI_TEX_TOP, x, y) == 1;
     expect(dark, "black before the look");
     if (!ui_art(f ? &mem : NULL)) return 1;
+    if (mem.rom_size == sizeof rom) check_select_tiles(rom);
     if (n == 15) return tags(arg);
     const bool only_spray = n == 4 && !strcmp(arg[3], "spray");
     printf("art from the ROM: %d\n", ui_art_ready());

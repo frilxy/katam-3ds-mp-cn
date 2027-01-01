@@ -191,6 +191,9 @@ static void EndLine(int y)
         PortDispatchInterrupt(INTR_FLAG_VCOUNT);
 }
 
+// Optional presentation layer. The game and rollback snapshots always see live VRAM.
+extern const uint8_t *game_select_cn_tiles(const uint8_t *, const uint16_t *) __attribute__((weak));
+
 static void RenderFrame(void)
 {
     enum { SKIP, LATER, NOW } draw = SKIP;
@@ -243,6 +246,8 @@ static void RenderFrame(void)
         sImmediate++;
     } else {
         sCaptured++;
+        if (game_select_cn_tiles)
+            sCapture.vram = game_select_cn_tiles(sCapture.vram, sCapture.oam);
         if (sDraw && sDraw(&sCapture, sDrawUser))
             return;
         ppu_capture_fill(&sCapture);
