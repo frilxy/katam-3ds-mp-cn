@@ -14,7 +14,7 @@ static inline void PortWideCorner(int room, int width, int height, int cam_x, in
         least_x = most_x = (width - PORT_VIEW_W) / 2;
     if (most_y < least_y)
         least_y = most_y = height - 40 - PORT_VIEW_H; // no lower than the original: what falls down a pit lies right below
-    if (room == 919)
+    if (room == 919) // the flight to Dark Mind's last form: it has no upper or lower end. SKY_ROOM in ppu_wide_game.c
         least_y = most_y = *y;
     *x = *x < least_x ? least_x : *x > most_x ? most_x : *x;
     *y = *y < least_y ? least_y : *y > most_y ? most_y : *y;

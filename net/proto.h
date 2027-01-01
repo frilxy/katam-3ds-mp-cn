@@ -8,7 +8,6 @@
 
 enum {
     KN_VERSION = 3,
-    KN_DEFAULT_PORT = 27885,
     KN_MAX_DATAGRAM = 1200,
     KN_HEADER_SIZE = 16,
     KN_HELLO_MIN = 128,

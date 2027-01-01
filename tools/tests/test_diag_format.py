@@ -120,6 +120,18 @@ class Format(unittest.TestCase):
             for typ in (diag.CH_RECORDS, diag.CH_BLOB):
                 self.assertTrue(diag.Log(util.FILE_HEADER + util.chunk(typ, body)).problems)
 
+    def test_small_file_cannot_fill_the_memory(self):
+        many = b"\0" + bytes([diag.R_INPUT | 16]) + util.varint(1 << 20)
+        log = diag.Log(util.FILE_HEADER + util.chunk(diag.CH_RECORDS, many) * 40)
+        self.assertLessEqual(len(log.inputs), diag.MAX_INPUTS)
+        self.assertTrue(log.problems)
+
+    def test_words_in_place_of_numbers(self):
+        log = diag.Log(util.FILE_HEADER + util.chunk(diag.CH_REPORT, b"id=1\ntime_us=soon\nframe=-\n")
+                       + util.chunk(diag.CH_END, b"reason=x\ndisk_errors=some\n"))
+        quiet_report(log)
+        self.assertEqual(diag.reported_end(log), 1)
+
     def test_no_control_codes_reach_the_terminal(self):
         text = b"\x1b]0;owned\x07\n\x9b31m"
         body = b"\0" + bytes([diag.R_EVENT]) + b"\0" + bytes([15]) + b"\0\0\x01" + util.varint(len(text)) + text
@@ -169,6 +181,14 @@ class Format(unittest.TestCase):
             for name in set(re.findall(r"threadCreate\((\w+),", text)):
                 body = re.search(r"^static void %s\(void \*\w+\) \{\n(.*?)^\}" % name, text, re.S | re.M).group(1)
                 body = re.sub(r"//[^\n]*", "", body)
+                functions = dict(re.findall(r"^[a-z][^\n;=]*?\b(\w+)\([^\n;]*\) \{[^\n]*\n(.*?)^\}", text, re.S | re.M))
+                called, more = {name}, True
+                while more:
+                    words = set(re.findall(r"\w+", " ".join(functions[f] for f in called)))
+                    more = (words & set(functions)) - called
+                    called |= more
+                if not any("diag_" in functions[f] for f in called):
+                    continue
                 checked += 1
                 self.assertRegex(body, r"diag_thread_done\(\);\s*\Z", "%s: %s" % (path.name, name))
                 self.assertNotRegex(body, r"\breturn\b", "%s: %s" % (path.name, name))
@@ -251,6 +271,20 @@ class Findings(unittest.TestCase):
         self.assertEqual(log.reports[0]["automatic"], "1")
         # 100 ms each of drawing and network passed before the first frame
         self.assertLess(log.frames[0].t.get("draw", 0) + log.frames[0].t.get("net", 0), 50000)
+
+    def test_wifi(self):
+        def bars(*rows):
+            out, last = b"\0", 0
+            for t, a, b in rows:
+                out += bytes([diag.R_EVENT]) + util.zigzag(t - last) + bytes([diag.EVENTS.index("WIFI")]) + util.zigzag(a) + util.zigzag(b) + b"\0"
+                last = t
+            log = diag.Log(util.FILE_HEADER + util.chunk(diag.CH_RECORDS, out))
+            return [f.title for f in diag.analyse(log) if "Wi-Fi" in f.title], [diag.event_line(e) for e in log.events]
+        # the app logs the bars before and after; a single frame with 0 is a bad reading
+        self.assertEqual(bars((0, -1, 3), (5000000, 3, 0), (5016000, 0, 3)), (
+            [], ["Wi-Fi 3 of 3 bars, at the start", "Wi-Fi lost, before 3", "Wi-Fi 3 of 3 bars, before 0"]))
+        self.assertEqual(bars((0, -1, 3), (5000000, 3, 0), (9000000, 0, 2))[0], ["Wi-Fi was lost 1 times, first at 0:05.00"])
+        self.assertEqual(bars((0, -1, 0), (5000000, 0, 3))[0], [])       # off until then
 
     def hand_made(self, rows, header=b"kind=game\n", events=b""):
         data = util.FILE_HEADER + util.chunk(diag.CH_HEADER, header)

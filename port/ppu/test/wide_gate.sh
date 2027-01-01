@@ -76,6 +76,7 @@ for p in $recordings bosses last; do add "follow_$p" "$screens '$rules/wide_foll
 run
 if [ -n "$full" ]; then
     add fuzz "cd ..; sh test/wide_fuzz.sh"
+    add fuzz_screens "cd ..; sh test/screens_fuzz.sh"
     for p in random doors; do add "scan_$p" "SCAN=1 node wide_tour.js '$out/$p.bin' 6000"; done
     run
     for i in 0 1 2; do add "learn_$i" "node wide_alive.js learn '$out/l$i.json' $i 3"; add "walk_$i" "node wide_alive.js rooms '$out/r$i.json' $i 3"; done

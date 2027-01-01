@@ -359,9 +359,11 @@ class Files(unittest.TestCase):
 
     def test_sizes(self):
         for size in (0, devlink.MAX_FILE + 1, 0xFFFFFFFF):
-            _, c = paired()
-            with self.assertRaises(devlink.Refused):
-                c.offer(size)
+            link, c = paired()
+            self.assertEqual(c.offer(size), [(devlink.RESULT, struct.pack("<IB", 7, 2))])
+            self.assertEqual(self.outside(link, c), [])
+            c.send(devlink.DATA, struct.pack("<II", 7, 0) + b"x")       # changes nothing
+            self.assertEqual(list(link.logs.glob("console-*/*")), [])
         link, c = paired(total=1000)
         self.assertEqual(c.offer(2000), [])
         self.assertIn("no room", link.said[-1])
@@ -556,6 +558,7 @@ class Computer:
         return ["".join(s.split()[:2]) for s in self.link.said if "Press A" in s]
 
 
+@util.real_time
 class WithProgram(unittest.TestCase):
     """The C library against the real server, over loopback."""
 
@@ -782,6 +785,15 @@ class WithProgram(unittest.TestCase):
         self.console(12)
         self.assertGreaterEqual(proxy.broken, 3)
         self.check_report()
+
+    def test_empty_file_does_not_block_the_others(self):
+        """A power cut right after a file was made leaves it without a byte."""
+        self.pair()
+        for ext in (".kdg", ".run"):
+            (self.dir / ("00001-game-0badcafe" + ext)).touch()
+        self.console(12)
+        self.check_report()
+        self.assertTrue((self.dir / "00001-game-0badcafe.snt").exists())
 
     def check_report(self):
         got = {p.name: p for p in self.link.files}

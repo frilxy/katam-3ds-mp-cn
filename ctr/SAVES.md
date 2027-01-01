@@ -22,6 +22,7 @@ A save is a cartridge image of 32,768 bytes with one game, in its first file. Th
 stands what the list says about it: name, order, date, players, where it came from, and a checksum. So a save and its name
 are written at once. That part is taken off before the image goes to the game or over the network.
 
+- The list shows the 200 saves played last. Older ones stay on the card and come back when others are deleted.
 - The order in the list is a counter. The console's clock only gives the date.
 - A new save gets its file when the game first saves, not before: looking into the menu and going back leaves nothing.
 - Going to ERASE A FILE in the game empties a save. It stays in the list with 0%, under its name.

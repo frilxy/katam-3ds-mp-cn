@@ -171,11 +171,34 @@ static void settings(UiView *v, const UiState *s) {
     begin(v, UI_ROWS, UI_ICON_SETTINGS, "设置");
     row(v, "昵称", cfg->tag[0] ? cfg->tag : "未设置");
     row(v, "画面尺寸", picture_name[cfg->picture]);
+    row(v, "按键设置", "");
     row(v, "调试", cfg->mac_link ? "开" : "关");
     row(v, "速度测试", "");
     row(v, "制作人员", "");
-    row(v, "返回", "");
+    button(v, 0, 'B', "返回", false);
     SET(help, "%s", s->version ? s->version : "");
+}
+
+static const char sign[] = "ABES><^vRLXY\0\0Zz"; // of the 3DS buttons, by the number of their bit
+
+static void buttons(UiView *v, const Menu *m, const Config *cfg) {
+    static const char *const action[GAME_BUTTONS] = {
+        "跳跃", "吸入／攻击", "丢弃能力", "暂停", "向右", "向左", "向上", "向下", "呼叫伙伴", "传送之星"
+    };
+    begin(v, UI_ROWS, UI_ICON_SETTINGS, "按键设置");
+    for (int i = m->first; i < GAME_BUTTONS && v->rows < MENU_LIST_ROWS; i++) {
+        const int which = buttons_in_row(i);
+        row(v, action[which], "");
+        v->row[v->rows - 1].key = m->choosing && i == m->cursor ? '?' : sign[cfg->button[which]];
+    }
+    v->first = m->first, v->total = GAME_BUTTONS;
+    if (m->choosing) {
+        SET(text, "请按下要使用的按键。\n触摸下屏可取消。");
+        button(v, 0, 0, "取消", false);
+        return;
+    }
+    button(v, 0, 'X', "恢复默认", buttons_are_default(cfg->button));
+    button(v, 1, 'B', "返回", false);
 }
 
 // Whose work this is built on. Also in romfs/about.txt.
@@ -284,6 +307,7 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     case SCR_CONNECTING: connecting(v, m, s->cfg); break;
     case SCR_LOBBY: case SCR_ROOM: lobby(v, m, s); cursor = 0; break;
     case SCR_SETTINGS: settings(v, s); break;
+    case SCR_BUTTONS: buttons(v, m, s->cfg); cursor -= m->first; break;
     case SCR_LINK: debug_link(v, s); break;
     case SCR_FORGET:
         begin(v, UI_ASK, UI_ICON_SETTINGS, "调试");
@@ -380,10 +404,10 @@ void ui_players(UiView *v, const NifLobby *l, uint8_t cpu_mask, int ping_ms, con
     if (alert) SET(alert, "%s", alert);
 }
 
-void ui_room(UiView *v, const NifLobby *l, const char *alert) {
+void ui_room(UiView *v, const NifLobby *l, int back, const char *alert) {
     begin(v, UI_PLAY, UI_ICON_ONLINE, "");
     players(v, l, 0, -1, true);
-    button(v, 0, 'B', "返回", false);
+    button(v, 0, sign[back], "返回", false);
     if (alert) SET(alert, "%s", alert);
 }
 
@@ -392,6 +416,7 @@ unsigned ui_keys(const UiView *v, int tapped, Menu *m) {
         if (tapped == UI_BUTTON) m->ask_cursor = 0;
         return tapped == UI_BUTTON ? MK_A : tapped == UI_BUTTON + 1 || tapped == UI_BESIDE ? MK_B : 0;
     }
+    if (m->choosing && v->kind == UI_ROWS) return tapped == UI_NOTHING ? 0 : MK_TAP; // any tap cancels
     if (tapped >= UI_BUTTON && tapped < UI_BUTTON + UI_BUTTONS) {
         char key = v->button[tapped - UI_BUTTON].key;
         return key == 'A' ? MK_A : key == 'B' ? MK_B : key == 'S' ? MK_START : key == 'X' ? MK_X : key == 'E' ? MK_SELECT : 0;
@@ -402,7 +427,7 @@ unsigned ui_keys(const UiView *v, int tapped, Menu *m) {
         return MK_TAP;
     }
     if (m->screen == SCR_SAVES) return MK_A;
-    m->cursor = tapped - UI_ROW;
+    m->cursor = tapped - UI_ROW + (m->screen == SCR_BUTTONS ? m->first : 0);
     m->near_chosen = true;
     return MK_A;
 }

@@ -1,6 +1,6 @@
 // On an Old 3DS: a log, on the SD card, of the steps of the start that could fail, and a page that needs nothing but the system.
 // The log is /3ds/katam/old3ds.txt, that of the run before old3ds-before.txt. Each line is on the card before the
-// call returns, so the last one tells where the program froze. On a New 3DS none of this is ever called.
+// call returns, so the last one tells where the program froze. On a New 3DS the log does nothing.
 #pragma once
 #include <3ds.h>
 

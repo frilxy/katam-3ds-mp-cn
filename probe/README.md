@@ -1,7 +1,8 @@
 # Hardware probe
 
-A small app that checks whether a New 3DS can hold the GBA memory map at its original
-addresses, and measures what the port depends on: memory speed, CPU cores, snapshot cost.
+The memory map of the game (`gbamap`), which the app uses, and the small app that first tested it. The
+test app is not part of the game: it checks whether a New 3DS can hold the GBA memory map at its original
+addresses, and measures memory speed, CPU cores and snapshot cost.
 
 ```
 make -C probe          # build/probe/probe.cia and build/probe/probe.3dsx
@@ -51,20 +52,21 @@ To remove it: System Settings > Data Management > Nintendo 3DS > Software, or FB
 ## What is proven where
 
 "Emulator" is Azahar 2127.1.1 in New 3DS mode. An emulator result is not a hardware result.
+"Yes, in the game" was seen in logs of the game on a New 2DS XL, not with the probe.
 
 | Question | Emulator | Console |
 |---|---|---|
-| All 8 regions map at the original addresses; every word reads back | yes | open |
-| 64 copies of EWRAM, 512 of IWRAM and 2 of the upper VRAM show the same memory, every page | yes; caches are not modelled | open |
+| All 8 regions map at the original addresses; every word reads back | yes | yes, in the game |
+| 64 copies of EWRAM, 512 of IWRAM and 2 of the upper VRAM show the same memory, every page | yes; caches are not modelled | yes, in the game, for the copies it checks at the start |
 | Mapping up to 1 MB of copies in one call (not used by the game) | refused | open; the probe tries it last |
 | Memory the kernel uses for the page tables of the copies | not modelled | open; the probe reports it |
-| A page at address 0 | accepted | open; not documented |
+| A page at address 0 | accepted | yes, in the game |
 | Nothing else occupies 02000000-0A000000 at launch | yes | open |
 | Memory stays intact with GPU, sound, sockets and a second thread running | yes | open |
 | Unmaps cleanly, maps and unmaps 50 times, exits with START | yes | open |
 | ROM can be made read-only after loading | accepted; not tested with a write | open |
-| `.cia` installs and starts in 124 MB mode | yes | open |
-| UDP to a server | yes, on loopback | open |
+| `.cia` installs and starts in 124 MB mode | yes | yes, in the game |
+| UDP to a server | yes, on loopback | yes, in the game |
 | Mapped memory is cached and as fast as heap | no: timing is not modelled | open |
 | 804 MHz and L2 are on | no: the call is not implemented | open |
 | Cores 1, 2, 3 | threads run, but it cannot report which core | open |
@@ -96,7 +98,7 @@ Define `__ctru_heap_size` or `__ctru_linear_heap_size` to change that.
   documented. All 512 copies of IWRAM cost 15 of these, the last copy alone would cost 1.
 - One call maps one copy, 583 calls in all, and Luma flushes the caches in each. So there is a time
   limit: the first megabyte of each range and its last copy are always tried, then the rest of EWRAM
-  and the rest of IWRAM while less than 100 ms have passed since the mapping began.
+  and the rest of IWRAM while less than 100 ms have passed since the mapping began (1.5 s on an Old 3DS).
 - `GBAMAP_BIG_CALLS` maps what is there already again as a whole, up to 1 MB: about 47 calls. Azahar
   refuses this, so it is only an experiment in the probe.
 - What is missing, refused or left out for time, is named in `gbamap_warning()`; the game still starts.
@@ -172,7 +174,7 @@ tools/azahar.sh -r 3ds/katam/probe.txt -u END build/probe/probe.cia
 tools/azahar.sh -r 3ds/katam/probe.txt -u LEFT: -i probe/test_input.txt build/probe/probe.cia
 ```
 
-- At most two instances run, each with its own data folder. Further starts wait.
+- At most two instances run, each with its own data folder. Further starts wait. `AZAHAR_PAIR=2` uses a second pair.
 - To test sockets, run `tools/udp_echo.py 27990 60` and put a file containing `echo=127.0.0.1:27990`
   on the emulated card with `-p FILE:3ds/katam/probe.cfg`.
 - All emulator data stays in `build/azahar/`, enforced by the sandbox profile `tools/azahar.sb`.

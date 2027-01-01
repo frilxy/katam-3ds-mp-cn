@@ -1,10 +1,10 @@
 #!/bin/sh
 # Random screens and random fillings, drawn by the painters here and by those of version 9: every pixel must be
 # the same, whatever changed in the video memory before. About a minute.
-#   sh port/ppu/test/screens_fuzz.sh [pictures]
+#   sh port/ppu/test/screens_fuzz.sh [pictures]      SEED=n: other random numbers
 set -e
 cd "$(dirname "$0")/.."
-D=../../build/ppu/fuzz OLD=32124aa0
+D=../../build/ppu/fuzz_screens.$$ OLD=32124aa0 # a folder for each run, so that two at once do not disturb each other
 O="-std=gnu11 -DPPU_FORMAT=1 -I. -O1 -g -fwrapv -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize=shift -fno-sanitize-recover=all"
 mkdir -p $D
 trap 'rm -r "$D"' EXIT
@@ -18,5 +18,6 @@ clang $O -UPPU_FORMAT -DPPU_FORMAT=2 -c ppu_screen.c -o $D/texture.o # the colou
 clang $O -DTEXTURE_COLOURS test/screens_fuzz.c $D/old.o $D/texture.o -o $D/texture
 python3 test/screens_fuzz_fill.py ppu_wide_screens.c $D/old_wide_screens.c > $D/fill.c
 clang $O $D/fill.c -o $D/fill
-$D/screens "${1:-100000}" 1 & $D/texture "${1:-100000}" 2 && wait $!
+S=${SEED:-1}
+$D/screens "${1:-100000}" "$S" & $D/texture "${1:-100000}" $((S + 1)) && wait $! || exit 1
 $D/fill

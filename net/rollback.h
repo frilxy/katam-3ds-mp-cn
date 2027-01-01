@@ -223,10 +223,6 @@ int kn_rb_must_wait(const kn_rollback *rb);
 /* Replays done by the last kn_rb_run; 0 if it did not roll back. */
 uint32_t kn_rb_last_depth(const kn_rollback *rb);
 
-/* Replays the next kn_rb_run will do, given what has arrived so far. Exact as
- * long as nothing more arrives: ask before deciding what to draw. */
-uint32_t kn_rb_pending(const kn_rollback *rb);
-
 /* Replays a recorded trace on a fresh session: call for every event in order.
  * Events that are results (ROLLBACK, HASH, DESYNC) are skipped; compare them
  * with what this session's own trace reports. Returns 0, or -1 if the event

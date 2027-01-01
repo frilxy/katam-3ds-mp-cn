@@ -81,7 +81,7 @@ class Direct:
         self.server = server                # where the game's packets go; None: to whoever sent last
         self.console = server
         self.token = os.urandom(3)
-        self.tids, self.seen = [], {}       # requests on their way; which outside address each server saw
+        self.tids, self.seen = [], {}       # requests on their way; which outside address each server saw this time
         self.address = self.peer = self.peer_token = None
         self.heard = self.connected = False
         self.last_in = 0.0
@@ -111,6 +111,7 @@ class Direct:
         now = self.clock()
         if not self.connected and now >= self.next_stun:
             self.next_stun = now + (STUN_EVERY if self.address else 1.0)
+            self.seen = {}                  # an answer from before may be about an older address
             for server in self.stun:
                 tid = os.urandom(12)
                 self.tids = self.tids[-30:] + [tid]
@@ -147,8 +148,7 @@ class Direct:
             found = stun_answer(data, self.tids)
             if found:
                 self.seen[addr] = found
-                if len(set(self.seen.values())) > 1 and not self.told_strict and len({v[1] for v in self.seen.values()}) > 1 \
-                        and found != self.address:
+                if len({port for _, port in self.seen.values()}) > 1 and not self.told_strict:
                     self.told_strict = True
                     self.say("Your router may not allow this.")
                 if found != self.address and (not self.address or addr == self.first):
@@ -162,7 +162,7 @@ class Direct:
         elif not ipaddress.ip_address(addr[0]).is_private:
             return
         else:
-            if self.console != addr:
+            if not self.console:            # later ones: a new socket of the 3DS, or katam_check.py
                 self.say("A 3DS is connected.")
             self.console = addr
         if self.connected:
@@ -209,6 +209,8 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=GAME_PORT, help="the server's port (default %(default)s)")
     parser.add_argument("--stun", action="append", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if not 1 <= args.port <= 65535:
+        parser.error("--port needs a number from 1 to 65535")
     host = args.side == "host"
     outside, game = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
     try:

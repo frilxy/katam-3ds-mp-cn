@@ -24,6 +24,8 @@
 // Parts between HEAP_END and REST_END that the game writes only at a door, when a tile of a room changes or in the demo: each
 // has a number as video memory has, and a snapshot leaves out those with equal numbers. All borders are multiples of 32, so a
 // part may be a little smaller than its array: what is cut off is copied always.
+// Nothing checks these while a game runs, as LookAtVram() does for video memory. A store that no wrapper below sees leaves an old
+// map behind after a rollback, on one console only. So after a change of the game's code: make -C port/core/tests lean.
 #define PARTS 7
 static const struct { u32 from, to; } kPart[PARTS] = {
     { 0x02024EE0, 0x02026D40 }, // gUnk_02024ED0: what is solid, of 4 rooms

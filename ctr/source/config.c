@@ -6,6 +6,7 @@ void config_defaults(Config *c) {
     memset(c, 0, sizeof *c);
     c->picture = CONFIG_PICTURE;
     c->late_input = true;
+    buttons_defaults(c->button);
 }
 
 static void flag(bool *out, const char *v) {
@@ -19,7 +20,7 @@ void config_parse(Config *c, const char *text, size_t len) {
     while (text < end) {
         const char *nl = memchr(text, '\n', (size_t)(end - text));
         size_t n = (size_t)((nl ? nl : end) - text);
-        char line[64];
+        char line[8 + BUTTONS_TEXT_MAX];
         if (n && text[n - 1] == '\r') n--; // edited on a PC
         if (n < sizeof line && !memchr(text, 0, n)) {
             memcpy(line, text, n);
@@ -33,6 +34,7 @@ void config_parse(Config *c, const char *text, size_t len) {
                 if (!strcmp(line, "picture")) picture_parse(&c->picture, v);
                 if (!strcmp(line, "late_input")) flag(&c->late_input, v);
                 if (!strcmp(line, "mac_link")) flag(&c->mac_link, v);
+                if (!strcmp(line, "buttons")) buttons_parse(c->button, v);
             }
         }
         text = nl ? nl + 1 : end;
@@ -40,6 +42,8 @@ void config_parse(Config *c, const char *text, size_t len) {
 }
 
 size_t config_format(const Config *c, char out[CONFIG_TEXT_MAX]) {
-    return (size_t)snprintf(out, CONFIG_TEXT_MAX, "nametag=%s\nserver=%s\npicture=%s\nlate_input=%d\nmac_link=%d\n", c->tag,
-                            c->server, picture_key[c->picture], c->late_input, c->mac_link);
+    char buttons[BUTTONS_TEXT_MAX];
+    buttons_format(c->button, buttons);
+    return (size_t)snprintf(out, CONFIG_TEXT_MAX, "nametag=%s\nserver=%s\npicture=%s\nlate_input=%d\nmac_link=%d\nbuttons=%s\n", c->tag,
+                            c->server, picture_key[c->picture], c->late_input, c->mac_link, buttons);
 }

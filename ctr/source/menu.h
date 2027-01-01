@@ -8,10 +8,10 @@
 typedef enum { SCR_MAIN, SCR_MULTI, SCR_ONLINE, SCR_LOCAL, SCR_NEAR, // SCR_NEAR: the games nearby
                SCR_CONNECTING, SCR_LOBBY, SCR_SETTINGS, SCR_LINK, SCR_FORGET, SCR_SAVES, SCR_SAVE_EDIT, SCR_MESSAGE, SCR_GAME,
                SCR_ROOM, // the collection room, from the lobby. The menu is not asked while it is open
-               SCR_CREDITS } Screen;
+               SCR_CREDITS, SCR_BUTTONS } Screen;
 
 enum { MK_UP = 1, MK_DOWN = 2, MK_A = 4, MK_B = 8, MK_START = 16, // newly pressed
-       MK_TAP = 32, // a tap has just moved the choice in the list of saves
+       MK_TAP = 32, // a tap has just moved the choice in the list of saves, or ended the choosing of a button
        MK_X = 64, MK_SELECT = 512, MK_LEFT = 128, MK_RIGHT = 256 }; // left and right: between Yes and No
 
 enum { // actions, may be combined; carry out in this order
@@ -54,7 +54,7 @@ typedef struct {
     // The list of saves: its first row is a new one
     const SaveList *list; // NULL = not known yet
     SavesFor saves_for;
-    int first, list_row; // the row at the top of the page; the one that led to the page about it
+    int first, list_row; // the row at the top of the page, also on SCR_BUTTONS; the one that led to the page about it
     int save_id;    // the chosen one, for playing; 0 = none, SAVE_NEW
     SaveEntry save;  // what the list says about it
     int save_edit;  // the one that page is about
@@ -68,6 +68,9 @@ typedef struct {
     bool host;      // this player starts, and has the save that is played. Set it before each menu_update()
     bool room;      // the collection room can be opened. Set it as well
     bool guests;    // others are in the lobby. Set it as well
+    // SCR_BUTTONS
+    bool choosing;    // the next button pressed is for the chosen row
+    uint32_t pressed; // 3DS buttons newly pressed, only looked at then. Set it as well
 } Menu;
 
 void menu_init(Menu *m);

@@ -118,8 +118,6 @@ const char *nif_notice(void); // something the player should know that ends noth
 // (with APP_NO_VIDEO | APP_NO_AUDIO), then run the new frame with `flags`.
 // Returns false without running it if the rollback limit is reached.
 bool nif_advance(uint16_t local_keys, uint32_t flags, const NifGame *game);
-// Between nif_poll() and nif_advance(): how many frames that nif_advance() will replay before the new one. Exact.
-int nif_replay_due(void);
 // Between nif_poll() and nif_advance(): nif_advance() would run no frame, because the others' inputs are missing.
 // Asking costs nothing and counts nothing, so a caller may poll and ask again within the same refresh.
 bool nif_must_wait(void);

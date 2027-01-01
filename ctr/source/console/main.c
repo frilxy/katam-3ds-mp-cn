@@ -57,6 +57,8 @@ _Static_assert(KEY_A == 1 && KEY_B == 2 && KEY_SELECT == 4 && KEY_START == 8 && 
                    (u32)KEY_CPAD_RIGHT == 1u << 28 && (u32)KEY_CPAD_LEFT == 1u << 29 && (u32)KEY_CPAD_UP == 1u << 30 &&
                    (u32)KEY_CPAD_DOWN == 1u << 31,
                "keys_to_gba() relies on this order");
+_Static_assert(BUTTONS_ALL == (0x3FF | KEY_X | KEY_Y | KEY_ZL | KEY_ZR) && KEY_X == 0x400 && KEY_Y == 0x800 && KEY_ZL == 0x4000 && KEY_ZR == 0x8000,
+               "so do the names in buttons.c");
 
 #define DIR "sdmc:/3ds/katam"
 #define ROM_PATH DIR "/katam.gba"
@@ -622,6 +624,8 @@ static void begin_read(void) {
     }
     memset(begin.data, 0xFF, KATAM_SAVE_SIZE);
     if (begin.chosen != SAVE_NEW) r = savelist_load(SAVE_DIR, begin.chosen, begin.data);
+    // Its number is only free if the whole list was read, and the first write replaces whatever has that number.
+    else if (looked->unreadable || !begin.save.id) r = SAVE_NOT_READ;
     if (r == SAVE_DONE && begin.online && !save_for_session(begin.data)) r = SAVE_IS_DAMAGED;
     begin.trouble = r == SAVE_DONE ? NULL : r == SAVE_IS_DAMAGED ? "此存档已损坏。" : r == SAVE_NOT_READ
                   ? "无法读取存档，请检查 SD 卡。" : "无法写入 SD 卡，请检查剩余空间。";
@@ -735,7 +739,7 @@ static bool rom_wait(bool black) {
 // --- Diagnostics --------------------------------------------------------------
 
 // The real game can also say which part of the state a hash belongs to.
-#define HASH_PARTS 12
+#define HASH_PARTS APP_HASH_PARTS
 extern uint64_t KatamStateHash(uint32_t *regions) __attribute__((weak));
 extern const char *const gKatamHashRegionNames[HASH_PARTS] __attribute__((weak));
 
@@ -1090,7 +1094,7 @@ static void draw_play_bottom(const MapInput *touch, float black) {
     static UiView v;
     static bool faded;
     if (g.room) {
-        ui_room(&v, &g.lobby, current_notice());
+        ui_room(&v, &g.lobby, cfg.button[1], current_notice());
     } else if (g.asking) {
         const UiOver o = over_now();
         ui_leave(&v, &o);
@@ -1187,7 +1191,7 @@ static uint16_t read_buttons(void) {
         g.header_age = 0;
     }
     g.swallowed &= input_held();
-    return keys_to_gba(seen & ~g.swallowed);
+    return keys_to_gba(keys_chosen(seen & ~g.swallowed, cfg.button));
 }
 
 // The question by buttons, while the game is paused. Online it goes on and they are the Kirby's.
@@ -1851,6 +1855,7 @@ static bool menu_frame(void) {
     tapped = 0;
     LinkAnswer answer = link_question(&pairing, link_number(), platform_ms(), k | (on_question ? tap : 0));
     if (answer == LINK_YES || answer == LINK_NO) link_answer(pairing.number, answer == LINK_YES), menu_sound_play(answer == LINK_YES ? MENU_OK : MENU_BACK);
+    menu.pressed = answer != LINK_NO_QUESTION ? 0 : d & BUTTONS_ALL;
     if (answer != LINK_NO_QUESTION) k = 0;
     else if (!on_question && tapped_on == menu.screen) k |= tap;
     unsigned a = 0;
@@ -1992,7 +1997,7 @@ int main(void) {
 
     static const uint8_t build[16] = BUILD_ID;
 #ifdef CN_TEST
-    int n = snprintf(version, sizeof version, "0.13.0 CN RC6");
+    int n = snprintf(version, sizeof version, "0.14.1 CN RC1");
 #else
     int n = app_is_stub ? snprintf(version, sizeof version, "Test pattern") : snprintf(version, sizeof version, "%s", APP_VERSION ? "版本 " APP_VERSION_TEXT : "Test version");
 #endif

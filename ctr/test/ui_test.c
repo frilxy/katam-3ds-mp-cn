@@ -372,10 +372,10 @@ static void check_button(int x, int y, int w, int h, const char *label, const ch
 // The letter on the sign of a button is exactly in the middle of the ring, by the pixels that are visible: half a pixel
 // is seen at this size. The ring and its field are the same from all sides.
 static void check_keys(void) {
-    static const char *const name[KEYS] = {"sign A", "sign B", "sign X", "sign START", "sign SELECT"};
+    static const char *const name[KEYS] = {"sign A", "sign B", "sign X", "sign START", "sign SELECT", "sign Y", "sign L", "sign R", "sign ZL", "sign ZR", "sign up", "sign down", "sign left", "sign right"};
     for (int k = 0; k < KEYS; k++) {
         const Pic *p = &art.key[k];
-        expect(p->w == (k == KEY_START ? START_W : k == KEY_SELECT ? SELECT_W : KEY_W) && p->h == KEY_H, name[k]);
+        expect(p->w == (k == KEY_START ? START_W : k == KEY_SELECT ? SELECT_W : k == KEY_L || k == KEY_R ? SHOULDER_W : k == KEY_ZL || k == KEY_ZR ? Z_W : KEY_W) && p->h == KEY_H, name[k]);
         Seen s = {999, 999, -1, -1};
         for (int y = 0; y < p->h; y++) {
             int from = 0, to = p->w - 1; // inside the ring
@@ -397,6 +397,13 @@ static void check_keys(void) {
         expect(s.x1 > 0 && s.x0 + s.x1 == p->w - 1 && s.y0 + s.y1 == p->h - 1, name[k]);
         expect(s.x0 >= 3 && s.y0 == 4, name[k]); // room for the edge, and all letters of one height
     }
+    for (int y = 0; y < KEY_H; y++) // one arrow, turned
+        for (int x = 0; x < KEY_W; x++) {
+            const int c = art.key[KEY_UP].px[y * KEY_W + x], m = KEY_W - 1;
+            expect(art.key[KEY_DOWN].px[(m - y) * KEY_W + x] == c && art.key[KEY_LEFT].px[x * KEY_W + y] == c && art.key[KEY_RIGHT].px[x * KEY_W + m - y] == c, name[KEY_UP]);
+        }
+    for (int k = 0; k < KEYS; k++)
+        for (int o = 0; o < k; o++) expect(art.key[k].w != art.key[o].w || memcmp(art.key[k].px, art.key[o].px, (size_t)(art.key[k].w * KEY_H)), name[k]);
     expect(art.key_pal[0][KEY_WHITE] == 0x7FFF && art.key_pal[1][KEY_WHITE] != 0x7FFF, "a sign that is grey");
 }
 
@@ -513,8 +520,10 @@ static void check_row(int i, const char *name) {
         return;
     }
     uint16_t field = read(UI_TEX_BOTTOM, 66, y + 4);
-    int box = RIGHT - 12, last = 0, top = 99, end = 0;
-    for (int x = 68; x < RIGHT - 12 && box == RIGHT - 12; x++) { // the edge of the value: a column in one colour
+    const bool sign = view.row[i].key && view.row[i].key != '?';
+    const int most = sign ? RIGHT - 12 - 72 : RIGHT - 12;
+    int box = most, last = 0, top = 99, end = 0;
+    for (int x = 68; x < most && box == most; x++) { // the edge of the value: a column in one colour
         uint16_t c = read(UI_TEX_BOTTOM, x, y + 4);
         bool edge = c != field;
         for (int k = 4; k < 20; k++) edge &= read(UI_TEX_BOTTOM, x, y + k) == c;
@@ -529,11 +538,23 @@ static void check_row(int i, const char *name) {
         if (!label_end) label_top = top, label_end = end;
         expect(top == label_top && end == label_end && abs(top + end - 23) <= 1, "labels of one height, in the middle of the bar");
     }
+    if (sign) { // in the middle of the field that the other pages have there
+        Seen s = {999, 999, -1, -1};
+        for (int k = 1; k < 23; k++)
+            for (int x = most; x < RIGHT - 12; x++) {
+                if (k < 3 || k > 20 || read(UI_TEX_BOTTOM, x, y + k) == field) continue;
+                if (x < s.x0) s.x0 = x;
+                if (x > s.x1) s.x1 = x;
+                if (y + k < s.y0) s.y0 = y + k;
+                if (y + k > s.y1) s.y1 = y + k;
+            }
+        expect(s.x1 > 0 && near(s.x0 + s.x1, 2 * most + 71) && s.y0 == y + 4 && s.y1 == y + 19, "the sign of a button in a row");
+    }
     if (view.row[i].value[0]) { // the fields of a page are one column
         if (value_x && value_x != box) expect(false, "values in one column");
         value_x = box;
     }
-    expect(last > 68 && last < box - 3 && (box < RIGHT - 12) == (view.row[i].value[0] != 0), name);
+    expect(last > 68 && last < box - 3 && (box < most) == (view.row[i].value[0] || view.row[i].key == '?'), name);
     expect(y >= SPACE && y + 24 <= free_h() - SPACE, name);
 }
 
@@ -1207,7 +1228,27 @@ int main(int n, char **arg) {
     }
     m.list = NULL, m.save_id = 0;
     m.screen = SCR_SETTINGS; m.cursor = 1; SHOT("07_settings");
-    m.cursor = 4; SHOT("07b_settings_credits");
+    m.cursor = 5; SHOT("07b_settings_credits");
+    m.screen = SCR_BUTTONS, m.first = m.cursor = 0; SHOT("07d_buttons");
+    expect(view.rows == 6 && view.total == GAME_BUTTONS && view.button[0].dim, "the list of buttons");
+    ui_dragged();
+    expect(tap(150, 180, 150, 180 - 2 * PITCH) == UI_NOTHING && ui_dragged() == 2, "the list of buttons, dragged");
+    menu_scroll(&m, 4), ui_from_menu(&view, &m, &s), run(2);
+    expect(m.first == 4 && ui_keys(&view, tap(150, row_y(3) + 12, 150, row_y(3) + 12), &m) == MK_A && m.cursor == 7, "a tap means the row that is shown there");
+    buttons_choose(cfg.button, 0, 2), buttons_choose(cfg.button, 9, 1u << 14), m.cursor = 9; SHOT("07e_buttons_end");
+    expect(!view.button[0].dim, "something to reset");
+    m.choosing = true; SHOT("07f_buttons_choosing");
+    expect(ui_keys(&view, tap(160, 210, 160, 210), &m) == MK_TAP && ui_keys(&view, UI_ROW + 1, &m) == MK_TAP && ui_keys(&view, UI_NOTHING, &m) == 0 && m.cursor == 9, "a tap cancels");
+    m.choosing = false;
+    for (int from = 0; from < 2; from++) { // every button there is, 14 of them in lists of ten
+        static const uint8_t all[2][GAME_BUTTONS] = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, {10, 11, 14, 15, 0, 1, 2, 3, 4, 5}};
+        memcpy(cfg.button, all[from], sizeof cfg.button);
+        for (m.first = 0; m.first <= 4; m.first += 4) m.cursor = m.first, ui_from_menu(&view, &m, &s), run(20), save(arg[2], from ? m.first ? "07h_buttons_new_end" : "07g_buttons_new" : "07i_buttons_old"), check_looks("the signs");
+    }
+    m.first = 4, m.cursor = 9, m.choosing = true;
+    s.number = 1, ui_from_menu(&view, &m, &s);
+    expect(ui_keys(&view, UI_BUTTON, &m) == MK_A, "the question of the link is answered all the same");
+    s.number = -1, m.choosing = false, m.first = 0, buttons_defaults(cfg.button);
     m.screen = SCR_CREDITS; m.cursor = 0; SHOT("07c_credits");
     m.screen = SCR_LINK; m.cursor = 0; SHOT("08_link");
     expect(!strcmp(view.text, "已连接到电脑。"), "connected");
@@ -1302,11 +1343,11 @@ int main(int n, char **arg) {
         Menu all;
         Config long_ = cfg;
         const UiState at = {&long_, &lobby, NIF_LOBBY, -1, false, "The computer doesn't know this console. Forget it here and pair again.", "Version 63.63.15, build 1a2b3c4d", NULL, NULL};
-        static const Screen page_of[] = {SCR_MAIN, SCR_MULTI, SCR_LOCAL, SCR_ONLINE, SCR_SETTINGS, SCR_LINK, SCR_CONNECTING, SCR_FORGET, SCR_CREDITS};
+        static const Screen page_of[] = {SCR_MAIN, SCR_MULTI, SCR_LOCAL, SCR_ONLINE, SCR_SETTINGS, SCR_LINK, SCR_CONNECTING, SCR_FORGET, SCR_CREDITS, SCR_BUTTONS};
         strcpy(long_.tag, "WWWWWWWWWWWW"), strcpy(long_.server, pic ? "255.255.255.255:65535" : ""), long_.picture = (PictureSize)pic;
         for (size_t i = 0; i < sizeof page_of / sizeof *page_of; i++) {
             menu_init(&all), all.screen = page_of[i];
-            for (int n_rows = menu_rows(&all, &long_); all.cursor < (n_rows ? n_rows : 1); all.cursor++) ui_from_menu(&view, &all, &at), run(1), check_texts(view.title);
+            for (int n_rows = menu_rows(&all, &long_); all.cursor < (n_rows ? n_rows : 1); all.cursor++) all.first = all.cursor >= MENU_LIST_ROWS ? all.cursor - MENU_LIST_ROWS + 1 : 0, ui_from_menu(&view, &all, &at), run(1), check_texts(view.title);
         }
     }
     // Rows of any number and length, also in the lobby. -1: none is chosen.

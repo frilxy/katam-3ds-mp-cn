@@ -283,6 +283,7 @@ for fn, what in (("one_timer", "timer start + stop"), ("one_count", "counter"), 
     n, reads, _ = cpu.call(fn)
     after = cpu.call("written")[2]
     print("%-34s %12d %11d %6d" % (what, n, reads, after - before))
-    expect = {"one_timer": 0, "one_count": 0, "one_event": 6, "frame_offline": 32, "frame_online": 42, "frame_worst": 81}[fn]
+    # a frame's record: 5 words, one per timer and one per counter; a new counter adds one here
+    expect = {"one_timer": 0, "one_count": 0, "one_event": 6, "frame_offline": 38, "frame_online": 48, "frame_worst": 87}[fn]
     if after - before != expect:
         raise SystemExit("cost.py: the calls wrote %d words instead of %d" % (after - before, expect))

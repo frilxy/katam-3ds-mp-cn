@@ -1,4 +1,4 @@
-// The GBA memory map at its original addresses, on a New 3DS with Luma3DS.
+// The GBA memory map at its original addresses, on a 3DS with Luma3DS.
 //
 // Linking gbamap.c also replaces libctru's __system_allocateHeaps: the stock one
 // puts the malloc heap at 0x08000000, where the ROM has to go. Ours starts it at
@@ -55,7 +55,7 @@ const char *gbamap_route_name(void);
 //  - Mirrors: EWRAM again in all of 02000000-02FFFFFF, IWRAM in all of 03000000-03FFFFFF,
 //    the upper 32 KB of VRAM at 06018000. The same pages, so no extra memory. The first
 //    megabyte of each and the last copy are always tried, the others while less than 100 ms
-//    have passed since the mapping began.
+//    have passed since the mapping began (1.5 s on an Old 3DS).
 //  - One zeroed page at address 0, for fields read through a NULL pointer. Only a safety
 //    net, and left out of test builds, see GBAMAP_NO_ZERO_PAGE. It is ordinary memory that
 //    nobody saves or compares: a write there would stay.

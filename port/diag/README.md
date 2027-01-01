@@ -14,7 +14,7 @@ Requirements: `docs/DIAGNOSTICS.md`. File format: [FORMAT.md](FORMAT.md). Wirele
 After a crash or a hang, start the game once more with the link on; the file is sent then.
 
 The files hold inputs, timings, the save the game started from, a snapshot of the game and pictures of
-both screens. They hold no network names or addresses. The key of the wireless link is in `link.key`
+both screens. Outside the pictures they hold no names or network addresses. The key of the wireless link is in `link.key`
 next to them: do not pass that file on.
 
 ## Pairing the console (once)

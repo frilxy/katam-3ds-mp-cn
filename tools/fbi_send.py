@@ -11,6 +11,7 @@ import ipaddress
 import os
 import shutil
 import socket
+import socketserver
 import struct
 import sys
 import threading
@@ -51,6 +52,14 @@ def make_handler(path, console):
     return Handler, name
 
 
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):          # without looking up this computer's name, which takes long in some networks
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     p = argparse.ArgumentParser(description="Send a .cia to FBI over the local network.")
     p.add_argument("console", help="address shown by FBI")
@@ -74,8 +83,7 @@ def main():
     with fbi:
         here = fbi.getsockname()[0]
         handler, name = make_handler(os.path.abspath(a.file), a.console)
-        with http.server.ThreadingHTTPServer((here, 0), handler) as httpd:
-            httpd.daemon_threads = True
+        with Server((here, 0), handler) as httpd:
             httpd.sent = 0
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
             url = ("%s:%d%s" % (here, httpd.server_port, name)).encode()

@@ -1,0 +1,38 @@
+# The tests that need no ROM and no 3DS tools, after every change on main and for every pull request.
+# --shared leaves out what plays in real time or measures the computer: GitHub's are shared and slow.
+# The game itself and the emulated consoles are tested by tools/release/check.sh, which needs a ROM.
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest # GitHub's Macs are often all taken, and then the tests never start
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: App
+            run: make -C ctr AUTO=1 hosttest
+          - name: Netcode
+            run: make -C net hosttest
+          - name: Server
+            run: python3 -m unittest discover -s server/tests && python3 server/tests/stress.py --shared
+          - name: Logs
+            run: python3 tools/tests/run.py -j 3 --shared
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ${{ matrix.run }}

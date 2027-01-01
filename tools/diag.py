@@ -41,6 +41,8 @@ FILE_MAGIC = b"KATAMDIA"
 SYNC = b"KDGc"
 MAX_PAYLOAD = 65536
 MAX_BLOB = 64 << 20
+MAX_BLOBS = 256 << 20       # of one file, unpacked: a few bytes can stand for 64 KB
+MAX_INPUTS = 1 << 22        # of one file: 19 hours. A few bytes can stand for a million
 CH_HEADER, CH_RECORDS, CH_BLOB, CH_CRASH, CH_REPORT, CH_END = range(1, 7)
 R_FRAME, R_INPUT, R_REMOTE, R_HASH, R_EVENT, R_STEP, R_REPORT, R_DROPS, R_SYS = range(1, 10)
 BLOB_SAVE, BLOB_STATE, BLOB_TOP, BLOB_BOTTOM = range(1, 5)
@@ -113,6 +115,11 @@ def clean(text, limit=200):
     return "".join(c if " " <= c <= "~" else "?" for c in text[:limit])
 
 
+def number(text):
+    """From a key=value line; 0 if it is not a number."""
+    return int(text) if re.fullmatch("[0-9]{1,20}", text or "") else 0
+
+
 def key_values(data):
     out = {}
     for line in data[:MAX_PAYLOAD].decode("ascii", "replace").split("\n"):
@@ -170,7 +177,7 @@ class Log:
         self.frames, self.inputs, self.remotes, self.steps = [], [], [], []
         self.trace = []     # remotes and steps together, in the order in which they happened
         self.hashes, self.events, self.reports, self.drops, self.sys = [], [], [], [], []
-        self.crashes, self.blobs, self._parts = [], [], {}
+        self.crashes, self.blobs, self._parts, self._unpacked = [], [], {}, 0
         for _, typ, thread, _, _, body in split_chunks(data, self.problems):
             try:
                 self.chunk(typ, thread, body)
@@ -214,7 +221,7 @@ class Log:
             elif typ == R_INPUT and hi & 1:
                 n = b.u()
                 runs += n
-                if runs > 1 << 20:
+                if runs > 1 << 20 or len(self.inputs) + n > MAX_INPUTS:
                     raise Bad("too many repeated inputs")
                 self.inputs += [Input(inp + 1 + i & 0xFFFFFFFF, keys, cpu) for i in range(n)]
                 inp += n
@@ -268,6 +275,9 @@ class Log:
         kind, codec, unsafe, _, w, h, frame, rid, total, at, raw, _ = struct.unpack_from("<BBBBHHIIIIII", body)
         if total > MAX_BLOB or raw > MAX_PAYLOAD or at + raw > total:
             raise Bad("bad block size")
+        self._unpacked += raw
+        if self._unpacked > MAX_BLOBS:
+            raise Bad("too much data in blocks")
         key = (kind, rid)
         part = self._parts.setdefault(key, bytearray())
         if at != len(part):
@@ -382,8 +392,8 @@ def event_line(e):
         text = "DESYNC reported at frame %d" % a
     elif e.kind in ("HOME", "SLEEP"):
         text = "%s %s" % ("HOME menu" if e.kind == "HOME" else "sleep", "entered" if a else "left")
-    elif e.kind == "WIFI":
-        text = "Wi-Fi %s" % ("back" if a else "lost")
+    elif e.kind == "WIFI":      # its text only repeats this
+        return "Wi-Fi %s, %s" % ("%d of 3 bars" % b if b else "lost", "before %d" % a if a >= 0 else "at the start")
     elif e.kind in ("STUB", "BAD_DMA", "ASSERT"):
         text = {"STUB": "unfinished function reached", "BAD_DMA": "refused memory transfer",
                 "ASSERT": "check failed"}[e.kind] + " (0x%x, %d)" % (a & 0xFFFFFFFF, b)
@@ -512,9 +522,10 @@ def analyse(log, symbols=None):
             text or "0x%x" % (e.a & 0xFFFFFFFF), n, at_time(e.time_us)),
             "anything missing or odd at that moment may come from this")
 
-    gone = [e for e in log.events if e.kind == "WIFI" and not e.a]
+    gone = wifi_gaps(log)
     if gone:
-        add(58, "Wi-Fi was lost %d times, first at %s" % (len(gone), at_time(gone[0].time_us)), wifi_line(log))
+        add(58, "Wi-Fi was lost %d times, first at %s" % (len(gone), at_time(gone[0][0])),
+            "longest: %s" % seconds(max(t for _, t in gone)), wifi_line(log))
     for e in log.events:
         if e.kind == "NOTE" and e.text and "hang" in e.text:
             add(30, "It recovered from the hang after %s" % ms(e.a * 1000))
@@ -530,7 +541,7 @@ def analyse(log, symbols=None):
         add(25, "%d input or hash records were lost: replay stops at the gap" % essential)
     if minor:
         add(10, "%d log records were lost (buffer full)" % minor)
-    if log.end and int(log.end.get("disk_errors", "0") or 0):
+    if log.end and number(log.end.get("disk_errors")):
         add(28, "The SD card reported %s write errors" % log.end["disk_errors"])
     if log.end and log.end.get("truncated", "0") != "0":
         add(12, "The session was longer than the size limit; its tail is missing")
@@ -649,6 +660,22 @@ def waiting_lines(frames):
     return out + [", ".join(more)] if more else out
 
 
+def wifi_gaps(log):
+    """(start, length) of each time without Wi-Fi. The console often reads 0 bars for one frame of a good connection:
+    that is no loss."""
+    out, since = [], None
+    bars = [e for e in log.events if e.kind == "WIFI"]
+    for e in bars:
+        if e.b and since is not None:
+            out.append((since, e.time_us - since))
+            since = None
+        elif not e.b and e.a > 0:
+            since = e.time_us
+    if since is not None:
+        out.append((since, max(e.time_us for e in log.events) - since))
+    return [x for x in out if x[1] >= 500000]
+
+
 def wifi_line(log):
     w = [s.wifi for s in log.sys if s.wifi >= 0]
     return "Wi-Fi signal: %d of 3 at the lowest, %d usually" % (min(w), median(w)) if w else ""
@@ -664,7 +691,7 @@ def report(log, symbols=None, events=20, out=print):
     out("%s session, %d frames in %s" % (h.get("kind", "unknown"), n, at_time(span)) + (
         ", player %d, seed %d" % (log.number("local_slot") + 1, log.number("seed")) if h.get("kind") == "game" else ""))
     for r in log.reports:
-        out("reported at %s, frame %s: %s" % (at_time(int(r.get("time_us", "0") or 0)), r.get("frame", "?"),
+        out("reported at %s, frame %s: %s" % (at_time(number(r.get("time_us"))), r.get("frame", "?"),
                                               r.get("reason", "?")))
         got = log.copied(r)
         if BLOB_STATE in got:
@@ -957,7 +984,7 @@ def run_game(log, ops, game, rom=None, node="node"):
 def reported_end(log):
     """Where a replay stops by itself: the frame of the last report has run, and the state is the one the report holds."""
     r = log.reports[-1]
-    at, state = int(r.get("frame", "0") or 0) + 1, log.copied(r).get(BLOB_STATE)
+    at, state = number(r.get("frame")) + 1, log.copied(r).get(BLOB_STATE)
     return max(at, state.frame) if state and not state.unsafe else at
 
 

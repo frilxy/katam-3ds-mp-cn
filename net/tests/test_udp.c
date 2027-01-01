@@ -1,5 +1,6 @@
 /* kn_udp_keep() with real sockets on this computer: a socket that no longer works is replaced,
  * a good one never is. */
+#define _DEFAULT_SOURCE     /* usleep on Linux */
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <stdio.h>

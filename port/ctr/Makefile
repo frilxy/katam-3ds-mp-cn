@@ -1,4 +1,4 @@
-# Game + console layer for the New 3DS, as one static library.
+# Game + console layer for the 3DS, as one static library.
 #   make -C port/ctr            build/game3ds/libkatam.a; LIB=name.a builds it under another name
 #   make -C port/ctr RELEASE=1  the same, but stops when a table of the wide view is missing
 #   make -C port/ctr test       build/game3ds/test/test.3dsx, see test/main.c

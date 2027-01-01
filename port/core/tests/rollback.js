@@ -15,7 +15,7 @@ const [seed = 1, frames = 4000, mask = 15, depth = 8] = process.argv.slice(2, 6)
     if (mask) for (const x of [a, b]) x.start(mask, seed & 3, seed);
     const next = mask ? players(seed) : offline(seed), wrong = players(seed + 1000), cpu = cpuPlan(mask ? seed : 0);
     const tour = mask ? tourist(seed, doors(a)) : () => {}, size = a.m._KatamStateSize();
-    const lean = b.m._NodeLeanSave, at = lean ? b.m._calloc(1, size + 64) : b.save(), pa = a.save(), pb = b.save(), rooms = new Set();
+    const lean = b.m._NodeLeanSave, at = lean ? b.m._calloc(1, size + b.m._NodeLeanHead()) : b.save(), pa = a.save(), pb = b.save(), rooms = new Set();
     let known = 0, offset = 0;
     const spoil = /^byte:/.test(skip || '') && skip.slice(5);
     if (skip && !spoil) {
