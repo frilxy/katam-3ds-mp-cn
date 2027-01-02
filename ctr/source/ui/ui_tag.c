@@ -2,12 +2,12 @@
 #include "ui_int.h"
 #include <string.h>
 
-enum { ROW_SMALL = 12, ROW_LARGE = 18, POINT_W = 7, POINT_H = 5, KIRBY_H = 22 };
+enum { ROW_SMALL = 14, ROW_LARGE = 18, POINT_W = 7, POINT_H = 5, KIRBY_H = 22 };
 #define EDGE RGB5(1, 1, 2)
 
 static uint16_t *texels;
 static char shown[4][NAMETAG_MAX + 1];
-static uint8_t width[4][2], paint[4];
+static uint8_t width[4][2], height[4][2], paint[4];
 
 enum { SAY_X = 152 }; // beside the large names, which are up to 133 wide
 static Box place(int slot, int large) {
@@ -41,6 +41,12 @@ static const uint8_t *colour(int slot) {
     return c;
 }
 
+static bool has_han(const char *s) {
+    for (; *s; s++)
+        if ((unsigned char)*s >= 128) return true;
+    return false;
+}
+
 static void draw_pointer(int slot) {
     static const char down[POINT_H][POINT_W + 1] = {"#######", "#ooooo#", ".#ooo#.", "..#o#..", "...#..."};
     const uint8_t *body = colour(slot);
@@ -57,6 +63,7 @@ void tag_init(uint16_t *t) {
     memset(texels, 0, 2 * TAG_TEX_W * TAG_TEX_H);
     memset(shown, 0, sizeof shown);
     memset(width, 0, sizeof width);
+    memset(height, 0, sizeof height);
     memset(paint, 0xFF, sizeof paint);
     for (int s = 0; s < 4; s++) draw_pointer(s);
     for (int i = 0; i < SAYS; i++) say_w[i] = (uint8_t)(font_draw_to(dot, FONT_TEXT, say_place(i).x + 1, say_place(i).y + 1, say[i], RGB5(31, 31, 31), EDGE) + 2);
@@ -77,7 +84,10 @@ bool tag_set(const char *const tag[4], const uint8_t paints[4]) {
             Box b = place(s, large);
             clear(b);
             width[s][large] = 0;
-            if (*t) width[s][large] = (uint8_t)(font_draw_name_to(dot, large ? FONT_TEXT : FONT_SMALL, b.x + 1, b.y + 1, shown[s], colour(s), EDGE) + 2);
+            if (*t) {
+                width[s][large] = (uint8_t)(font_draw_name_to(dot, large ? FONT_TEXT : FONT_SMALL, b.x + 1, b.y + 1, shown[s], colour(s), EDGE) + 2);
+                height[s][large] = (uint8_t)(large ? ROW_LARGE - 1 : has_han(t) ? ROW_SMALL : ROW_SMALL - 3);
+            }
         }
     }
     return any;
@@ -89,7 +99,7 @@ typedef struct {
 } Tag;
 
 static Tag at_head(int slot, const TagHead *head, bool large, Rect view, Rect seen) {
-    Tag t = {.w = width[slot][large], .h = large ? ROW_LARGE - 1 : ROW_SMALL - 1};
+    Tag t = {.w = width[slot][large], .h = height[slot][large]};
     float scale = view.h / 160.0f, head_y = view.y + (float)head->y * scale;
     int reach = t.h + POINT_H - 1;
     Rect r = nametag_put(head->x, head->y, (float)t.w, (float)reach, view, seen);

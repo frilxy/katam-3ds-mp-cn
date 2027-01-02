@@ -431,16 +431,22 @@ class Joining(Case):
         self.refused(5, hello(9))
 
     def test_refuse_nametags(self):
-        for tag in (b"", b" a", b"a ", b" ", b"a\0b", b"a\n", b"caf\xe9", b"a/b", b"\x1b[2J"):
+        for tag in (b"", b" a", b"a ", b" ", b"a\0b", b"a\n", b"caf\xe9", b"a/b", b"\x1b[2J",
+                    "伱".encode(), "\U00020BB7".encode(), b"\xe5\xb0"):
             with self.subTest(tag):
                 self.refused(6, hello(9, tag=tag))
         self.refused(6, hello(9, tag=b"abcdefghijkl", tag_len=13))
         self.refused(6, hello(9, tag=b"abcdefghijkl", tag_len=255))
+        self.refused(6, hello(9, tag="星之卡比大".encode()))
         self.assertTrue(self.b.relay.empty)
         self.assertFalse(any("\x1b" in line for line in self.b.lines))
 
     def test_good_nametags(self):
         for tag in (b"a", b"A b-c_d.e", b"abcdefghijkl", b"Zz 09"):
+            self.assertEqual(self.b.join(tag).slot, len(self.b.relay.clients) - 1)
+
+    def test_good_chinese_nametags(self):
+        for tag in ("星之卡比".encode(), "小卡比".encode(), "A星b".encode(), "龘玥".encode()):
             self.assertEqual(self.b.join(tag).slot, len(self.b.relay.clients) - 1)
 
     def test_hello_needs_a_sensible_rollback_limit(self):

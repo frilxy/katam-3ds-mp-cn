@@ -63,31 +63,47 @@ static void dot(int x, int y, uint8_t v) {
     if (x >= 0 && y >= 0 && x < CANVAS_W && y < CANVAS_H) canvas[y][x] = v;
 }
 
-// The small letters of the map, seven rows and two below the line. x: of the first column. Returns the width.
+// Names use the map's small letters for ASCII and the game's 12px Chinese
+// glyphs for Han. Both end at the same baseline. Returns the width.
 static int small_text(int x, int line, const char *s, bool draw) {
     int from = x;
-    for (; *s; s++) {
+    while (*s) {
         const uint16_t *g;
+        const uint16_t *cn = zh_columns(s, 3);
+        if (cn) {
+            for (int i = 0; draw && i < 12; i++)
+                for (int k = 0; k < 12; k++)
+                    if (cn[i] >> k & 1) dot(x + i, line - 11 + k, INK);
+            x += 13;
+            s += 3;
+            continue;
+        }
         int n = text_columns(*s, &g);
         for (int i = 0; draw && i < n; i++)
             for (int k = 0; k < 9; k++)
                 if (g[i] >> k & 1) dot(x + i, line - 6 + k, INK);
         x += n + 1;
+        s++;
     }
     return x > from ? x - from - 1 : 0;
 }
 
 static bool below_line(const char *s) {
-    for (; *s; s++) {
+    while (*s) {
+        if (zh_columns(s, 3)) {
+            s += 3;
+            continue;
+        }
         const uint16_t *g;
         int n = text_columns(*s, &g);
         for (int i = 0; i < n; i++)
             if (g[i] >> 7) return true;
+        s++;
     }
     return false;
 }
 
-// Only the caption uses the UI font. Player names keep the game's small map letters.
+// The caption uses the UI font; names mix the small Latin letters with 12px Chinese.
 static int paused(int x, int line, bool draw) {
     static const char word[] = "暂停";
     const int from = x;

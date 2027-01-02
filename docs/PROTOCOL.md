@@ -71,7 +71,7 @@ REFUSE reasons: 1 protocol version, 2 wrong ROM, 3 wrong build, 4 session full,
   hashes no longer match when its first packet arrives, it gets BYE reason 4.
 - The first confirmed client fixes the ROM and build hashes; the server resets them when it becomes
   empty.
-- Nametag: 1..12 bytes from `A-Z a-z 0-9 space - _ .`, no leading or trailing space.
+- Nametag: 1..12 bytes of UTF-8, no leading or trailing space. Each character is either from `A-Z a-z 0-9 space - _ .` or a CJK Unified Ideograph supported by the client's bundled font (this fork: the 12px graphical font). Older servers accept only the ASCII set.
 - max_rollback is the number of frames that the others are to plan with for this console. It may be lower than what the
   console can really go back. Only the pacing and the sending over slow connections use it. The server only passes it
   on, in START.

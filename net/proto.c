@@ -1,4 +1,5 @@
 #include "proto.h"
+#include "tag_valid.h"
 
 #include <string.h>
 
@@ -48,16 +49,7 @@ static void get_bytes(const uint8_t **p, void *dst, size_t n)
 
 int kn_tag_valid(const char *t, size_t len)
 {
-    if (len < 1 || len > KN_TAG_MAX || t[0] == ' ' || t[len - 1] == ' ')
-        return 0;
-    for (size_t i = 0; i < len; i++) {
-        char c = t[i];
-        int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                 (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_' || c == '.';
-        if (!ok)
-            return 0;
-    }
-    return 1;
+    return tag_check(t, len) == TAG_CHECK_OK;
 }
 
 int kn_has_paint(const uint8_t *treasures, uint8_t colour)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 src = Path(__file__).resolve().parents[1] / 'source'
 ui = src / 'ui'
-rows = (ui / 'zh.inc').read_text(encoding='utf8').splitlines()[1:]
+rows = [line for line in (ui / 'zh.inc').read_text(encoding='utf8').splitlines() if not line.startswith('//')]
 codes = []
 for row in rows:
     code, *cols = (int(x, 16) for x in re.findall(r'0x[0-9a-f]+', row))
@@ -18,7 +18,23 @@ def strings(text):
 
 needed = {ord(c) for p in src.rglob('*.[ch]') for s in strings(p.read_text(encoding='utf8'))
           for c in s if '\u3000' <= c <= '\uffef'}
-assert needed == set(codes), 'Regenerate zh.inc: ' + ''.join(map(chr, sorted(needed ^ set(codes))))
+assert needed <= set(codes), 'Regenerate zh.inc: ' + ''.join(map(chr, sorted(needed - set(codes))))
+
+# The name validator uses the same set as the 12px face. Check the generated
+# header against the glyphs, and the relay's copy against the header.
+root = Path(__file__).resolve().parents[2]
+header = (root / 'net/tag_han.h').read_text(encoding='utf8')
+match = re.search(r'tag_han_bits\[\d+\] = \{(.*?)\};', header, re.S)
+assert match, 'tag_han.h has no bitmap'
+bits = bytes(int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]{2}', match.group(1)))
+assert len(bits) == (0x9fff - 0x4e00 + 1 + 7) // 8
+han = {c for c in codes if 0x4e00 <= c <= 0x9fff}
+from_bits = {0x4e00 + i for i in range(0x9fff - 0x4e00 + 1) if bits[i >> 3] >> (i & 7) & 1}
+assert han == from_bits, 'Regenerate tag_han.h and zh.inc together'
+server = (root / 'server/katam_server.py').read_text(encoding='utf8')
+server_bits = server.split('# HAN_BITS_BEGIN', 1)[1].split('# HAN_BITS_END', 1)[0]
+server_bits = bytes.fromhex(''.join(re.findall(r'"([0-9a-f]+)"', server_bits)))
+assert server_bits == bits, 'Regenerate the relay copy with ctr/tools/zh_font.py'
 cards = [strings(line) for line in (ui / 'ability_cn.h').read_text(encoding='utf8').splitlines()
          if line.strip().startswith('{"')]
 assert len(cards) == 27

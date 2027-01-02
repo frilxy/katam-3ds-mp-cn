@@ -151,7 +151,7 @@ kn_err kn_decode(kn_msg *m, const uint8_t *data, size_t len);
  * kn_decode would reject) or does not fit. m->version is ignored. */
 size_t kn_encode(const kn_msg *m, uint8_t *out, size_t cap);
 
-/* 1 if the nametag is 1..12 allowed characters with no outer spaces. */
+/* 1 if the nametag is 1..12 bytes of allowed UTF-8 with no outer spaces. */
 int kn_tag_valid(const char *text, size_t len);
 
 /* 1 if colour is a spray paint that everybody has, or one that these treasures hold. NULL: no save chosen. */

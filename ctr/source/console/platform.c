@@ -159,11 +159,13 @@ bool ask_save_name(char *out, size_t size, const char *current) {
 
 bool ask_nametag(char *out, size_t size, const char *current) {
     SwkbdState kb;
-    swkbdInit(&kb, SWKBD_TYPE_WESTERN, 2, NAMETAG_MAX);
-    swkbdSetFeatures(&kb, SWKBD_DEFAULT_QWERTY);
+    // NORMAL rather than WESTERN: replacement keyboards (for example the
+    // multilingual pinyin keyboard) force English in WESTERN mode.
+    swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, NAMETAG_MAX);
+    swkbdSetFeatures(&kb, SWKBD_DEFAULT_QWERTY | SWKBD_PREDICTIVE_INPUT);
     swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, SWKBD_FILTER_CALLBACK, 0);
     swkbdSetFilterCallback(&kb, check_tag, NULL);
-    return ask(&kb, out, size, current, "联机昵称（最多 12 个字符）");
+    return ask(&kb, out, size, current, "昵称（最多 4 个汉字或 12 个英文字符）");
 }
 
 // --- SD writes --------------------------------------------------------------

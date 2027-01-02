@@ -481,7 +481,8 @@ bool tex_heads(const KirbyView k[MAP_PLAYERS]) {
     return false;
 }
 
-// Names use the original small font. Captions have 12 rows plus a one-pixel outline.
+// Names use the original small font for ASCII and 12px Chinese glyphs for Han.
+// Both have a one-pixel outline.
 static int draw_text(Box cell, const char *s, const uint8_t *rgb, bool button) {
     uint16_t body[180] = {0};
     uint16_t in[180] = {0}, edge = rgb ? 0 : 0x7FFF;
@@ -489,7 +490,7 @@ static int draw_text(Box cell, const char *s, const uint8_t *rgb, bool button) {
     const char *end = s + strlen(s);
     int w = 1, letter = 0;
     while (s < end) {
-        const uint16_t *g = rgb ? NULL : zh_columns(s, (size_t)(end - s));
+        const uint16_t *g = zh_columns(s, (size_t)(end - s));
         const bool chinese = g != NULL;
         int n = chinese ? 12 : text_columns(*s, &g);
         if (w + n + 1 > cell.w) break;
@@ -508,7 +509,8 @@ static int draw_text(Box cell, const char *s, const uint8_t *rgb, bool button) {
     for (int x = 0; x < w; x++) {
         unsigned near = body[x] | body[x + 1] | (x ? body[x - 1] : 0u);
         near |= near << 1 | near >> 1;
-        for (int y = 0; y < (rgb ? 11 : 14); y++) {
+        // 12px Chinese names need all 12 rows plus the one-pixel outline.
+        for (int y = 0; y < 14; y++) {
             if (body[x] >> y & 1) atlas_put(cell.x + x, cell.y + y, in[x]);
             else if (near >> y & 1) atlas_put(cell.x + x, cell.y + y, edge);
         }
