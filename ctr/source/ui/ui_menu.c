@@ -48,6 +48,7 @@ static void main_menu(UiView *v, const char *version, const char *update) {
 
 static void multi(UiView *v) {
     begin(v, UI_ROWS, UI_ICON_ONLINE, "多人游戏");
+    SET(text, "与远方的朋友一起玩，请选互联网联机。\n主机在附近时，请选本地联机。");
     row(v, "互联网联机", "");
     row(v, "本地联机", "");
     row(v, "返回", "");
@@ -55,6 +56,7 @@ static void multi(UiView *v) {
 
 static void local(UiView *v) {
     begin(v, UI_ROWS, UI_ICON_ONLINE, "本地联机");
+    SET(text, "请开启无线通信。\n由一名玩家创建房间，其他玩家加入。");
     row(v, "创建房间", "");
     row(v, "加入房间", "");
     row(v, "返回", "");
@@ -82,6 +84,7 @@ static void connecting(UiView *v, const Menu *m, const Config *cfg) {
 
 static void online(UiView *v, const Config *cfg) {
     begin(v, UI_ROWS, UI_ICON_ONLINE, "互联网联机");
+    SET(text, "请输入服务器地址，例如 203.0.113.5。\n如需指定端口，请在地址后加 :端口号。");
     row(v, cfg->server[0] ? "加入" : "输入地址", cfg->server);
     if (cfg->server[0]) row(v, "修改地址", "");
     row(v, "返回", "");
@@ -209,7 +212,7 @@ static const char ui_credits[] = "反编译: jiang 和其他贡献者\n"
                           "本项目与任天堂及 HAL 研究所无关。";
 
 // Keep the diagnostic backend's status strings independent of the menu language.
-static const char *status_text(const char *status) {
+const char *ui_status_text(const char *status) {
     if (!status) return "";
     static const struct { const char *status, *text; } messages[] = {
         {"You have different versions.", "双方版本不同，请使用相同的游戏版本。"},
@@ -250,6 +253,10 @@ static const char *status_text(const char *status) {
         {"Can't open the game.", "无法创建房间。"},
         {"Can't reach the host. Move closer.", "无法连接房主，请靠近对方。"},
         {"The host is gone or too far away.", "房主已离开或距离过远。"},
+        {"Still disconnecting. Try again.", "正在断开连接，请稍后重试。"},
+        {"That game is gone.", "该房间已不存在。"},
+        {"No local play in this version.", "此版本不支持本地联机。"},
+        {"No online play in this version.", "此版本不支持互联网联机。"},
         {"You have different versions. Both need the same one.", "版本不一致，请使用同一版本。"},
         {"No other console found. Start the test on both.", "未找到其他主机，请在两台主机上同时开始测试。"},
         {"The consoles couldn't reconnect.", "两台主机无法重新连接。"},
@@ -279,13 +286,45 @@ static const char *status_text(const char *status) {
     return status;
 }
 
+// Keep the network backend and its diagnostics in their original language.
+// Format into the view itself: more than one message can be visible at once.
+static void status_into(char *out, size_t size, const char *s) {
+    static const char host[] = " is the host now.";
+    static const char *const refused[] = {"The server refused the connection", "The other console refused the connection"};
+    size_t len = strlen(s);
+    if (len > sizeof host - 1 && len <= NAMETAG_MAX + sizeof host - 1 &&
+        !strcmp(s + len - (sizeof host - 1), host)) {
+        snprintf(out, size, "%.*s 现在是房主。", (int)(len - (sizeof host - 1)), s);
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        size_t n = strlen(refused[i]);
+        if (strncmp(s, refused[i], n)) continue;
+        const char *why = s+n;
+        if (strcmp(why, ".") && strncmp(why, ": ", 2)) continue;
+        snprintf(out, size, "%s拒绝了连接%s%s", i ? "对方主机" : "服务器", *why == ':' ? ": " : "。",
+                 *why == ':' ? ui_status_text(why+2) : "");
+        return;
+    }
+    // uds_link appends a space and a parenthesised eight-digit result code.
+    if (len > 11 && len < 128 && s[len-11] == ' ' && s[len-10] == '(' && s[len-1] == ')' &&
+        strspn(s+len-9, "0123456789abcdefABCDEF") == 8) {
+        char reason[128];
+        memcpy(reason, s, len-11);
+        reason[len-11] = 0;
+        snprintf(out, size, "%s%s", ui_status_text(reason), s+len-11);
+        return;
+    }
+    snprintf(out, size, "%s", ui_status_text(s));
+}
+
 static void debug_link(UiView *v, const UiState *s) {
     begin(v, UI_ROWS, UI_ICON_SETTINGS, "调试");
     row(v, "调试连接", s->cfg->mac_link ? "开" : "关");
     if (s->cfg->mac_link) row(v, "解除配对", "");
     row(v, "无线测试", "");
     row(v, "返回", "");
-    SET(text, "%s", status_text(s->link));
+    SET(text, "%s", ui_status_text(s->link));
 }
 
 void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
@@ -324,17 +363,17 @@ void ui_from_menu(UiView *v, const Menu *m, const UiState *s) {
     case SCR_SAVE_EDIT: save_edit(v, m); break;
     case SCR_MESSAGE:
         begin(v, UI_WINDOW, UI_ICON_NOTICE, "提示");
-        SET(text, "%s", status_text(m->message));
+        status_into(v->text, sizeof v->text, m->message);
         button(v, 0, 'A', "确定", false);
         break;
     }
     v->cursor = cursor;
-    if (s->alert) SET(alert, "%s", status_text(s->alert));
+    if (s->alert) status_into(v->alert, sizeof v->alert, s->alert);
 }
 
 void ui_page(UiView *v, const char *title, const char *text, const char *a, const char *b) {
     begin(v, UI_WINDOW, UI_ICON_NOTICE, title);
-    SET(text, "%s", status_text(text));
+    status_into(v->text, sizeof v->text, text ? text : "");
     if (a) button(v, 0, 'A', a, false);
     if (b) button(v, a ? 1 : 0, 'B', b, false);
 }
@@ -376,8 +415,8 @@ void ui_over(UiView *v, const UiOver *o) {
         SET(news[i], "...");
     }
     if (!say) return;
-    if (o->trouble) SET(alert, "%s", status_text(o->notice));
-    else if (!o->dropped) SET(below, "%s", status_text(o->notice));
+    if (o->trouble) status_into(v->alert, sizeof v->alert, o->notice);
+    else if (!o->dropped) status_into(v->below, sizeof v->below, o->notice);
     for (int i = 0; i < APP_PLAYERS && o->dropped && o->lobby; i++) {
         const NifPlayer *p = &o->lobby->player[i];
         if (!(o->dropped >> i & 1)) continue;
@@ -401,14 +440,14 @@ void ui_players(UiView *v, const NifLobby *l, uint8_t cpu_mask, int ping_ms, con
     button(v, 0, 0, report ? report : "报告问题", report != NULL);
     button(v, 1, 0, "退出游戏", false);
     if (hints) SET(below, "%s", hints);
-    if (alert) SET(alert, "%s", alert);
+    if (alert) status_into(v->alert, sizeof v->alert, alert);
 }
 
 void ui_room(UiView *v, const NifLobby *l, int back, const char *alert) {
     begin(v, UI_PLAY, UI_ICON_ONLINE, "");
     players(v, l, 0, -1, true);
     button(v, 0, sign[back], "返回", false);
-    if (alert) SET(alert, "%s", alert);
+    if (alert) status_into(v->alert, sizeof v->alert, alert);
 }
 
 unsigned ui_keys(const UiView *v, int tapped, Menu *m) {

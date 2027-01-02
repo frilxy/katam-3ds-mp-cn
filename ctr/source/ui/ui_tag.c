@@ -15,7 +15,7 @@ static Box place(int slot, int large) {
 }
 // While the game stands still: "Waiting for", the large name, "..." and "Reconnecting...", beside the names.
 enum { SAY_FOR, SAY_DOTS, SAY_OWN, SAYS };
-static const char *const say[SAYS] = {"Waiting for", "...", "Reconnecting..."};
+static const char *const say[SAYS] = {"正在等待", "...", "正在重新连接..."};
 static uint8_t say_w[SAYS];
 static Box say_place(int i) { return (Box){SAY_X, 4 * ROW_SMALL + i * ROW_LARGE, TAG_TEX_W - SAY_X, ROW_LARGE}; }
 static Box pointer(int slot, bool up) { return (Box){200 + slot * 8, up * 8, POINT_W, POINT_H}; }

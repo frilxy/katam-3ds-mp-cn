@@ -186,6 +186,7 @@ ifneq ($(CN_TEST),)
 	$(PYTHON) -c 'import wave,sys; f=wave.open(sys.argv[1],"wb"); f.setparams((2,2,32000,0,"NONE","not compressed")); f.writeframes(bytes(12800)); f.close()' $(ART)/silent.wav
 	$(BANNERTOOL) makebanner -i meta/cn/banner.png -a $(ART)/silent.wav -o $(ART)/banner.bnr
 	$(PYTHON) banner/check.py $(ART)/banner.bnr $(ART)/silent.wav
+	$(PYTHON) tools/check_cn_banner.py $(ART)/banner.bnr
 else
 	@mkdir -p $(ART)
 	@lockf -k $(ART).lock $(MAKE) --no-print-directory -f banner/Makefile BANNER=$(BANNER) BANNER_OUT=$(abspath $(ART)) \

@@ -3,6 +3,7 @@
 #include "../files.h"
 #include "../link_if.h"
 #include "../nametag.h"
+#include "../ui/ui_menu.h"
 #include "../net_if.h"
 #include "diag.h"
 #include "input.h"
@@ -119,7 +120,9 @@ void network_down(unsigned user) {
 
 static SwkbdCallbackResult check_tag(void *user, const char **message, const char *typed, size_t len) {
     (void)user, (void)len;
-    return nametag_valid(typed, message) ? SWKBD_CALLBACK_OK : SWKBD_CALLBACK_CONTINUE;
+    if (nametag_valid(typed, message)) return SWKBD_CALLBACK_OK;
+    *message = ui_status_text(*message);
+    return SWKBD_CALLBACK_CONTINUE;
 }
 
 static bool ask(SwkbdState *kb, char *out, size_t size, const char *current, const char *hint) {
@@ -137,7 +140,7 @@ bool ask_server(char *out, size_t size, const char *current) {
     swkbdInit(&kb, SWKBD_TYPE_NUMPAD, 2, (int)size - 1);
     swkbdSetNumpadKeys(&kb, '.', ':');
     swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
-    return ask(&kb, out, size, current, "Address, like 203.0.113.5");
+    return ask(&kb, out, size, current, "服务器地址，如 203.0.113.5");
 }
 
 static SwkbdCallbackResult check_save_name(void *user, const char **message, const char *typed, size_t len) {
@@ -160,7 +163,7 @@ bool ask_nametag(char *out, size_t size, const char *current) {
     swkbdSetFeatures(&kb, SWKBD_DEFAULT_QWERTY);
     swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, SWKBD_FILTER_CALLBACK, 0);
     swkbdSetFilterCallback(&kb, check_tag, NULL);
-    return ask(&kb, out, size, current, "Your name");
+    return ask(&kb, out, size, current, "联机昵称（最多 12 个字符）");
 }
 
 // --- SD writes --------------------------------------------------------------

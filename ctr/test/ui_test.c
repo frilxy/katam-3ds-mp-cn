@@ -4,6 +4,7 @@
 #include "../source/ui/ui_tag.h"
 #include "../source/ui/ui_int.h"
 #include "../source/ui/ui_pause.h"
+#include "../source/ui/game_select_cn.h"
 #include "../source/nametag.h"
 #include "../../port/core/paints.h"
 #include <dirent.h>
@@ -900,7 +901,7 @@ static void check_page_parts(const NifLobby *lobby, const char *hints) {
     ui_page(&menu, "Menu", "Text", "Back", NULL);
     leave(&pages[0], lobby, 4);
     leave(&pages[1], NULL, 0);
-    ui_players(&pages[2], lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 dropped out.");
+    ui_players(&pages[2], lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 已掉线。");
     ui_players(&pages[3], NULL, 0, -1, NULL, hints, NULL);
     ui_players(&pages[4], lobby, 0, 31, NULL, NULL, "WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW");
     unsigned most = 0, all = 0, parts = 0;
@@ -1093,6 +1094,48 @@ static void check_over(const char *dir) {
     expect(!ui_list(true).count, "nothing to say, nothing over the map");
 }
 
+// Simulate idle animation above every row. OAM changes must not cause a
+// fallback to English, nor may the translated graphics enter game state.
+static void check_select_tiles(const uint8_t *rom) {
+    static uint8_t v[0x18000], original[sizeof v], expected[sizeof v];
+    uint8_t *obj = v + 0x10000;
+    for (int menu = 0; menu < 3; menu++) {
+        int rows = menu == 1 ? 3 : 4;
+        memcpy(obj, rom + (menu ? 0x767C6C : 0x76754C), 57*32);
+        memcpy(obj + 154*32, rom + (menu ? 0x78A2CC : 0x7840CC), 4*66*32);
+        memcpy(obj + 418*32, rom + 0x7861CC, 84*32);
+        memcpy(original, v, sizeof v);
+        uint16_t oam[512] = {0};
+        oam[0] = 0x4000; oam[1] = 0x8000;
+        for (int i = 0; i < rows; i++) {
+            oam[4+i*4] = 0x4000 + (rows == 3 ? 43 : 27) + i*21;
+            oam[5+i*4] = 0x8020;
+            oam[6+i*4] = 0x3000 + 154 + i*66;
+        }
+        for (int bank = 4; bank <= 6; bank++) {
+            oam[20] = bank == 4 ? 0x200 : 0x400D;
+            oam[21] = 0xC07C; oam[22] = bank*4096 + 418;
+            const uint8_t *out = game_select_cn_tiles(v, oam);
+            expect(out != v && memcmp(out+0x10000, obj, 57*32), "translated menu heading");
+            for (int i = 0; i < rows; i++) {
+                int at = 0x10000 + (154+i*66)*32;
+                expect(memcmp(out+at, v+at, 66*32) != 0, "translated option");
+            }
+            int pop = 0x10000 + 418*32;
+            expect((memcmp(out+pop, v+pop, 84*32) != 0) == (bank != 4), "active player popup");
+            expect(!memcmp(out+pop, v+pop, 32), "popup top left border stays intact");
+            memcpy(expected, out, sizeof v);
+            for (int x = 0; x < 240; x++) {
+                oam[24] = x%128; oam[25] = 0x8000+x; oam[26] = 512;
+                expect(!memcmp(expected, game_select_cn_tiles(v, oam), sizeof v), "foreground cannot change menu text");
+            }
+            expect(!memcmp(original, v, sizeof v), "live VRAM unchanged");
+        }
+        obj[0] ^= 1;
+        expect(game_select_cn_tiles(v, oam) == v, "unrelated screen is untouched");
+    }
+}
+
 int main(int n, char **arg) {
     static uint8_t rom[16 << 20];
     if (n < 3) return 1;
@@ -1109,6 +1152,7 @@ int main(int n, char **arg) {
             for (int x = 0; x < (i ? 320 : 400); x++) dark &= read(i ? UI_TEX_BOTTOM : UI_TEX_TOP, x, y) == 1;
     expect(dark, "black before the look");
     if (!ui_art(f ? &mem : NULL)) return 1;
+    if (mem.rom_size == sizeof rom) check_select_tiles(rom);
     if (n == 15) return tags(arg);
     const bool only_spray = n == 4 && !strcmp(arg[3], "spray");
     printf("art from the ROM: %d\n", ui_art_ready());
@@ -1139,6 +1183,16 @@ int main(int n, char **arg) {
     m.screen = SCR_SETTINGS; ui_from_menu(&view, &m, &s); expect(!strstr(view.help, "Update"), "and only on the main menu");
     m.screen = SCR_MAIN; s.update = NULL;
     m.screen = SCR_MULTI; SHOT("02_multiplayer");
+    ui_page(&view, "提示", "Can't reach the host. Move closer. (D8A01234)", "确定", NULL);
+    expect(!strcmp(view.text, "无法连接房主，请靠近对方。 (D8A01234)"), "keep wireless error code");
+    ui_page(&view, "提示", "The server refused the connection: The game is full.", "确定", NULL);
+    expect(!strcmp(view.text, "服务器拒绝了连接: 房间已满。"), "refusal with translated reason");
+    ui_page(&view, "提示", "The other console refused the connection: custom 100%", "确定", NULL);
+    expect(!strcmp(view.text, "对方主机拒绝了连接: custom 100%"), "keep unknown server detail");
+    s.alert = "WWWWWWWWWWWW is the host now.";
+    ui_from_menu(&view, &m, &s);
+    expect(!strcmp(view.alert, "WWWWWWWWWWWW 现在是房主。"), "preserve longest leader tag");
+    s.alert = NULL;
     m.screen = SCR_ONLINE; SHOT("02a_internet");
     cfg.server[0] = 0; SHOT("02b_no_address"); m.cursor = 1; SHOT("02c_no_address_back"); m.cursor = 0;
     expect(view.rows == 2 && menu_rows(&m, &cfg) == 2 && !strcmp(view.row[0].label, "输入地址") && !strcmp(view.row[1].label, "返回"), "nothing to edit without an address");
@@ -1275,7 +1329,7 @@ int main(int n, char **arg) {
     lobby.player[3].present = true;
     leave(&view, &lobby, 0); run(20); save(arg[2], "16_leave"); check_looks("16_leave"); check_touch("leave");
     // Dropped out: still named, but no longer lit, and the CPU stands where the time was.
-    ui_players(&view, &lobby, 4, 31, NULL, NULL, "Mr. Yellow_9 dropped out.");
+    ui_players(&view, &lobby, 4, 31, NULL, NULL, "Mr. Yellow_9 已掉线。");
     expect(view.player[2].cpu && !view.player[2].present && !strcmp(view.player[2].tag, lobby.player[2].tag), "a dropped player keeps the name");
     expect(view.player[0].present && !view.player[0].cpu, "the others are as before");
     run(20); save(arg[2], "17b_dropped"); check_looks("17b_dropped"); check_touch("play");
@@ -1284,11 +1338,11 @@ int main(int n, char **arg) {
     leave(&view, &lobby, 4); run(20); save(arg[2], "16b_leave_dropped"); check_looks("16b_leave_dropped");
     leave(&view, NULL, 0); run(20); save(arg[2], "19_leave_single"); check_looks("19_leave_single"); check_touch("leave alone");
     lobby.player[2].present = false;
-    ui_players(&view, &lobby, 6, 31, NULL, NULL, "WWWWWWWWWWWW dropped out.\nWWWWWWWWWWWW dropped out."); run(20); check_texts("two dropped at once");
-    ui_players(&view, &lobby, 14, 31, NULL, NULL, "WWWWWWWWWWWW, WWWWWWWWWWWW\nand WWWWWWWWWWWW dropped out."); run(20); save(arg[2], "17c_all_dropped"); check_texts("three dropped at once");
+    ui_players(&view, &lobby, 6, 31, NULL, NULL, "WWWWWWWWWWWW 已掉线。\nWWWWWWWWWWWW 已掉线。"); run(20); check_texts("two dropped at once");
+    ui_players(&view, &lobby, 14, 31, NULL, NULL, "WWWWWWWWWWWW, WWWWWWWWWWWW\n和 WWWWWWWWWWWW 已掉线。"); run(20); save(arg[2], "17c_all_dropped"); check_texts("three dropped at once");
     static const char hints[] = "A hint of two lines\nThis is the second one.";
     ui_players(&view, &lobby, 4, 31, NULL, hints, NULL); run(20); save(arg[2], "17_play"); check_looks("17_play"); check_touch("play");
-    ui_players(&view, &lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 dropped out."); run(20); save(arg[2], "20_play_alert"); check_looks("20_play_alert"); check_touch("play");
+    ui_players(&view, &lobby, 4, 31, "Saving...", hints, "Mr. Yellow_9 已掉线。"); run(20); save(arg[2], "20_play_alert"); check_looks("20_play_alert"); check_touch("play");
     // A text wider than the window breaks after a sentence; one that fits stays in one line.
     static const char *const sentence[][2] = {
         {"Can't use the Wi-Fi. Try to restart the console.", "Can't use the Wi-Fi.\nTry to restart the console."},
