@@ -58,11 +58,11 @@ void to_tiles(uint8_t *to, const Pic *p);
 void lay_tiles(int tex, Box b, const uint8_t *px, const uint16_t pal[16]);
 // The same with colours for each row, and the row of a pixel by its x + y, counted from the corner, or from the right corner if turned.
 void lay_tiles_rows(int tex, Box b, const uint8_t *px, const uint16_t (*pal)[16], int rows, const uint8_t *row, bool turned);
-void stretch_bar(int tex, const Pic *p, int cap, int end, int x, int y, int w, const uint16_t *pal);
+void stretch_bar(int tex, const Pic *p, int cap, int end, Box to, const uint16_t *pal);
 void stretch_box(int tex, const Pic *p, int side, int top, int bottom, Box to, const uint16_t *pal);
 
 // --- ui_font.c
-// Each kind of text has one typeface, as in the game. All but FONT_TEXT and FONT_SMALL show capitals only.
+// Each kind of text has one typeface, as in the game. Running text and nametags preserve case.
 typedef enum {
     FONT_TEXT,   // running text in windows; names, addresses and words in the fields of a bar
     FONT_ENTRY,  // what stands on a bar: START GAME
@@ -71,6 +71,7 @@ typedef enum {
     FONT_BUTTON, // the choices in a box: ONE PLAYER
     FONT_VALUE,  // percentages in the fields of a bar: 100%
     FONT_SMALL,  // nametags over the game, and the START key
+    FONT_COMPACT, // running text with 12-pixel Chinese for tight spaces
 } Font;
 void font_simple(void);
 void font_rom(void); // the letters of the ROM, over the simple ones
