@@ -20,6 +20,7 @@ enum {
     BTN_Y = WIN_Y + WIN_H,
     HAT_H = 16, // a head with the highest hat above its origin, 16 wide
     TAG_H = 11,
+    TAG_H_CN = 14,
     BADGE_GAP = 2, // from a name in the list to the number of an area
 
     DRAG_FROM = 6, // pixels a finger may slip and still tap
@@ -65,7 +66,7 @@ static struct {
     int labels;
     uint8_t local, people;
     char tag[MAP_PLAYERS][MAP_TAG_MAX + 1];
-    uint8_t tag_w[MAP_PLAYERS], paint[MAP_PLAYERS], tag_new; // bits
+    uint8_t tag_w[MAP_PLAYERS], tag_h[MAP_PLAYERS], paint[MAP_PLAYERS], tag_new; // bits
     uint8_t note_new; // bits
     char note[2][28];
     uint8_t note_w[2];
@@ -683,16 +684,17 @@ static bool find_place(Box *b, int by, int count, int far) {
 static void draw_tag(int slot, int mid, int above, int below, bool low) { // rows just above and below of what it names; low: the lower of two rows of heads
     int w = m.tag_w[slot], x = mid - w / 2;
     if (!w) return;
+    const int h = m.tag_h[slot];
     x = x < 2 ? 2 : x > 318 - w ? 318 - w : x;
-    Box b = {x, 0, w, TAG_H};
+    Box b = {x, 0, w, h};
     b.y = below;
-    for (int k = low && find_place(&b, 1, busy_count, 2 * TAG_H) ? 4 : 0; k < 4; k++) { // low: right below, or else as everybody
-        b.y = k % 2 ? below : above - TAG_H;
+    for (int k = low && find_place(&b, 1, busy_count, 2 * h) ? 4 : 0; k < 4; k++) { // low: right below, or else as everybody
+        b.y = k % 2 ? below : above - h;
         if (find_place(&b, k % 2 ? 1 : -1, k < 2 ? busy_count : busy_signs, k < 2 ? 48 : WIN_H)) break;
     }
     if (b.y <= WIN_Y) b.y = WIN_Y + 1;
     if (b.y + b.h > WIN_Y + WIN_H) b.y = WIN_Y + WIN_H - b.h;
-    cell_part(cell_tag(slot), 0, 0, w, TAG_H, b.x, b.y, 0);
+    cell_part(cell_tag(slot), 0, 0, w, h, b.x, b.y, 0);
     if (busy_count < 40) { // before the signs
         busy[busy_count++] = busy[busy_signs];
         busy[busy_signs++] = (Box){b.x - TAG_AIR, b.y, b.w + 2 * TAG_AIR, b.h}; // two names side by side never read as one word
@@ -836,7 +838,8 @@ static void draw_list(void) {
         bool badge = named && sign && !(m.shown.kind == VIEW_AREA && m.shown.area == area);
         if (!named || l.heads) head(s, x + 10, y + LIST_ROW - 2);
         if (named) {
-            cell_part(cell_tag(s), 0, 0, m.tag_w[s], TAG_H, x + l.text, y + 8, 0);
+            const int h = m.tag_h[s];
+            cell_part(cell_tag(s), 0, 0, m.tag_w[s], h, x + l.text, y + 8 - (h - TAG_H), 0);
             if (badge && l.badges) cell(cell_badge(area), x + l.text + m.tag_w[s] + BADGE_GAP, y + 8);
         } else if (sign) {
             cell(cell_area_tag(area), x + 22, y + 2);
@@ -870,7 +873,10 @@ static void draw_idle(void) {
     for (int s = 0; s < MAP_PLAYERS; x += w[s++] + gap) {
         const int mid = x + w[s] / 2;
         head(s, mid, GROUND - hop[((m.clock >> 2) + 24 - (unsigned)s * 2) & 7] * ((m.clock >> 5) % 4 == 0));
-        if (m.tag_w[s]) cell_part(cell_tag(s), 0, 0, m.tag_w[s], TAG_H, mid - m.tag_w[s] / 2, GROUND - HAT_H - TAG_H - 4, 0);
+        if (m.tag_w[s]) {
+            const int h = m.tag_h[s];
+            cell_part(cell_tag(s), 0, 0, m.tag_w[s], h, mid - m.tag_w[s] / 2, GROUND - HAT_H - h - 4, 0);
+        }
     }
 }
 
@@ -942,6 +948,10 @@ static bool players_step(const MapPlayers *pl) {
         if (!(m.tag_new >> s & 1)) continue;
         m.tag_new &= (uint8_t)~(1 << s);
         m.tag_w[s] = (uint8_t)tex_text(cell_tag(s), m.tag[s], name_colour(s, m.paint[s]));
+        bool han = false;
+        for (const char *p = m.tag[s]; *p; p++)
+            if ((unsigned char)*p >= 128) han = true;
+        m.tag_h[s] = (uint8_t)(han ? TAG_H_CN : TAG_H);
         return true;
     }
     for (int i = 0; i < 2; i++) {

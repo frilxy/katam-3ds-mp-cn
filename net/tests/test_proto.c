@@ -360,6 +360,9 @@ static void rejects(void)
     CHECK(kn_tag_valid("Kirby 1", 7) && kn_tag_valid("a", 1) && kn_tag_valid("ABCDEFGHIJKL", 12));
     CHECK(!kn_tag_valid("", 0) && !kn_tag_valid(" a", 2) && !kn_tag_valid("a ", 2));
     CHECK(!kn_tag_valid("ABCDEFGHIJKLM", 13) && !kn_tag_valid("a\nb", 3) && !kn_tag_valid("a/b", 3));
+    CHECK(kn_tag_valid("星之卡比", 12) && kn_tag_valid("小卡比", 9) && kn_tag_valid("A星b", 5));
+    CHECK(!kn_tag_valid("星之卡比大", 15) && !kn_tag_valid("星之卡比A", 13));
+    CHECK(!kn_tag_valid("\xe4\xbc\xb1", 3) && !kn_tag_valid("\xe5\xb0", 2) && !kn_tag_valid("\xf0\xa0\xae\xb7", 4));
 }
 
 static void fuzz(void)

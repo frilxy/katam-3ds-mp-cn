@@ -1,5 +1,6 @@
 #include "nametag.h"
 #include "app.h"
+#include "../../net/tag_valid.h"
 #include <string.h>
 #ifdef REAL_GAME
 #include "../../port/core/paints.h"
@@ -22,35 +23,31 @@ const uint8_t *name_letter(const uint8_t *rgb, int i, int n) {
 
 int name_letters(const char *tag) {
     int n = 0;
-    for (; *tag; tag++) n += *tag != ' ';
+    for (const char *s = tag; *s;) {
+        const unsigned char c = (unsigned char)*s;
+        if (c < 0x80) {
+            n += c != ' ';
+            s++;
+        } else if ((c & 0xf0) == 0xe0 && s[1] && s[2]) {
+            n++, s += 3;
+        } else {
+            n++, s++;
+        }
+    }
     return n;
 }
 
 bool nametag_valid(const char *tag, const char **why) {
-    size_t n = 0;
-    for (; tag[n]; n++) {
-        char c = tag[n];
-        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' ||
-                  c == '_' || c == '.';
-        if (n >= NAMETAG_MAX) {
-            *why = "Up to 12 characters.";
-            return false;
-        }
-        if (!ok) {
-            *why = "Only letters, numbers and - _ .";
-            return false;
-        }
+    switch (tag_check(tag, strlen(tag))) {
+    case TAG_CHECK_OK: *why = ""; return true;
+    case TAG_CHECK_EMPTY: *why = "Enter a name."; break;
+    case TAG_CHECK_LONG: *why = "Up to 4 Chinese characters or 12 English characters."; break;
+    case TAG_CHECK_SPACE: *why = "No spaces at the start or end."; break;
+    case TAG_CHECK_HAN: *why = "This Chinese character is not supported."; break;
+    case TAG_CHECK_CHAR: *why = "Only letters, numbers, Chinese characters and - _ ."; break;
+    default: *why = "This name is not allowed."; break;
     }
-    if (n == 0) {
-        *why = "Enter a name.";
-        return false;
-    }
-    if (tag[0] == ' ' || tag[n - 1] == ' ') {
-        *why = "No spaces at the start or end.";
-        return false;
-    }
-    *why = "";
-    return true;
+    return false;
 }
 
 static float clamp(float v, float lo, float hi) { return v > hi ? (hi < lo ? lo : hi) : v < lo ? lo : v; }

@@ -6,19 +6,22 @@
 
 - 3DS 界面：主菜单和 HOME 横幅采用透明底中文 LOGO，联机大厅、存档管理、设置、触屏地图（标题显示“地区1 彩虹大道”，玩家列表显示“地区1”标签）、暂停标记及常见错误提示已汉化。
 - 游戏内：游戏与小游戏选择、三款小游戏的玩法及难度、收藏室、27 张能力卡、状态栏和常见敌名、上屏世界地图与九张区域地图、右下角九个区域名、教学结束时的 L/R 手机操作说明、结局六段旁白及结束题字。游戏选择、人数弹窗和区域名在合成画面前绘制到独立的图块副本，不改动游戏显存、存档格式或联机模拟。
-- 《刹那争食》《十亿吨拳击》《乘星踏浪》赛后选择为“再来一次”和“退出”。比赛排名、地图小图标、制作人员名单、诊断结果和系统键盘自带文字保留原文。昵称仍遵循原有字符限制。移植版单人流程跳过 GBA 标题待机旁白。
+- 《刹那争食》《十亿吨拳击》《乘星踏浪》赛后选择为“再来一次”和“退出”。比赛排名、地图小图标、制作人员名单、诊断结果和系统键盘自带文字保留原文。移植版单人流程跳过 GBA 标题待机旁白。
+- 昵称支持英文字母、数字、`- _ .` 和字库覆盖的简体中文，最多 12 字节（约 4 个汉字）。联机大厅、地图、暂停页和头顶名牌都会显示中文。中文输入使用系统键盘：装了支持拼音的系统键盘替换（例如 [multilingual-keyboard-3ds](https://github.com/frilxy/multilingual-keyboard-3ds)）后，在昵称界面切到拼音即可；没有该键盘时仍可用英文昵称。中文昵称需要所有玩家使用同一构建，旧服务端会拒绝。
 - 联机从 3DS 主菜单的“多人游戏”进入，按距离和网络条件选择“本地联机”或“互联网联机”。单人流程内的“等待通信”是原作 GBA 通信线页面，不是 3DS 联机大厅。
 - CIA 使用上游测试版 Title ID `000400000FB5E400`，与此前的 RC 是同一应用，不可并存。与上游共用 SD 卡数据，体验前请备份整个 `/3ds/katam/`。已用 Azahar 虚拟手柄验证单人流程，尚未做实体机联机测试。
 - 仍需自行提供未修改的美版 ROM（`B8KE`，SHA-1 `274b102b6d940f46861a92b4e65f89a51815c12c`），放在 SD 卡 `/3ds/katam/katam.gba`。日版 `B8KJ` 的旧汉化不能直接替换。联机时请使用相同构建。
 
 系列和角色名参考[任天堂卡比专题](https://www.nintendo.com/tw/character/kirby/about/index.html)和[新星同盟图鉴](https://www.nintendo.com/hk/switch/kirby_star_allies/pc/friends/index.html)，阳伞、石块、睡觉、爆裂等参考[官方复制能力介绍](https://www.nintendo.com/hk/switch/a2jya/copy/)，十亿吨拳击参考[热闹魔法洛亚乐园](https://www.nintendo.com/hk/switch/a2jya/mahoroa/)。同系列术语仅作参考，并非本作官方中文版。各区域名及未查到官译的敌人、能力名为暂译。
 
-中文使用 [缝合像素字体 12px 简体等宽版](https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10) 的子集，授权见 [ctr/fonts/fusion](ctr/fonts/fusion)。已提交字模，正常构建不需要安装字体。修改中文文案后，从该版本的 12px monospaced BDF 压缩包解出简体字库，运行以下命令更新字模：
+中文使用 [缝合像素字体 12px 简体等宽版](https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10) 的 12px 字模（界面文字和字库内约 1.95 万个常用汉字），授权见 [ctr/fonts/fusion](ctr/fonts/fusion)。已提交字模，正常构建不需要安装字体。修改中文文案或字库后，从该版本的 12px monospaced BDF 压缩包解出简体字库，运行以下命令更新字模：
 
 ```sh
 python3 ctr/tools/zh_font.py /path/to/fusion-pixel-12px-monospaced-zh_hans.bdf
 python3 ctr/test/check_cn.py
 ```
+
+`zh_font.py` 会同时生成 `ctr/source/ui/zh.inc`、`net/tag_han.h`，并更新 `server/katam_server.py` 中的汉字位图；这三处必须一起重新生成。
 
 主菜单的两档标题纹理及 HOME 横幅已随代码提供。需要更换时，用 Pillow 执行 `python3 ctr/tools/cn_logo.py /path/to/transparent-logo.png`。正常画面使用大图；出现提示框时切换到另行缩放的小图，避免遮挡。
 

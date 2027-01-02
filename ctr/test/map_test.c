@@ -725,6 +725,7 @@ static void test_scenes(void) {
             CHECK(body > (k == 3 && s == 1 ? 3 : 15)); // RAINBOW: one letter of it
         }
     }
+    CHECK(tex_text(cell_tag(0), "星之卡比", name_colour(0, 0xFF)) == 53); // four 12px glyphs, one pixel apart
     for (int x = 8; x < 320; x += 16) // nothing to press
         for (int y = 8; y < 240; y += 16) {
             tap(x, y, &one);

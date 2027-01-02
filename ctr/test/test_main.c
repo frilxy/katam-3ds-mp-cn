@@ -191,6 +191,12 @@ static void test_nametag(void) {
     CHECK(nametag_valid("A", &why) && nametag_valid("a-Z_0. 9", &why) && nametag_valid("123456789012", &why));
     CHECK(!nametag_valid("", &why) && !nametag_valid("1234567890123", &why));
     CHECK(!nametag_valid(" a", &why) && !nametag_valid("a ", &why) && !nametag_valid(" ", &why));
+    CHECK(nametag_valid("星之卡比", &why) && nametag_valid("小卡比", &why) && nametag_valid("A星b", &why));
+    CHECK(!nametag_valid("星之卡比大", &why) && !nametag_valid("星之卡比A", &why));
+    CHECK(!nametag_valid(" 星", &why) && !nametag_valid("星 ", &why));
+    CHECK(!nametag_valid("\xe4\xbc\xb1", &why) && !nametag_valid("\xf0\xa0\xae\xb7", &why));
+    CHECK(!nametag_valid("\xe5\xb0", &why) && !nametag_valid("\xc0\xaf", &why));
+    CHECK(name_letters("星之卡比") == 4 && name_letters("小卡比") == 3 && name_letters("小 卡") == 2);
     for (int c = 1; c < 256; c++) {
         char s[4] = {'x', (char)c, 'y', 0};
         bool want = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr(" -_.", c);
@@ -466,12 +472,15 @@ static void test_config(void) {
     const char *why, *s = "nametag=Bob\r\nserver=1.2.3.4:5\npicture=classic_1x\nfuture=1\n\n=\nlate_input=2";
     config_parse(&c, s, strlen(s));
     CHECK(!strcmp(c.tag, "Bob") && !strcmp(c.server, "1.2.3.4:5") && c.picture == PICTURE_SMALL && c.late_input);
+    s = "nametag=星之卡比\n";
+    config_parse(&c, s, strlen(s));
+    CHECK(!strcmp(c.tag, "星之卡比"));
     s = "nametag= Bob\nserver=nowhere\npicture=yes\nbig_picture=0\n";
     config_parse(&c, s, strlen(s));
     config_defaults(&d);
     CHECK(!memcmp(&c, &d, sizeof c));
     static const char *const bits[] = {"nametag=", "server=", "picture=", "classic_1.5x", "classic_1x", "late_input=", "mac_link=", "buttons=", "b,a,select,start,right,left,up,down,zr,zl", "y,b,select,start,right,left,up,down,r,l", "a,", "zl", "\n", "\r\n", "=", "1.2.3.4", ":99",
-                                       "Kirby Fan", "0", "1", " ", "\xff"};
+                                       "Kirby Fan", "星之卡比", "0", "1", " ", "\xff"};
     for (int i = 0; i < 300000; i++) {
         char raw[640];
         size_t len = 0;

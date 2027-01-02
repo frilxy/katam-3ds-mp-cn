@@ -459,7 +459,7 @@ static void check_name_colours(const char *dir) {
         for (int k = 0; k < 2; k++)
             for (int y = 0; y < 18; y++)
                 for (int x = 0; x < 110; x++) {
-                    uint16_t v = tag_texel(tex, x, 48 + (c % 2) * 18 + y);
+                    uint16_t v = tag_texel(tex, x, 4 * 14 + (c % 2) * 18 + y);
                     uint8_t *to = page[3 + c / 2 * 19 + y][8 + (c % 2 * 2 + k) * 97 + x % 97];
                     if (x >= 97) continue;
                     to[0] = v & 1 ? (uint8_t)(v >> 11 << 3) : under[k][0], to[1] = v & 1 ? (uint8_t)(v >> 6 << 3) : under[k][1], to[2] = v & 1 ? (uint8_t)(v >> 1 << 3) : under[k][2];
@@ -473,7 +473,8 @@ static void check_name_colours(const char *dir) {
     for (int s = 0; s < 4; s++)
         for (int large = 0; large < 2; large++) {
             unsigned seen = 0, order = 0;
-            const int from = large ? 48 + s * 18 : s * 12;
+            // Four 14px small rows (Chinese names need the extra rows), then large rows.
+            const int from = large ? 4 * 14 + s * 18 : s * 14;
             for (int x = 0; x < 160; x++)
                 for (int y = from; y < from + (large ? 18 : 12); y++)
                     for (int k = 0; k < 7; k++) {
@@ -1380,6 +1381,7 @@ int main(int n, char **arg) {
     }
     expect(font_wrap(-1, FONT_TEXT, 0, 0, 276, 16, 9, true, "No answer. Try again.", 0) == 1, "a short text stays in one line");
     expect(font_has(FONT_TEXT, "设置") && font_width(FONT_TEXT, "设置") == 25, "Chinese menu glyphs");
+    expect(font_has(FONT_SMALL, "星之卡比") && font_width(FONT_SMALL, "星之卡比") == 51, "Chinese nametag glyphs");
     expect(font_width_n(FONT_TEXT, "设置", 5) == 12, "ignore a partial UTF-8 glyph");
     expect(font_wrap(-1, FONT_TEXT, 0, 0, 25, 16, 9, true, "单人游戏", 0) == 2, "wrap between Chinese glyphs");
     ui_players(&view, NULL, 0, -1, NULL, hints, NULL); run(20); save(arg[2], "21_play_single"); check_looks("21_play_single");
