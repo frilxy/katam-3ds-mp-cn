@@ -1,6 +1,6 @@
 # 星之卡比 镜之大迷宫 3DS 联机版 · 简体中文实验分支
 
-基于 [nyannurs/katam-3ds-mp 0.14.1](https://github.com/nyannurs/katam-3ds-mp/releases/tag/v0.14.1)，同步至 [7ed160b](https://github.com/nyannurs/katam-3ds-mp/commit/7ed160be12bf26b53a17b2d018baa5d71a2ea422)。**[0.14.1-cn-rc.4 简体中文预览版 · 12px](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.14.1-cn-rc.4)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
+基于 [nyannurs/katam-3ds-mp 0.14.1](https://github.com/nyannurs/katam-3ds-mp/releases/tag/v0.14.1)，同步至 [7ed160b](https://github.com/nyannurs/katam-3ds-mp/commit/7ed160be12bf26b53a17b2d018baa5d71a2ea422)。**[0.14.1-cn-rc.4 当前正式版 · 12px](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.14.1-cn-rc.4)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
 
 **设置 → 按键设置**：选中动作后按 A，再按想使用的按键。若该键已分配，两项会互换。触摸下屏取消，按 X 恢复默认。摇杆仍控制移动，3DS 外层菜单操作不变。游戏原图中的按键标识仍按默认布局显示，改键后以设置页为准。
 
