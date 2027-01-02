@@ -839,7 +839,7 @@ static void draw_list(void) {
             cell_part(cell_tag(s), 0, 0, m.tag_w[s], TAG_H, x + l.text, y + 8, 0);
             if (badge && l.badges) cell(cell_badge(area), x + l.text + m.tag_w[s] + BADGE_GAP, y + 8);
         } else if (sign) {
-            cell_part(cell_label(area + 1), 4, 0, 40, 8, x + 22, y + 8, 0);
+            cell(cell_area_tag(area), x + 22, y + 2);
         }
     }
 }

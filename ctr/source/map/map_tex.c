@@ -92,6 +92,7 @@ Box cell_side(bool right) { return (Box){48 + right * 32, 64, 32, 16}; }
 Box cell_title(bool world) { return world ? (Box){288, 64, 128, 16} : (Box){112, 64, 176, 16}; }
 Box cell_label(int i) { return (Box){i % 10 * 48, 80 + i / 10 * 8, 48, 8}; }
 Box cell_badge(int area) { return (Box){48 + area * 16, 88, 11, 8}; }
+Box cell_area_tag(int area) { return (Box){(area - 1) * 40, 240, 40, 16}; }
 Box cell_exit(int dir, bool fresh) { return (Box){(dir + fresh * 8) * 16, 96, 16, 16}; }
 Box cell_tag(int slot) { return (Box){slot * 80, 112, 80, 16}; }
 Box cell_note(int line) { return (Box){line * 144, 128, 144, 16}; }
@@ -392,8 +393,8 @@ static void ui_tiles(Box to, uint32_t map_at, int col, int row, uint32_t tiles, 
 }
 
 static const char *const area_title[AREAS] = {
-    "教学区域", "1 彩虹大道", "2 月光大厦", "3 卷心菜洞窟", "4 芥末山", "5 胡萝卜城堡",
-    "6 橄榄海洋", "7 薄荷宫殿", "8 萝卜遗迹", "9 糖果星座", "次元之镜"
+    "教学区域", "地区1 彩虹大道", "地区2 月光大厦", "地区3 卷心菜洞窟", "地区4 芥末山", "地区5 胡萝卜城堡",
+    "地区6 橄榄海洋", "地区7 薄荷宫殿", "地区8 萝卜遗迹", "地区9 糖果星座", "次元之镜"
 };
 
 bool tex_step(void) {
@@ -517,6 +518,54 @@ static int draw_text(Box cell, const char *s, const uint8_t *rgb, bool button) {
 
 int tex_text(Box cell, const char *s, const uint8_t *rgb) {
     return draw_text(cell, s, rgb, false);
+}
+
+// A 12 px Chinese area name in an orange tag, as the four player bars on the
+// lower screen show it. The original 8 px pills say AREA-1 and are too short.
+static bool tag_inside(int x, int y) {
+    int dx = x < 4 ? 3 - x : x >= 36 ? x - 36 : 0;
+    int dy = y < 4 ? 3 - y : y >= 12 ? y - 12 : 0;
+    return dx * dx + dy * dy <= 9;
+}
+
+static void tag_text(Box cell, const char *s) {
+    uint16_t body[64] = {0};
+    const char *end = s + strlen(s);
+    int w = 1;
+    while (s < end) {
+        const uint16_t *g = zh_columns(s, (size_t)(end - s));
+        const bool chinese = g != NULL;
+        const int n = chinese ? 12 : text_columns(*s, &g);
+        if (w + n + 1 > (int)(sizeof body / sizeof *body)) break;
+        for (int i = 0; i < n; i++)
+            body[w + i] = (uint16_t)(g[i] << (chinese ? 1 : 4));
+        w += n + 1;
+        s += chinese ? 3 : 1;
+    }
+    int x0 = cell.x + (cell.w - w) / 2, y0 = cell.y + 1;
+    for (int x = 0; x < w; x++) {
+        unsigned near = body[x] | body[x + 1] | (x ? body[x - 1] : 0u);
+        near |= near << 1 | near >> 1;
+        for (int y = 0; y < 14; y++) {
+            if (body[x] >> y & 1) atlas_put(x0 + x, y0 + y, 0x7FFF);
+            else if (near >> y & 1) atlas_put(x0 + x, y0 + y, 0x0022);
+        }
+    }
+}
+
+static void draw_area_tag(Box cell, int area) {
+    static const char *const text[] = {
+        "", "地区1", "地区2", "地区3", "地区4", "地区5", "地区6", "地区7", "地区8", "地区9"
+    };
+    clear(cell);
+    for (int y = 0; y < cell.h; y++)
+        for (int x = 0; x < cell.w; x++) {
+            if (!tag_inside(x, y)) continue;
+            bool edge = !tag_inside(x - 1, y) || !tag_inside(x + 1, y) ||
+                        !tag_inside(x, y - 1) || !tag_inside(x, y + 1);
+            atlas_put(cell.x + x, cell.y + y, edge ? 0x01B8 : y == 1 ? 0x02FF : 0x025F);
+        }
+    tag_text(cell, text[area]);
 }
 
 // A blue button: the corners of the game's SELECT sign with a longer and higher middle.
@@ -686,6 +735,7 @@ bool tex_init(uint16_t *back_texels, uint16_t *atlas_texels) {
     draw_button(BTN_FIND, "");
     draw_button(BTN_LEAVE, ""), draw_door();
     draw_treasures();
+    for (int a = 1; a <= 9; a++) draw_area_tag(cell_area_tag(a), a);
     clear((Box){0, 176, 96, 16});
     draw_side(false), draw_side(true);
     tex_text(cell_title(true), "世界地图", NULL);

@@ -81,7 +81,7 @@ static void title(Line *l, const Title *t) {
     erase(l, t->left, t->right, area ? 9 : 11);
     int x = 120 - ((int)strlen(t->name) / 3 * 13 + (area ? 38 : 0)) / 2;
     if (area) {
-        label(l, x, -2, "区域");
+        label(l, x, -2, "地区");
         // Keep the original number between the two Chinese labels.
         Sample s = t->sample;
         for (int j = 0; j < 9; j++)
