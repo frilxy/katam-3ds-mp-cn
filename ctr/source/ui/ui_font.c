@@ -226,11 +226,11 @@ void font_rom(void) {
     }
 }
 
-static Font face_of(Font f) { return one_face && f != FONT_SMALL ? FONT_TEXT : f; }
+static Font face_of(Font f) { return f == FONT_COMPACT || (one_face && f != FONT_SMALL) ? FONT_TEXT : f; }
 int font_ink(Font f) { return face[face_of(f)].rows; }
 
 // All but the running text is in capitals.
-static char shown(Font f, char c) { return f != FONT_TEXT && f != FONT_SMALL && c >= 'a' && c <= 'z' ? (char)(c - 32) : c; }
+static char shown(Font f, char c) { return f != FONT_TEXT && f != FONT_COMPACT && f != FONT_SMALL && c >= 'a' && c <= 'z' ? (char)(c - 32) : c; }
 
 static const Glyph *glyph(Font f, char c) {
     const Glyph *g = &letter[face_of(f)][shown(f, c) & 127];
@@ -239,13 +239,15 @@ static const Glyph *glyph(Font f, char c) {
 
 // Whether the typeface itself has the letter, by the tables: also without a ROM, when one typeface stands in for all.
 static bool in_tables(Font f, char c) {
-    if (f == FONT_TEXT) return own[c & 127][0] || own[c & 127][1];
+    if (f == FONT_TEXT || f == FONT_COMPACT) return own[c & 127][0] || own[c & 127][1];
     for (size_t i = 0; i < sizeof by_hand / sizeof *by_hand; i++)
         if (by_hand[i].font == f && by_hand[i].c == c) return true;
     for (size_t i = 0; i < sizeof in_rom / sizeof *in_rom; i++)
         if (in_rom[i].font == f && in_rom[i].c == c) return true;
     return false;
 }
+
+static int cn_size(Font f) { return f == FONT_SMALL || f == FONT_COMPACT ? 12 : 16; }
 
 bool font_has(Font f, const char *s) {
     const uint16_t *g;
@@ -282,7 +284,7 @@ static int advance(Font f, char c) {
 int font_width_n(Font f, const char *s, size_t n) {
     int w = 0;
     for (; n && *s; s++, n--) {
-        if (zh_columns(s, n)) { w += 12 + gap_of(f); s += 2; n -= 2; }
+        if (zh_columns(s, n)) { w += cn_size(f) + gap_of(f); s += 2; n -= 2; }
         else if ((unsigned char)*s < 128) w += advance(f, *s);
     }
     return w ? w - gap_of(f) : 0;
@@ -295,15 +297,19 @@ static int draw(PutDot *dot, Box area, Font f, int x, int y, const char *s, size
     uint16_t body[MAX + 2] = {0}, inks[MAX + 2]; // inks: only with rgb
     int w = 0, at = 0;
     const int letters = rgb ? name_letters(s) : 0;
+    bool mixed = false;
+    if (f == FONT_TEXT && !rgb)
+        for (size_t i = 0; i < n && s[i]; i++)
+            if ((unsigned char)s[i] >= 128) { mixed = true; break; }
     const int gap = gap_of(f);
     for (; n && *s; s++, n--) {
-        uint16_t col[14] = {0};
-        const uint16_t *cn = zh_columns(s, n);
+        uint16_t col[16] = {0};
+        const uint16_t *cn = zh_for_size(s, n, cn_size(f));
         if (!cn && (unsigned char)*s >= 128) continue;
-        int k = cn ? 12 : columns(f, *s, col);
-        if (cn) { memcpy(col, cn, 12 * sizeof *cn); s += 2; n -= 2; }
+        int k = cn ? cn_size(f) : columns(f, *s, col);
+        if (cn) { memcpy(col, cn, (size_t)k * sizeof *cn); s += 2; n -= 2; }
         if (w + k > MAX) break;
-        for (int i = 0; i < k; i++) body[1 + w + i] = col[i];
+        for (int i = 0; i < k; i++) body[1 + w + i] = mixed && !cn ? (uint16_t)(col[i] << 2) : col[i];
         if (rgb && *s != ' ') {
             const uint8_t *c = name_letter(rgb, at++, letters);
             for (int i = 0; i < k; i++) inks[1 + w + i] = RGB5(c[0] >> 3, c[1] >> 3, c[2] >> 3);
@@ -354,7 +360,7 @@ static size_t line_end(Font f, const char *s, size_t len, int width) {
     for (int w = 0; n < len;) {
         bool cn = zh_columns(s + n, len - n) != NULL;
         if (cn || s[n] == ' ') good = n;
-        w += cn ? 12 + gap : advance(f, s[n]);
+        w += cn ? cn_size(f) + gap : advance(f, s[n]);
         if (w - gap > width && n) return good ? good : n;
         n += cn ? 3 : 1;
         if (cn) good = n;
