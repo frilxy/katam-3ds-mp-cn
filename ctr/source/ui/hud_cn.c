@@ -40,7 +40,10 @@ static bool make_plate(int area) {
     for (int row = 0; row < 2; row++) {
         for (int x = 0; x < 10; x++) cells[row][x] = 0xF184;
         cells[row][8 - tiles] = (uint16_t)(0xF185 + row * 16 + area + 1);
-        for (int x = 0; x < tiles; x++) cells[row][9 - tiles + x] = (uint16_t)((row ? 0xF1A5 : 0xF1BD) + x);
+        // Leave one cell between the number and the nameplate instead of
+        // padding the plate on the right. This makes the gap visible while
+        // keeping the HUD inside its original ten-cell space.
+        for (int x = 0; x < tiles; x++) cells[row][10 - tiles + x] = (uint16_t)((row ? 0xF1A5 : 0xF1BD) + x);
     }
     // Same navy, white and gold palette as the English sign; the PPU handles
     // fading, windows and the wide-screen relocation of both BG1 rows.

@@ -1,6 +1,6 @@
-# 星之卡比 镜之大迷宫 3DS 联机版 · 简体中文实验分支
+# 星之卡比 镜之大迷宫 3DS 联机版 · 简体中文版
 
-基于 [nyannurs/katam-3ds-mp 0.14.1](https://github.com/nyannurs/katam-3ds-mp/releases/tag/v0.14.1)，同步至 [7ed160b](https://github.com/nyannurs/katam-3ds-mp/commit/7ed160be12bf26b53a17b2d018baa5d71a2ea422)。**[0.14.1-cn-rc.6 当前正式版 · 12px](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.14.1-cn-rc.6)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
+基于 [nyannurs/katam-3ds-mp 0.14.1](https://github.com/nyannurs/katam-3ds-mp/releases/tag/v0.14.1)，同步至 [7ed160b](https://github.com/nyannurs/katam-3ds-mp/commit/7ed160be12bf26b53a17b2d018baa5d71a2ea422)。**[0.14.1-cn 当前正式版 · 12px](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.14.1-cn)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
 
 **设置 → 按键设置**：选中动作后按 A，再按想使用的按键。若该键已分配，两项会互换。触摸下屏取消，按 X 恢复默认。摇杆仍控制移动，3DS 外层菜单操作不变。游戏原图中的按键标识仍按默认布局显示，改键后以设置页为准。
 
@@ -22,7 +22,7 @@ python3 ctr/test/check_cn.py
 
 主菜单的两档标题纹理及 HOME 横幅已随代码提供。需要更换时，用 Pillow 执行 `python3 ctr/tools/cn_logo.py /path/to/transparent-logo.png`。正常画面使用大图；出现提示框时切换到另行缩放的小图，避免遮挡。
 
-### 构建简中预览版
+### 构建简中版
 
 先按 [GBA 工程说明](decomp/INSTALL.md) 安装匹配的 agbcc 和依赖，在 `decomp` 放入自己的 `baserom.gba`。另需 devkitARM、libctru、citro2d/3d、3ds-curl、3ds-mbedtls、3ds-zlib、Node.js、Python 3、GNU make、patch、makerom 和 bannertool。下列命令在仓库根目录的 Bash 中运行：
 
@@ -35,7 +35,7 @@ make -C port/ctr RELEASE=1
 make -C ctr CN_TEST=1 GAME=1 NET=1 BANNERTOOL=/path/to/bannertool MAKEROM=/path/to/makerom all cia
 ```
 
-输出在 `build/ctr/cn/`。简中测试版使用独立的静音横幅，正常运行时游戏音频仍读取玩家自己的 ROM。`AUTO=1` 只用于本地测试，不能作为玩家版分发。
+输出在 `build/ctr/cn/`。简中版使用独立的静音横幅，正常运行时游戏音频仍读取玩家自己的 ROM。`AUTO=1` 只用于本地测试，不能作为玩家版分发。
 
 ---
 
