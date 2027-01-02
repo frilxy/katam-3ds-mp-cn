@@ -308,7 +308,7 @@ static void check_letters(void) {
 }
 
 // The measures that all pages share, see ui.c.
-enum { GAP = 6, SPACE = 12, PITCH = 30, LEFT = 12, RIGHT = 308, BUTTON_TOP = 194, BUTTON_W = 145, BUTTON_H = 34, STAR = 16 };
+enum { GAP = 6, SPACE = 12, PITCH = 30, LEFT = 12, RIGHT = 308, BUTTON_TOP = 198, BUTTON_W = 145, BUTTON_H = 30, STAR = 16 };
 
 // Every point of the screen: what is tapped there is one connected choice, large enough for a finger.
 static void check_touch(const char *name) {
@@ -491,17 +491,7 @@ static void check_name_colours(const char *dir) {
     if (f) fprintf(f, "P6\n%d %d\n255\n", W, H), fwrite(page, 1, sizeof page, f), fclose(f);
 }
 
-static int row_h(void) {
-    return view.kind == UI_TITLE || (view.kind == UI_ROWS && !view.total && view.rows >= 2 && view.rows <= 3) ? 36 : 27;
-}
-static int row_y(int i) {
-    int pitch = row_h() == 36 ? 45 : PITCH;
-    return (free_h() - ((view.rows - 1) * pitch + row_h()) + 1) / 2 + i * pitch;
-}
-static int cursor_y(void) {
-    int y = row_y(view.cursor) - (row_h() == 36 ? 5 : 10);
-    return y < 0 ? 0 : y;
-}
+static int row_y(int i) { return (free_h() - (view.rows * PITCH - GAP)) / 2 + i * PITCH; }
 
 static int value_x, label_top, label_end;
 // Label and value of a row are complete, and there is room between them and at the end of the bar.
@@ -513,10 +503,10 @@ static void check_name_row(int i, const char *name) {
     for (int x = 65; x < RIGHT - 9; x++) {
         const uint16_t c = read(UI_TEX_BOTTOM, x, y + 4);
         bool line = c != bar;
-        for (int k = 4; k < row_h() - 4; k++) line &= read(UI_TEX_BOTTOM, x, y + k) == c;
+        for (int k = 4; k < 20; k++) line &= read(UI_TEX_BOTTOM, x, y + k) == c;
         if (line && edges < 4) edge[edges] = x;
         edges += line;
-        for (int k = 5; k < row_h() - 6 && edges == 1 && !line; k++)
+        for (int k = 5; k < 18 && edges == 1 && !line; k++)
             if (read(UI_TEX_BOTTOM, x, y + k) != read(UI_TEX_BOTTOM, edge[0] + 1, y + 5) && x < ink) ink = x;
     }
     expect(edges == 4 && edge[2] - edge[1] == GAP + 1 && edge[3] == RIGHT - 13 && ink >= edge[0] + 4 && ink <= edge[0] + 8, name);
@@ -533,51 +523,40 @@ static void check_row(int i, const char *name) {
     uint16_t field = read(UI_TEX_BOTTOM, 66, y + 4);
     const bool sign = view.row[i].key && view.row[i].key != '?';
     const int most = sign ? RIGHT - 12 - 72 : RIGHT - 12;
-    int box = most, first = most, last = 0, top = 99, end = 0;
-    bool white = false;
+    int box = most, last = 0, top = 99, end = 0;
     for (int x = 68; x < most && box == most; x++) { // the edge of the value: a column in one colour
         uint16_t c = read(UI_TEX_BOTTOM, x, y + 4);
         bool edge = c != field;
-        for (int k = 4; k < row_h() - 4; k++) edge &= read(UI_TEX_BOTTOM, x, y + k) == c;
+        for (int k = 4; k < 20; k++) edge &= read(UI_TEX_BOTTOM, x, y + k) == c;
         if (edge) box = x;
-        for (int k = 4; k < row_h() - 4 && !edge; k++) {
-            uint16_t colour = read(UI_TEX_BOTTOM, x, y + k);
-            if (colour == field) continue;
-            white |= colour == 0xFFFF;
-            if (x < first) first = x;
-            last = x, top = k < top ? k : top, end = k > end ? k : end;
-        }
+        for (int k = 5; k < 18 && !edge; k++)
+            if (read(UI_TEX_BOTTOM, x, y + k) != field) last = x, top = k < top ? k : top, end = k > end ? k : end;
     }
-    expect(white, "white edge on the label");
-    if (view.kind == UI_TITLE) expect(near(first + last, LEFT + STAR + RIGHT - 1), "main menu label centred");
     if ((unsigned char)view.row[i].label[0] >= 128) {
-        // A 16-pixel cell with a 1-pixel outline; strokes need not touch both boundaries.
-        int start = (row_h() - 16) / 2;
-        expect(top >= start - 1 && end <= start + 16 && end - top >= 14 && abs(top + end - (2 * start + 15)) <= 2, "Chinese label centred in the bar");
+        // Chinese strokes need not touch both boundaries of their 12-pixel cell.
+        expect(top >= 5 && end <= 18 && end - top >= 10 && abs(top + end - 23) <= 2, "Chinese label centred in the bar");
     } else {
-        int start = (row_h() + 1 - font_ink(FONT_ENTRY)) / 2;
-        if (!label_end) label_top = top - start, label_end = end - start;
-        expect(top - start == label_top && end - start == label_end && abs(top + end - (row_h() - 1)) <= 1, "labels of one height, in the middle of the bar");
+        if (!label_end) label_top = top, label_end = end;
+        expect(top == label_top && end == label_end && abs(top + end - 23) <= 1, "labels of one height, in the middle of the bar");
     }
     if (sign) { // in the middle of the field that the other pages have there
         Seen s = {999, 999, -1, -1};
-        for (int k = 1; k < row_h() - 1; k++)
+        for (int k = 1; k < 23; k++)
             for (int x = most; x < RIGHT - 12; x++) {
-                if (k < 3 || k > row_h() - 4 || read(UI_TEX_BOTTOM, x, y + k) == field) continue;
+                if (k < 3 || k > 20 || read(UI_TEX_BOTTOM, x, y + k) == field) continue;
                 if (x < s.x0) s.x0 = x;
                 if (x > s.x1) s.x1 = x;
                 if (y + k < s.y0) s.y0 = y + k;
                 if (y + k > s.y1) s.y1 = y + k;
             }
-        expect(s.x1 > 0 && near(s.x0 + s.x1, 2 * most + 71) && s.y0 == y + (row_h() - 16) / 2 && s.y1 == s.y0 + 15, "the sign of a button in a row");
+        expect(s.x1 > 0 && near(s.x0 + s.x1, 2 * most + 71) && s.y0 == y + 4 && s.y1 == y + 19, "the sign of a button in a row");
     }
     if (view.row[i].value[0]) { // the fields of a page are one column
         if (value_x && value_x != box) expect(false, "values in one column");
         value_x = box;
     }
     expect(last > 68 && last < box - 3 && (box < most) == (view.row[i].value[0] || view.row[i].key == '?'), name);
-    int margin = view.rows == 6 ? 8 : SPACE;
-    expect(y >= margin && y + row_h() <= free_h() - margin, name);
+    expect(y >= SPACE && y + 24 <= free_h() - SPACE, name);
 }
 
 // The window under the players of the lobby: in its place, with the text in the middle.
@@ -629,7 +608,7 @@ static void check_block(const char *name) {
     update(&view, &up);
     const int right = view.total > view.rows ? RIGHT : 320; // beside a long list there is its mark
     Area all = differs(empty, 0, 0, right, 240), rows = differs(empty, 0, 0, right, free_h());
-    if (all.x1 >= 0) expect(all.x0 >= LEFT && all.x1 < RIGHT && all.y0 >= (view.rows == 6 ? 8 : SPACE) && all.y1 < 240 - SPACE, "the edges");
+    if (all.x1 >= 0) expect(all.x0 >= LEFT && all.x1 < RIGHT && all.y0 >= SPACE && all.y1 < 240 - SPACE, "the edges");
     if (buttons == 2) expect(all.x0 == LEFT && all.x1 == RIGHT - 1 && all.y1 == 240 - SPACE - 1, "the edges of two buttons");
     if (view.rows) expect(near(rows.x0 + rows.x1, LEFT + STAR + RIGHT - 1) && abs(rows.y0 + rows.y1 - (free_h() - 1)) <= 1, "the rows in the middle");
     const UiView keep = view;
@@ -640,7 +619,7 @@ static void check_block(const char *name) {
         int b = i - view.rows;
         if (b >= 0 && (!view.button[b].label[0] || view.button[b].dim)) continue;
         int x = b < 0 ? LEFT : buttons == 1 ? (320 - BUTTON_W) / 2 : LEFT + b * (BUTTON_W + GAP), y = b < 0 ? row_y(i) : BUTTON_TOP;
-        int w = b < 0 ? RIGHT - LEFT : BUTTON_W, h = b < 0 ? row_h() : BUTTON_H;
+        int w = b < 0 ? RIGHT - LEFT : BUTTON_W, h = b < 0 ? 24 : BUTTON_H;
         if (b == 2) x = LEFT, y = free_h(), w = RIGHT - LEFT; // the wide one
         for (int corner = 0; corner < 5; corner++) {
             const MapInput in = {.down = true, .x = (int16_t)(corner == 4 ? x + w / 2 : corner & 1 ? x + w - 1 : x), .y = (int16_t)(corner == 4 ? y + h / 2 : corner & 2 ? y + h - 1 : y)};
@@ -661,7 +640,7 @@ static void check_block(const char *name) {
 static void check_windows(void) {
     static const char *const text[] = {"HHHH", "HHHH\nHHHH", "HHHH\nHHHH\nHHHH", "HHHH\nHHHH\nHHHH\nHHHH", "H\nH\nH\nH\nH\nH\nH"};
     static const struct { UiKind kind; int tex, left, width, pad; } window[] = {
-        {UI_WINDOW, UI_TEX_TOP, 28, 344, 10}, {UI_ASK, UI_TEX_TOP, 52, 296, 18}, {UI_LOBBY, UI_TEX_TOP, 12, 376, 10}, {UI_PLAY, UI_TEX_BOTTOM, 12, 296, 10}};
+        {UI_WINDOW, UI_TEX_TOP, 52, 296, 10}, {UI_ASK, UI_TEX_TOP, 52, 296, 18}, {UI_LOBBY, UI_TEX_TOP, 12, 376, 10}, {UI_PLAY, UI_TEX_BOTTOM, 12, 296, 10}};
     static uint16_t empty[2][512 * 256];
     static UiView v;
     for (int k = 0; k < 4; k++)
@@ -729,7 +708,7 @@ static void check_looks(const char *name) {
         UiList l = ui_list(true);
         for (int i = 1; i < l.count; i++) {
             Seen s = quad_seen(&l.quads[i]);
-            expect(s.x0 >= LEFT && near(s.x0 + s.x1, 2 * (LEFT + 16) - 1) && near(s.y0 + s.y1, 2 * cursor_y() + 31) && l.quads[i].y >= 0 && (view.cursor == 0 || s.y0 > row_y(view.cursor - 1) + row_h() - 12), "star");
+            expect(s.x0 >= LEFT && near(s.x0 + s.x1, 2 * (LEFT + 16) - 1) && near(s.y0 + s.y1, 2 * (row_y(view.cursor) - 11) + 31) && l.quads[i].y >= 0 && (view.cursor == 0 || s.y0 > row_y(view.cursor - 1) + 24 - 12), "star");
         }
         l = ui_list(false);
         for (int i = 1; i < l.count; i++) {
@@ -1015,7 +994,7 @@ static void check_cursor(void) {
         run(1);
         const UiList l = ui_list(true);
         const UiQuad *q = &l.quads[1];
-        expect(l.count == 2 && q->w == 32 && q->h == 32 && !q->flip && q->x == LEFT && q->y == cursor_y(), "the cursor's place");
+        expect(l.count == 2 && q->w == 32 && q->h == 32 && !q->flip && q->x == LEFT && q->y == row_y(view.cursor) - 11, "the cursor's place");
         uint32_t h = 2166136261;
         for (int i = 0; i < 1024; i++) {
             uint16_t t = read(q->tex, q->u + i % 32, q->v + i / 32), v = 0;
@@ -1400,12 +1379,9 @@ int main(int n, char **arg) {
         expect(!memcmp(first, page, sizeof page), sentence[i][0]);
     }
     expect(font_wrap(-1, FONT_TEXT, 0, 0, 276, 16, 9, true, "No answer. Try again.", 0) == 1, "a short text stays in one line");
-    expect(font_has(FONT_TEXT, "设置") && font_width(FONT_TEXT, "设置") == 33, "Chinese menu glyphs");
-    expect(font_width_n(FONT_TEXT, "设置", 5) == 16, "ignore a partial UTF-8 glyph");
-    expect(font_wrap(-1, FONT_TEXT, 0, 0, 33, 21, 9, true, "单人游戏", 0) == 2, "wrap between Chinese glyphs");
-    expect(font_has(FONT_COMPACT, "设置") && font_width(FONT_COMPACT, "设置") == 25, "compact Chinese glyphs");
-    expect(font_width_n(FONT_COMPACT, "设置", 5) == 12, "ignore a partial compact glyph");
-    expect(font_wrap(-1, FONT_COMPACT, 0, 0, 25, 16, 9, true, "单人游戏", 0) == 2, "wrap between compact glyphs");
+    expect(font_has(FONT_TEXT, "设置") && font_width(FONT_TEXT, "设置") == 25, "Chinese menu glyphs");
+    expect(font_width_n(FONT_TEXT, "设置", 5) == 12, "ignore a partial UTF-8 glyph");
+    expect(font_wrap(-1, FONT_TEXT, 0, 0, 25, 16, 9, true, "单人游戏", 0) == 2, "wrap between Chinese glyphs");
     ui_players(&view, NULL, 0, -1, NULL, hints, NULL); run(20); save(arg[2], "21_play_single"); check_looks("21_play_single");
     menu_init(&m);
     for (const char *c = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:'!?%&+-/()=_\""; *c; c++) {

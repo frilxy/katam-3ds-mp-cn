@@ -59,7 +59,7 @@ void tag_init(uint16_t *t) {
     memset(width, 0, sizeof width);
     memset(paint, 0xFF, sizeof paint);
     for (int s = 0; s < 4; s++) draw_pointer(s);
-    for (int i = 0; i < SAYS; i++) say_w[i] = (uint8_t)(font_draw_to(dot, FONT_COMPACT, say_place(i).x + 1, say_place(i).y + 1, say[i], RGB5(31, 31, 31), EDGE) + 2);
+    for (int i = 0; i < SAYS; i++) say_w[i] = (uint8_t)(font_draw_to(dot, FONT_TEXT, say_place(i).x + 1, say_place(i).y + 1, say[i], RGB5(31, 31, 31), EDGE) + 2);
 }
 
 bool tag_set(const char *const tag[4], const uint8_t paints[4]) {

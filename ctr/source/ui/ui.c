@@ -1,5 +1,4 @@
 #include "ui_int.h"
-#include "zh.h"
 #include "../nametag.h" // name_colour
 #include "../../../port/core/paints.h"
 #include <stddef.h>
@@ -13,11 +12,10 @@ enum { TOP_W = 400, LOW_W = 320, H = 240, FOOT_Y = 216, GROUND = 176, LOW_GROUND
 enum {
     GAP = 6,                            // between things of one group
     SPACE = 12,                         // between groups, and at the edges of the screen
-    PITCH = BAR_H + GAP,                // players; their bars and animations keep the original size
-    BLOCK_W = LOW_W - 2 * SPACE,        // all that is on the bottom screen
-    TEXT_W = 344,                       // instructions on the top screen
+    PITCH = BAR_H + GAP,                // bars, also those of the players
+    BLOCK_W = LOW_W - 2 * SPACE,        // all that is on the bottom screen, and the windows on the top one
     WIDE_W = TOP_W - 2 * SPACE,         // the lobby on the top screen
-    BUTTON_H = 34,
+    BUTTON_H = 30,
     BUTTON_W = (BLOCK_W - GAP) / 2,     // two fill the block; one alone is as wide, in the middle
     BUTTON_Y = H - SPACE - BUTTON_H,    // all else on the bottom screen is centred above it, with or without buttons
     STAR_IN = 16, KIRBY_IN = 25,        // room for them at the left end of a bar, within the block
@@ -26,8 +24,7 @@ enum {
     STAGE_Y = BAR_H + SPACE,            // the top screen between the banner and the ground
     STAGE_H = GROUND - SPACE - STAGE_Y,
     PEOPLE_H = MAP_PLAYERS * PITCH - GAP,
-    LINE = 21, INK = 16,                // full-size Chinese text
-    LATIN_LINE = 16, LATIN_INK = 12,    // original running text; also used for compact Chinese
+    LINE = 16, INK = 12,                // running text: pitch, and height of a capital
     PAD = 10, FRAME_PAD = 18,           // from the edge of a window to the letters, on all sides
 };
 enum { WALK_SHOTS = 10, STAR_SHOTS = 5, STAR_STEPS = 13, SHOT_STAND = 40, SHOT_STAR = 44, SHOT_SPRAY = 49, CELL = 32 };
@@ -209,33 +206,24 @@ static void must_fit(bool fits, const char *text) {
 
 static int middle_of(int h, Font f) { return (h + 1 - font_ink(f)) / 2; } // where letters begin in something h high
 
-static bool chinese(const char *s) {
-    for (; *s; s++) if ((unsigned char)*s >= 128) return true;
-    return false;
-}
-
-static int text_y(int h, Font f, const char *s) {
-    return f != FONT_COMPACT && chinese(s) ? (h - INK) / 2 : middle_of(h, f);
-}
-
 static void foot(const char *s) { // on every page, so that nothing jumps between them: a row of stars where there is nothing to say
     static const uint8_t star[9] = {0x10, 0x10, 0x38, 0xFE, 0x7C, 0x38, 0x7C, 0x6C, 0x44};
     enum { APART = 48, STAR_W = 7, STAR_H = 9 };
     const int w = font_width(FONT_FOOT, s), h = H - FOOT_Y;
     must_fit(w <= TOP_W - 2 * SPACE && font_has(FONT_FOOT, s), s);
     fill(TOP, (Box){0, FOOT_Y, TOP_W, h}, art.head_pal[1]);
-    font_draw(TOP, FONT_FOOT, (TOP_W - w) / 2, FOOT_Y + text_y(h, FONT_FOOT, s), s, WHITE_, -1);
+    font_draw(TOP, FONT_FOOT, (TOP_W - w) / 2, FOOT_Y + middle_of(h, FONT_FOOT), s, WHITE_, -1);
     for (int x = (TOP_W - STAR_W) / 2 % APART; !*s && x < TOP_W; x += APART)
         for (int i = 0; i < STAR_H * 8; i++)
             if (star[i / 8] >> (7 - i % 8) & 1) put(TOP, x + i % 8, FOOT_Y + (h - STAR_H) / 2 + i / 8, RGB5(6, 20, 31));
 }
 
 static void head(UiIcon icon, const char *s) {
-    int w = HEAD_CAP + 6 + font_width(FONT_TITLE, s) + 8 + HEAD_END;
+    int w = HEAD_CAP + 2 + font_width(FONT_TITLE, s) + 2 + HEAD_END;
     must_fit(w <= TOP_W - SPACE && font_has(FONT_TITLE, s), s);
     art_chain(TOP, w - HEAD_END, TOP_W);
-    stretch_bar(TOP, &art.head[icon], HEAD_CAP, HEAD_END, (Box){0, 0, w, art.head[icon].h}, art.head_pal);
-    font_draw(TOP, FONT_TITLE, HEAD_CAP + 6, text_y(BAR_H, FONT_TITLE, s), s, WHITE_, -1);
+    stretch_bar(TOP, &art.head[icon], HEAD_CAP, HEAD_END, 0, 0, w, art.head_pal);
+    font_draw(TOP, FONT_TITLE, HEAD_CAP + 2, middle_of(BAR_H, FONT_TITLE), s, WHITE_, -1);
 }
 
 static void inset(int t, Box b, const uint16_t *pal) {
@@ -261,8 +249,7 @@ static void value_text(int t, Box b, const char *s, uint16_t ink, bool right) {
     size_t n = strlen(s);
     must_fit(font_width(f, s) <= b.w - 8 && font_has(f, s), s);
     while (n && font_width_n(f, s, n) > b.w - 8) n = previous_char(s, n);
-    int y = chinese(s) ? (b.h - INK) / 2 : middle_of(b.h - 2, f);
-    font_draw_n(t, f, right ? b.x + b.w - 5 - font_width_n(f, s, n) : b.x + 5, b.y + y, s, n, ink, -1);
+    font_draw_n(t, f, right ? b.x + b.w - 5 - font_width_n(f, s, n) : b.x + 5, b.y + middle_of(b.h - 2, f), s, n, ink, -1);
 }
 
 static uint16_t bar_ink(bool gold) { return gold ? art.bar_pal[1][1] : RGB5(9, 9, 10); }
@@ -283,55 +270,46 @@ static int field_width(void) {
 }
 
 typedef struct {
-    Font font;
-    int lines, pitch, h;
+    int lines, h;
 } Setting;
 
-// Keep the original Latin metrics. Switch Chinese to the compact face only when the full-size text won't fit.
-static Setting set_text(const char *s, int w, int pad, int most, int room) {
-    bool full = chinese(s);
-    Font f = FONT_TEXT;
-    int lines = font_wrap(-1, f, 0, 0, w - 2 * pad, LINE, most + 1, true, s, 0);
-    if (full && (lines > most || (lines - 1) * LINE + INK + 2 * pad > room)) {
-        full = false;
-        f = FONT_COMPACT;
-        lines = font_wrap(-1, f, 0, 0, w - 2 * pad, LATIN_LINE, most + 1, true, s, 0);
-    }
-    must_fit(lines <= most && font_has(f, s), s);
+// A text with its window: not more than `most` lines.
+static Setting set_text(const char *s, int w, int pad, int most) {
+    int lines = font_wrap(-1, FONT_TEXT, 0, 0, w - 2 * pad, LINE, 20, true, s, 0);
+    must_fit(lines <= most && font_has(FONT_TEXT, s), s);
     if (lines > most) lines = most;
-    int pitch = full ? LINE : LATIN_LINE, ink = full ? INK : LATIN_INK;
-    return (Setting){f, lines, pitch, (lines - 1) * pitch + ink + 2 * pad};
+    return (Setting){lines, (lines - 1) * LINE + INK + 2 * pad};
 }
 
 bool ui_fits(const char *s) {
-    return font_width(FONT_TEXT, s) <= TEXT_W - 2 * PAD;
+    return font_width(FONT_TEXT, s) <= BLOCK_W - 2 * PAD;
 }
 
 // A window as high as its text, in the middle of `in`.
 static void text_box(int t, Box in, const char *s, int most, uint16_t field) {
     uint16_t pal[16];
-    Setting set = set_text(s, in.w, PAD, most, in.h);
+    Setting set = set_text(s, in.w, PAD, most);
     Box b = {in.x, in.y + (in.h - set.h) / 2, in.w, set.h};
     memcpy(pal, art.box_pal, sizeof pal);
     pal[1] = field;
     stretch_box(t, &art.box, 10, 14, 6, b, pal);
-    font_wrap(t, set.font, b.x + PAD, b.y + PAD, b.w - 2 * PAD, set.pitch, set.lines, true, s, WHITE_);
+    font_wrap(t, FONT_TEXT, b.x + PAD, b.y + PAD, b.w - 2 * PAD, LINE, set.lines, true, s, WHITE_);
 }
 
 // Up to four lines in up to three parts, with a gap between two parts, in a window that always has this height:
 // with the bar under it, it is as high as the stage.
-enum { PART_GAP = 3, PARTS_H = STAGE_H - SPACE - BAR_H };
+enum { PART_GAP = GAP, PARTS_H = 3 * LINE + INK + 2 * PART_GAP + 2 * PAD };
 static void parts_box(Box b, const char *s) {
     char part[sizeof now.text];
     for (int draw = 0, y = 0; draw < 2; draw++) {
         int all = 0;
         for (const char *p = s; p; p = strchr(p, '\f') ? strchr(p, '\f') + 1 : NULL) {
             snprintf(part, sizeof part, "%.*s", (int)strcspn(p, "\f"), p);
-            Setting set = set_text(part, b.w, PAD, 2, b.h);
-            if (draw) font_wrap(TOP, set.font, b.x + PAD, y + all, b.w - 2 * PAD, set.pitch, set.lines, true, part, WHITE_);
-            all += set.h - 2 * PAD + PART_GAP;
+            int h = set_text(part, b.w, PAD, 2).lines * LINE;
+            if (draw) font_wrap(TOP, FONT_TEXT, b.x + PAD, y + all, b.w - 2 * PAD, LINE, 2, true, part, WHITE_);
+            all += h + PART_GAP;
         }
-        all -= PART_GAP;
+        all -= PART_GAP + LINE - INK;
         if (draw) break;
         must_fit(all <= b.h - 2 * PAD, s);
         stretch_box(TOP, &art.box, 10, 14, 6, b, art.box_pal);
@@ -374,7 +352,7 @@ static void player_ping(int t, const UiPlayer *p, int x, int y, int w) {
 
 static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
     const uint16_t *pal = art.bar_pal[p->present];
-    stretch_bar(t, &art.bar, BAR_CAP, BAR_END, (Box){x, y, w, BAR_H}, pal);
+    stretch_bar(t, &art.bar, BAR_CAP, BAR_END, x, y, w, pal);
     if (art.number[i].w) {
         uint16_t own[16];
         memcpy(own, pal, sizeof own);
@@ -394,27 +372,21 @@ static void player_bar(int t, int i, const UiPlayer *p, int x, int y, int w) {
     if (p->present && p->starts) {
         const char *host = end + 4 + font_width(FONT_TEXT, "房主") <= right ? "房主" : "主";
         right -= font_width(FONT_TEXT, host);
-        font_draw(t, FONT_TEXT, right, name.y + (name.h - INK) / 2, host, WHITE_, -1);
+        font_draw(t, FONT_TEXT, right, name.y + 2, host, WHITE_, -1);
         right -= 8;
     }
     // Your own name is yellow; the word is there too if the name leaves room for it.
     if (p->present && p->local && end + 8 + font_width(FONT_TEXT, "你") <= right)
-        font_draw(t, FONT_TEXT, right - font_width(FONT_TEXT, "你"), name.y + (name.h - INK) / 2, "你", SUN, -1);
+        font_draw(t, FONT_TEXT, right - font_width(FONT_TEXT, "你"), name.y + 2, "你", SUN, -1);
 }
 
 // --- Rows and buttons on the bottom screen --------------------------------------------
 
-// Short menus have large choices. Six list rows still leave room for the cursor and the bottom buttons.
-static bool large_rows(void) { return now.kind == UI_TITLE || (now.kind == UI_ROWS && !now.total && now.rows >= 2 && now.rows <= 3); }
-static int row_height(void) { return large_rows() ? 36 : 27; }
-static int row_gap(void) { return large_rows() ? 9 : 3; }
-static int row_pitch(void) { return row_height() + row_gap(); }
-
 static int row_y(int i) { // the bar
     const int low = now.button[2].label[0] ? BUTTON_Y - GAP - BUTTON_H : BUTTON_Y;
-    return (low - (now.rows * row_pitch() - row_gap()) + 1) / 2 + i * row_pitch();
+    return (low - (now.rows * PITCH - GAP)) / 2 + i * PITCH;
 }
-static Box row_box(int i) { return (Box){SPACE, row_y(i) - row_gap() / 2, BLOCK_W, row_pitch()}; } // what a finger hits
+static Box row_box(int i) { return (Box){SPACE, row_y(i) - GAP / 2, BLOCK_W, PITCH}; } // what a finger hits
 
 static Box button_box(int i) {
     if (i == 2) return (Box){SPACE, BUTTON_Y - GAP - BUTTON_H, BLOCK_W, BUTTON_H};
@@ -422,22 +394,10 @@ static Box button_box(int i) {
     return (Box){only ? (LOW_W - BUTTON_W) / 2 : SPACE + i * (BUTTON_W + GAP), BUTTON_Y, BUTTON_W, BUTTON_H};
 }
 
-// Centre the visible ink, not the empty outer columns in a fixed-width Chinese cell.
-// With a key on the left, the edge of the key is already the edge of the group.
-static int centred_width(Font f, const char *s, bool key) {
-    int w = font_width(f, s);
-    size_t n = strlen(s);
-    if (n < 3) return w;
-    const uint16_t *left = key ? NULL : zh_for_size(s, n, INK), *right = zh_for_size(s + n - 3, 3, INK);
-    for (int i = 0; left && i < INK && !left[i]; i++) w++;
-    for (int i = INK - 1; right && i >= 0 && !right[i]; i--) w--;
-    return w;
-}
-
 static void button_at(const UiButton *b, int i, Box at) {
     if (!b->label[0]) return;
-    int key = b->key ? art.key[key_of(b->key)].w + GAP : 0, w = key + centred_width(FONT_BUTTON, b->label, key != 0);
-    must_fit(key + font_width(FONT_BUTTON, b->label) <= at.w - 2 * PAD && font_has(FONT_BUTTON, b->label), b->label);
+    int key = b->key ? art.key[key_of(b->key)].w + GAP : 0, w = key + font_width(FONT_BUTTON, b->label);
+    must_fit(w <= at.w - 2 * PAD && font_has(FONT_BUTTON, b->label), b->label);
     uint16_t pal[16];
     memcpy(pal, art.box_pal, sizeof pal);
     if (b->dim) pal[1] = RGB5(11, 11, 12), pal[2] = RGB5(20, 20, 20);
@@ -446,7 +406,7 @@ static void button_at(const UiButton *b, int i, Box at) {
     if (key) key += (at.w - w) & 1, w += (at.w - w) & 1; // so that both together stand exactly in the middle
     int x = at.x + (at.w - w) / 2;
     if (key) draw_key(LOW, x, at.y + (at.h - art.key[key_of(b->key)].h) / 2, b->key, b->dim);
-    font_draw(LOW, FONT_BUTTON, x + key, at.y + text_y(at.h, FONT_BUTTON, b->label), b->label, b->dim ? RGB5(22, 22, 22) : WHITE_, -1);
+    font_draw(LOW, FONT_BUTTON, x + key, at.y + 7 + middle_of(15, FONT_BUTTON), b->label, b->dim ? RGB5(22, 22, 22) : WHITE_, -1);
 }
 static void button(int i) { button_at(&now.button[i], i, button_box(i)); }
 
@@ -464,7 +424,7 @@ static void progress_bar(int y, int percent) {
     char s[16];
     if (percent > 100) percent = 100;
     snprintf(s, sizeof s, "%d%%", percent);
-    stretch_bar(TOP, &art.bar, BAR_CAP, BAR_END, (Box){x, y, 184, BAR_H}, pal);
+    stretch_bar(TOP, &art.bar, BAR_CAP, BAR_END, x, y, 184, pal);
     blit(TOP, &art.progress, (Box){0, 0, W, 18}, x + 40, y + 3, pal);
     int full = percent / 10;
     if (full) blit(TOP, &art.filled[full - 1], (Box){0, 0, art.filled[full - 1].w, 18}, x + 40, y + 3, art.progress_pal);
@@ -474,14 +434,14 @@ static void progress_bar(int y, int percent) {
 
 static void draw_screen(void);
 
-static const Box lobby_window = {SPACE, STAGE_Y + PEOPLE_H + GAP, WIDE_W, FOOT_Y - GAP - (STAGE_Y + PEOPLE_H + GAP)};
+static const Box lobby_window = {SPACE, STAGE_Y + PEOPLE_H + SPACE, WIDE_W, FOOT_Y - SPACE - (STAGE_Y + PEOPLE_H + SPACE)};
 
 static Box alert_box(void) { // where the Kirbys walk
     if (now.kind == UI_LOBBY) return lobby_window;
+    int h = set_text(now.alert, BLOCK_W, PAD, 4).h;
     enum { LOGO_END = 137 };
-    int h = set_text(now.alert, TEXT_W, PAD, 4, now.kind == UI_TITLE ? FOOT_Y - LOGO_END : STAGE_H).h;
-    if (now.kind == UI_TITLE) return (Box){(TOP_W - TEXT_W) / 2, LOGO_END + (FOOT_Y - LOGO_END - h) / 2, TEXT_W, h};
-    return (Box){(TOP_W - TEXT_W) / 2, FOOT_Y - SPACE - h, TEXT_W, h};
+    if (now.kind == UI_TITLE) return (Box){(TOP_W - BLOCK_W) / 2, LOGO_END + (FOOT_Y - LOGO_END - h) / 2, BLOCK_W, h};
+    return (Box){(TOP_W - BLOCK_W) / 2, FOOT_Y - SPACE - h, BLOCK_W, h};
 }
 
 static void draw_top(void) {
@@ -514,7 +474,7 @@ static void draw_screen(void) {
     Box stage = {(TOP_W - BLOCK_W) / 2, STAGE_Y, BLOCK_W, STAGE_H};
     if (now.alert[0]) stage.h = alert_box().y - SPACE - STAGE_Y;
     if (now.kind == UI_NUMBER) {
-        enum { SCALE = 5, NUMBER_H = 2 * FRAME_PAD + INK + SPACE + SCALE * LATIN_INK };
+        enum { SCALE = 5, NUMBER_H = 2 * FRAME_PAD + INK + SPACE + SCALE * INK };
         char s[12];
         snprintf(s, sizeof s, "%03d %03d", now.number / 1000 % 1000, now.number % 1000);
         stage.y += (stage.h - NUMBER_H) / 2, stage.h = NUMBER_H;
@@ -524,22 +484,20 @@ static void draw_screen(void) {
         return;
     }
     if (now.kind == UI_ASK) {
-        Setting t = set_text(now.text, BLOCK_W, FRAME_PAD, 5, stage.h);
+        Setting t = set_text(now.text, BLOCK_W, FRAME_PAD, 5);
         stage.y += (stage.h - t.h) / 2, stage.h = t.h;
         window(TOP, stage);
-        font_wrap(TOP, t.font, stage.x + FRAME_PAD, stage.y + FRAME_PAD, BLOCK_W - 2 * FRAME_PAD, t.pitch, t.lines, true, now.text, WHITE_);
+        font_wrap(TOP, FONT_TEXT, stage.x + FRAME_PAD, stage.y + FRAME_PAD, BLOCK_W - 2 * FRAME_PAD, LINE, t.lines, true, now.text, WHITE_);
         return;
     }
-    stage.x = (TOP_W - TEXT_W) / 2, stage.w = TEXT_W;
     if (strchr(now.text, '\f')) {
-        int gap = stage.h < STAGE_H ? GAP : SPACE;
-        int y = stage.y + (stage.h - PARTS_H - gap - BAR_H) / 2;
-        parts_box((Box){stage.x, y, stage.w, PARTS_H}, now.text);
-        if (now.progress >= 0) progress_bar(y + PARTS_H + gap, now.progress);
+        int y = stage.y + (stage.h - PARTS_H - SPACE - BAR_H) / 2;
+        parts_box((Box){stage.x, y, BLOCK_W, PARTS_H}, now.text);
+        if (now.progress >= 0) progress_bar(y + PARTS_H + SPACE, now.progress);
         return;
     }
-    int bar = now.progress >= 0 ? SPACE + BAR_H : 0, h = now.text[0] ? set_text(now.text, stage.w, PAD, 7, stage.h - bar).h : 0, y = stage.y + (stage.h - h - bar) / 2;
-    if (h) text_box(TOP, (Box){stage.x, y, stage.w, h}, now.text, 7, art.box_pal[1]);
+    int bar = now.progress >= 0 ? SPACE + BAR_H : 0, h = now.text[0] ? set_text(now.text, BLOCK_W, PAD, 7).h : 0, y = stage.y + (stage.h - h - bar) / 2;
+    if (h) text_box(TOP, (Box){stage.x, y, BLOCK_W, h}, now.text, 7, art.box_pal[1]);
     if (bar) progress_bar(y + h + SPACE, now.progress);
 }
 
@@ -548,9 +506,9 @@ static void draw_row(int i) {
     int x = SPACE + STAR_IN, y = row_y(i), w = BLOCK_W - STAR_IN;
     const bool dim = now.row[i].dim, gold = !dim && (held >= UI_ROW && held < UI_BUTTON ? held == i : i == now.cursor);
     const uint16_t *pal = art.bar_pal[gold], grey = RGB5(20, 20, 21);
-    const int field = field_width(), h = row_height();
-    stretch_bar(LOW, &art.bar, BAR_CAP, BAR_END, (Box){x, y, w, h}, pal);
-    Box b = {x + w - VALUE_END - field, y + 3, field, h - 6};
+    const int field = field_width();
+    stretch_bar(LOW, &art.bar, BAR_CAP, BAR_END, x, y, w, pal);
+    Box b = {x + w - VALUE_END - field, y + 3, field, 18};
     if (now.row[i].name) {
         const Box name = {x + LABEL_X, b.y, b.x - GAP - x - LABEL_X, b.h};
         inset(LOW, name, pal);
@@ -564,15 +522,15 @@ static void draw_row(int i) {
         value_text(LOW, name, cut, dim ? grey : gold ? WHITE_ : PALE, false);
     } else {
         must_fit(font_width(FONT_ENTRY, label) <= w - LABEL_X - VALUE_END - (*value || now.row[i].key ? VALUE_GAP + field : 0) && font_has(FONT_ENTRY, label), label);
-        const int tx = large_rows() && !field ? x + (w - centred_width(FONT_ENTRY, label, false)) / 2 : x + LABEL_X;
-        font_draw(LOW, FONT_ENTRY, tx, y + text_y(h, FONT_ENTRY, label), label, dim ? grey : bar_ink(gold), WHITE_);
+        int inset_y = (unsigned char)*label >= 128 ? (BAR_H - 12) / 2 : middle_of(BAR_H, FONT_ENTRY);
+        font_draw(LOW, FONT_ENTRY, x + LABEL_X, y + inset_y, label, dim ? grey : bar_ink(gold), gold ? pal[7] : PALE);
     }
     if (now.row[i].key == '?') {
         inset(LOW, b, pal);
         font_draw(LOW, FONT_TEXT, b.x + (b.w - font_width(FONT_TEXT, "...")) / 2, b.y + middle_of(b.h - 2, FONT_TEXT), "...", WHITE_, -1);
     } else if (now.row[i].key) { // the signs stand below each other
         const Pic *p = &art.key[key_of(now.row[i].key)];
-        draw_key(LOW, b.x + (b.w - p->w) / 2, y + (h - p->h) / 2, now.row[i].key, dim);
+        draw_key(LOW, b.x + (b.w - p->w) / 2, y + (BAR_H - p->h) / 2, now.row[i].key, dim);
     }
     if (!*value) return;
     inset(LOW, b, pal);
@@ -590,8 +548,8 @@ static bool anyone(const UiView *v) {
 
 // Between the players and the buttons of UI_PLAY: a problem, else a question or a hint.
 static Box middle(void) {
-    const int y = anyone(&now) ? SPACE + PEOPLE_H : 0;
-    return (Box){SPACE, y, BLOCK_W, BUTTON_Y - y};
+    const int h = BUTTON_Y - SPACE - PEOPLE_H;
+    return (Box){SPACE, anyone(&now) ? BUTTON_Y - h : (BUTTON_Y - h) / 2, BLOCK_W, h};
 }
 static void draw_middle(void) {
     const char *s = now.alert[0] ? now.alert : now.below;
@@ -603,7 +561,7 @@ static void draw_middle(void) {
 // ui_list() puts them in place. In the menus the question is part of the page.
 
 enum {
-    ASK_BUTTON_W = 100, ASK_PAD = 16, ASK_GAP = 4, ASK_H = 2 * ASK_PAD + 2 * INK + 3 * ASK_GAP + BUTTON_H, ASK_Y = (H - ASK_H) / 2,
+    ASK_BUTTON_W = 100, ASK_H = FRAME_PAD + INK + GAP + INK + SPACE + BUTTON_H + FRAME_PAD, ASK_Y = (H - ASK_H) / 2, 
     ROWS_OFF = 3, // so much lower, so that its frame does not end where a row of the list does
     NOTICE_AT = 136, WHO_H = 18, WHO_W = 24, NOTICE_PAD = 8, // WHO: the line of a player, and the small Kirby in it
 };
@@ -611,15 +569,15 @@ enum { MAP_TOP = 24, MAP_END = 200 }; // the map between its bars
 static int ask_y(void) { return now.kind == UI_OVER ? ASK_Y : ASK_Y + ROWS_OFF; }
 static bool over_new[2]; // the question, the notice: the texture does not have it yet
 
-static Box ask_button(int i, int y) { return (Box){LOW_W / 2 + (i ? STAR_IN : -STAR_IN - ASK_BUTTON_W), y + ASK_H - ASK_PAD - BUTTON_H, ASK_BUTTON_W, BUTTON_H}; }
+static Box ask_button(int i, int y) { return (Box){LOW_W / 2 + (i ? STAR_IN : -STAR_IN - ASK_BUTTON_W), y + ASK_H - FRAME_PAD - BUTTON_H, ASK_BUTTON_W, BUTTON_H}; }
 
 static void draw_question(int y) {
     const UiQuestion *q = &now.question;
     window(LOW, (Box){SPACE, y, BLOCK_W, ASK_H});
     must_fit(font_width(FONT_TEXT, q->text) <= BLOCK_W - 2 * FRAME_PAD && font_has(FONT_TEXT, q->text), q->text);
     must_fit(font_width(FONT_TEXT, q->line) <= BLOCK_W - 2 * FRAME_PAD && font_has(FONT_TEXT, q->line), q->line);
-    font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, q->text)) / 2, y + ASK_PAD, q->text, WHITE_, -1);
-    font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, q->line)) / 2, y + ASK_PAD + INK + ASK_GAP, q->line, SUN, -1);
+    font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, q->text)) / 2, y + FRAME_PAD, q->text, WHITE_, -1);
+    font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, q->line)) / 2, y + FRAME_PAD + INK + GAP, q->line, SUN, -1);
     for (int i = 0; i < UI_PAIR; i++) button_at(&q->answer[i], i, ask_button(i, y));
 }
 
@@ -637,7 +595,7 @@ static Box notice_box(void) { // in the texture; h = 0: none
     const char *s = now.alert[0] ? now.alert : now.below;
     int who = now.alert[0] ? 0 : with_news(&now), h = 0;
     if (who) h = NOTICE_PAD + who * WHO_H + (now.below[0] ? 2 + INK : 0) + NOTICE_PAD;
-    else if (*s) h = set_text(s, BLOCK_W, PAD, 3, H - 2 * GAP - ASK_Y - ASK_H).h;
+    else if (*s) h = set_text(s, BLOCK_W, PAD, 3).h;
     return (Box){SPACE, NOTICE_AT, BLOCK_W, h};
 }
 
@@ -657,10 +615,10 @@ static void draw_notice(void) {
         if (!now.news[i][0]) continue;
         const uint8_t *c = name_colour(i, now.player[i].colour);
         const int x = who_x(i) + WHO_W + before_w(), w = font_width(FONT_TEXT, now.player[i].tag);
-        if (now.before[0]) font_draw(LOW, FONT_TEXT, who_x(i) + WHO_W, y + text_y(WHO_H, FONT_TEXT, now.before), now.before, WHITE_, -1);
+        if (now.before[0]) font_draw(LOW, FONT_TEXT, who_x(i) + WHO_W, y + 2, now.before, WHITE_, -1);
         must_fit(who_x(i) >= b.x + PAD && font_has(FONT_TEXT, now.player[i].tag), now.player[i].tag);
         font_draw_name(LOW, FONT_TEXT, x, y + 2, now.player[i].tag, c, 0);
-        font_draw(LOW, FONT_TEXT, x + w + who_gap(), y + text_y(WHO_H, FONT_TEXT, now.news[i]), now.news[i], WHITE_, -1);
+        font_draw(LOW, FONT_TEXT, x + w + who_gap(), y + 2, now.news[i], WHITE_, -1);
         y += WHO_H;
     }
     font_draw(LOW, FONT_TEXT, (LOW_W - font_width(FONT_TEXT, now.below)) / 2, y + 1, now.below, WHITE_, -1);
@@ -668,7 +626,7 @@ static void draw_notice(void) {
 
 static void scroll_mark(void) { // which part of a long list is to be seen
     enum { MARK_X = LOW_W - SPACE + 4, MARK_W = 4 };
-    const int y = row_y(0), h = row_y(now.rows - 1) + row_height() - y, part = h * now.rows / now.total, mark = part < 16 ? 16 : part;
+    const int y = row_y(0), h = row_y(now.rows - 1) + BAR_H - y, part = h * now.rows / now.total, mark = part < 16 ? 16 : part;
     fill(LOW, (Box){MARK_X, y, MARK_W, h}, art.box_pal[1]);
     fill(LOW, (Box){MARK_X, y + (h - mark) * now.first / (now.total - now.rows), MARK_W, mark}, SUN);
 }
@@ -885,10 +843,10 @@ static void drag(const MapInput *t) {
     }
     if (!was_down) drag_from = t->y < BUTTON_Y ? t->y : -1;
     if (drag_from < 0) return;
-    const int by = t->y - drag_from, pitch = row_pitch();
-    dragging |= by > pitch / 3 || by < -pitch / 3;
+    const int by = t->y - drag_from;
+    dragging |= by > PITCH / 3 || by < -PITCH / 3;
     if (dragging) held = UI_NOTHING;
-    if (by >= pitch || by <= -pitch) dragged -= by / pitch, drag_from += by / pitch * pitch;
+    if (by >= PITCH || by <= -PITCH) dragged -= by / PITCH, drag_from += by / PITCH * PITCH;
 }
 
 int ui_dragged(void) {
@@ -982,7 +940,7 @@ static bool star_shown(void) { return !now.ask && now.rows && now.cursor >= 0 &&
 static void list_star(UiList *l) { // at an answer
     if (now.question.cursor < 0 || held != UI_NOTHING) return;
     const Box b = ask_button(now.question.cursor, ask_y());
-    add(l, SPR, cell(SHOT_STAR + star_shot()), b.x - STAR_IN, b.y - STAR_UP + (BUTTON_H - BAR_H) / 2, false);
+    add(l, SPR, cell(SHOT_STAR + star_shot()), b.x - STAR_IN, b.y - STAR_UP, false);
 }
 
 static void list_over(UiList *l) {
@@ -1021,10 +979,7 @@ UiList ui_list(bool bottom) {
     if (now.kind == UI_BLACK) return l;
     if (bottom) {
         if (now.ask) list_star(&l);
-        if (star_shown()) {
-            const int y = row_y(now.cursor) - STAR_UP + (row_height() - BAR_H) / 2;
-            add(&l, SPR, cell(SHOT_STAR + star_shot()), SPACE, y < 0 ? 0 : y, false);
-        }
+        if (star_shown()) add(&l, SPR, cell(SHOT_STAR + star_shot()), SPACE, row_y(now.cursor) - STAR_UP, false);
         return l;
     }
     if (!rom_art || (now.alert[0] && now.kind != UI_LOBBY)) return l;

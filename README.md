@@ -1,6 +1,6 @@
 # 星之卡比 镜之大迷宫 3DS 联机版 · 简体中文实验分支
 
-基于 [nyannurs/katam-3ds-mp 0.14.1](https://github.com/nyannurs/katam-3ds-mp/releases/tag/v0.14.1)，同步至 [7ed160b](https://github.com/nyannurs/katam-3ds-mp/commit/7ed160be12bf26b53a17b2d018baa5d71a2ea422)。简体中文预览版：**[RC5 · 16px 菜单](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.14.1-cn-rc.5)** 或 **[RC4 · 12px 菜单](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.14.1-cn-rc.4)**。两版均含 L/R 教程和游戏右下角区域名修复，均不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
+基于 [nyannurs/katam-3ds-mp 0.14.1](https://github.com/nyannurs/katam-3ds-mp/releases/tag/v0.14.1)，同步至 [7ed160b](https://github.com/nyannurs/katam-3ds-mp/commit/7ed160be12bf26b53a17b2d018baa5d71a2ea422)。**[0.14.1-cn-rc.4 简体中文预览版 · 12px](https://github.com/frilxy/katam-3ds-mp-cn/releases/tag/0.14.1-cn-rc.4)** 不是 GBA ROM 补丁。下方英文原文的下载链接指向上游英文版。
 
 **设置 → 按键设置**：选中动作后按 A，再按想使用的按键。若该键已分配，两项会互换。触摸下屏取消，按 X 恢复默认。摇杆仍控制移动，3DS 外层菜单操作不变。游戏原图中的按键标识仍按默认布局显示，改键后以设置页为准。
 
@@ -13,11 +13,10 @@
 
 系列和角色名参考[任天堂卡比专题](https://www.nintendo.com/tw/character/kirby/about/index.html)和[新星同盟图鉴](https://www.nintendo.com/hk/switch/kirby_star_allies/pc/friends/index.html)，阳伞、石块、睡觉、爆裂等参考[官方复制能力介绍](https://www.nintendo.com/hk/switch/a2jya/copy/)，十亿吨拳击参考[热闹魔法洛亚乐园](https://www.nintendo.com/hk/switch/a2jya/mahoroa/)。同系列术语仅作参考，并非本作官方中文版。各区域名及未查到官译的敌人、能力名为暂译。
 
-RC5 的 3DS 菜单使用 [GNU Unifont 16.0.04](https://unifoundry.com/pub/unifont/unifont-16.0.04/font-builds/unifont-16.0.04.hex.gz) 原生 16px 点阵，选项保留白色描边。游戏内原作画面、紧凑提示及放不下的大段说明使用 [缝合像素字体 12px 简体等宽版](https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10)。授权见 [Unifont](ctr/romfs/unifont-ofl.txt) 和 [缝合像素字体](ctr/fonts/fusion)。已提交两套字模，正常构建不需要安装字体。修改中文文案后，依次使用解压的简体 BDF 和上面的 HEX 压缩包更新同一索引下的两套字模：
+中文使用 [缝合像素字体 12px 简体等宽版](https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10) 的子集，授权见 [ctr/fonts/fusion](ctr/fonts/fusion)。已提交字模，正常构建不需要安装字体。修改中文文案后，从该版本的 12px monospaced BDF 压缩包解出简体字库，运行以下命令更新字模：
 
 ```sh
 python3 ctr/tools/zh_font.py /path/to/fusion-pixel-12px-monospaced-zh_hans.bdf
-python3 ctr/tools/unifont.py /path/to/unifont-16.0.04.hex.gz
 python3 ctr/test/check_cn.py
 ```
 
