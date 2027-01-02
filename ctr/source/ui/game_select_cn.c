@@ -1,4 +1,5 @@
 #include "game_select_cn.h"
+#include "retry_cn.h"
 #include "../map/map_int.h"
 #include "zh.h"
 #include <string.h>
@@ -44,6 +45,7 @@ static void caption(uint16_t *px, int stride) {
         {1986338, "一拳击碎大地！"}, {2136899, "乘风破浪，勇夺第一！"},
         {2077520, "连续挑战所有首领！"}, {836933, "单人游玩"},
         {1890994, "联机游玩，支持二至四人"},
+        {1747125, "请选择用于游戏的卡带"},
     };
     uint16_t paper = px[0], ink = paper;
     for (int x = 0; x < 240 && ink == paper; x++) ink = px[3 * stride + x];
@@ -68,6 +70,10 @@ static void caption(uint16_t *px, int stride) {
 // obscure the label. Never sample or overwrite a foreground sprite.
 enum { OBJ = 0x10000, VRAM_SIZE = 0x18000, TILE = 32, BAR = 154, STEP = 66, POP = 418 };
 static uint8_t translated[VRAM_SIZE] __attribute__((aligned(32)));
+
+uint8_t *game_select_cn_copy(const uint8_t *vram) {
+    return memcpy(translated, vram, VRAM_SIZE);
+}
 
 // Title and bars are made of 32x16 + 32x8 strips. Only the last bar
 // strip is narrower (16x16). The popup uses a 64x32 and a 32x32,
@@ -134,7 +140,8 @@ static bool same_tiles(const uint8_t *tiles, uint32_t addr, unsigned count) {
 const uint8_t *game_select_cn_tiles(const uint8_t *vram, const uint16_t *oam) {
     const uint8_t *obj = vram + OBJ;
     bool games = same_tiles(obj, 0x08767C6C, 57);
-    if (!games && !same_tiles(obj, 0x0876754C, 57)) return vram;
+    bool cable = !games && same_tiles(obj, 0x0876838C, 57);
+    if (!games && !cable && !same_tiles(obj, 0x0876754C, 57)) return retry_cn_tiles(vram, oam);
     int popup = -100, selection = 0, row[4] = {0}, pal[4] = {0};
     bool active = false;
     for (int i = 0; i < 128; i++, oam += 4) {
@@ -153,10 +160,13 @@ const uint8_t *game_select_cn_tiles(const uint8_t *vram, const uint16_t *oam) {
         }
     }
     if (!active) return vram;
-    memcpy(translated, vram, VRAM_SIZE);
-    uint8_t *dst = translated + OBJ;
+    uint8_t *dst = game_select_cn_copy(vram) + OBJ;
     for (int y = 7; y < 17; y++)
-        for (int x = 48; x < 137; x++) pixel(dst, x, y, HEADER, 1);
+        for (int x = cable ? 45 : 48; x < 137; x++) pixel(dst, x, y, HEADER, 1);
+    if (cable) {
+        word(dst, HEADER, 91, 6, "等待通信", 7);
+        return translated;
+    }
     word(dst, HEADER, 92, 6, games ? "小游戏" : "游戏选择", 7);
     if (selection && same_tiles(obj + POP*TILE, 0x087861CC, 84))
         players(dst + POP*TILE, selection);
@@ -176,6 +186,19 @@ void game_select_cn_draw(const AppPicture *p) {
     if (!wide && (p->width != 240 || p->height != 160)) return;
     uint16_t *px = (uint16_t *)(uintptr_t)p->pixels;
     int stride = p->stride;
+    // The GBA cable screen is not the port's multiplayer lobby. Match only
+    // the USA connection instructions (BG 0x13b), not other link messages.
+    uint16_t *box = px + (wide ? 80 + 40*stride : 0) + 108*stride + 17;
+    uint16_t white = box[stride+7];
+    if (box[0] != white && box[206] == box[0] && box[39*stride] == box[0] &&
+        pattern(box, stride, 207, 40, white) == 5538635) {
+        uint16_t paper = box[0];
+        fill(box, stride, 207, 40, paper);
+        text(box, stride, 103, 0, "正在等待原版通信线连接。", white, paper, paper);
+        text(box, stride, 103, 14, "如需联机，请返回主菜单", white, paper, paper);
+        text(box, stride, 103, 28, "选择「多人游戏」。", white, paper, paper);
+        return;
+    }
     // BG0 is separate from the OBJ layer. Do not gate the caption on the
     // title's pixels: the title can be covered by a character too.
     uint16_t *footer = px + (p->height-16)*stride + (wide ? 80 : 0);

@@ -16,6 +16,7 @@ typedef struct {
 } UiState;
 
 void ui_from_menu(UiView *v, const Menu *m, const UiState *s);
+const char *ui_status_text(const char *status);
 // A page of its own: a problem with the ROM, a failed save. a, b: labels of the buttons, NULL = none.
 void ui_page(UiView *v, const char *title, const char *text, const char *a, const char *b);
 void ui_black(UiView *v, int busy);

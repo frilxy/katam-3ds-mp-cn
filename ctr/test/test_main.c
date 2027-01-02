@@ -1801,28 +1801,28 @@ static void test_dropped(void) {
     CHECK(people_here(&l, 0) == 7); // before the first frame
     l.player[1].gone = NIF_LOST;
     CHECK(people_here(&l, 8 | 2) == 5 && dropped_news(&d, &l, 8 | 2, s, sizeof s));
-    CHECK(!strcmp(s, "Ben dropped out."));
+    CHECK(!strcmp(s, "Ben 已掉线。"));
     CHECK(!dropped_news(&d, &l, 8 | 2, s, sizeof s)); // told once
     l.player[2].gone = NIF_LEFT;
-    CHECK(dropped_news(&d, &l, 8 | 4 | 2, s, sizeof s) && !strcmp(s, "Cleo left."));
+    CHECK(dropped_news(&d, &l, 8 | 4 | 2, s, sizeof s) && !strcmp(s, "Cleo 已离开。"));
     CHECK(people_here(&l, 14) == 1 && l.player[1].present); // the names stay for the save
     dropped_begin(&d);
-    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ben dropped out.\nCleo left."));
+    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ben 已掉线。\nCleo 已离开。"));
     // The names: free places from the start, and who is gone from the frame the mask says, whatever anybody is called.
     for (int mask = 0; mask < 16; mask++)
         for (int i = 0; i < 4; i++) CHECK(!strcmp(name_here(&l, (uint8_t)mask, i), i == 3 || mask >> i & 1 ? "CPU" : tag[i]));
     strcpy(l.player[1].tag, "CPU"), dropped_begin(&d);
-    CHECK(people_here(&l, 8) == 7 && !dropped_news(&d, &l, 8, s, sizeof s) && dropped_news(&d, &l, 8 | 2, s, sizeof s) && !strcmp(s, "CPU dropped out."));
+    CHECK(people_here(&l, 8) == 7 && !dropped_news(&d, &l, 8, s, sizeof s) && dropped_news(&d, &l, 8 | 2, s, sizeof s) && !strcmp(s, "CPU 已掉线。"));
     for (int i = 0; i < 4; i++) l.player[i].present = true, l.player[i].gone = NIF_LOST, strcpy(l.player[i].tag, "WWWWWWWWWWWW");
     dropped_begin(&d);
-    CHECK(dropped_news(&d, &l, 6, s, sizeof s) && !strcmp(s, "WWWWWWWWWWWW dropped out.\nWWWWWWWWWWWW dropped out."));
+    CHECK(dropped_news(&d, &l, 6, s, sizeof s) && !strcmp(s, "WWWWWWWWWWWW 已掉线。\nWWWWWWWWWWWW 已掉线。"));
     dropped_begin(&d);
-    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "WWWWWWWWWWWW, WWWWWWWWWWWW\nand WWWWWWWWWWWW dropped out."));
+    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "WWWWWWWWWWWW, WWWWWWWWWWWW\n和 WWWWWWWWWWWW 已掉线。"));
     for (int i = 0; i < 3; i++) strcpy(l.player[i + 1].tag, tag[i]), l.player[i + 1].gone = NIF_LEFT;
     dropped_begin(&d);
-    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ann, Ben\nand Cleo left."));
+    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ann, Ben\n和 Cleo 已离开。"));
     l.player[2].gone = NIF_LOST, dropped_begin(&d);
-    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ann, Ben\nand Cleo are gone."));
+    CHECK(dropped_news(&d, &l, 14, s, sizeof s) && !strcmp(s, "Ann, Ben\n和 Cleo 已断开连接。"));
 }
 
 // Whose Kirby is sprayed in the lobby.

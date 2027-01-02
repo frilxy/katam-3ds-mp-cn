@@ -25,11 +25,11 @@ bool dropped_news(Dropped *d, const NifLobby *l, uint8_t cpu_mask, char *out, si
         if (!p->present || i == l->local_slot || (here | d->told) >> i & 1) continue;
         news |= (uint8_t)(1 << i), left += p->gone == NIF_LEFT;
         who[n++] = p->tag;
-        if (at < size) at += (size_t)snprintf(out + at, size - at, "%s%s %s.", at ? "\n" : "", p->tag, p->gone == NIF_LEFT ? "left" : "dropped out");
+        if (at < size) at += (size_t)snprintf(out + at, size - at, "%s%s %s", at ? "\n" : "", p->tag, p->gone == NIF_LEFT ? "已离开。" : "已掉线。");
     }
     if (!news) return false;
     d->told |= news, d->last = news;
     if (n == 3) // three lines have no room everywhere
-        snprintf(out, size, "%s, %s\nand %s %s.", who[0], who[1], who[2], left == 3 ? "left" : left ? "are gone" : "dropped out");
+        snprintf(out, size, "%s, %s\n和 %s %s", who[0], who[1], who[2], left == 3 ? "已离开。" : left ? "已断开连接。" : "已掉线。");
     return true;
 }
