@@ -1,4 +1,5 @@
 #include "game_select_cn.h"
+#include "hud_cn.h"
 #include "retry_cn.h"
 #include "../map/map_int.h"
 #include "zh.h"
@@ -138,6 +139,8 @@ static bool same_tiles(const uint8_t *tiles, uint32_t addr, unsigned count) {
 }
 
 const uint8_t *game_select_cn_tiles(const uint8_t *vram, const uint16_t *oam) {
+    const uint8_t *hud = hud_cn_tiles(vram);
+    if (hud != vram) return hud;
     const uint8_t *obj = vram + OBJ;
     bool games = same_tiles(obj, 0x08767C6C, 57);
     bool cable = !games && same_tiles(obj, 0x0876838C, 57);

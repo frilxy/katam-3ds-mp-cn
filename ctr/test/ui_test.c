@@ -1134,6 +1134,28 @@ static void check_select_tiles(const uint8_t *rom) {
         obj[0] ^= 1;
         expect(game_select_cn_tiles(v, oam) == v, "unrelated screen is untouched");
     }
+
+    // The two rows are not contiguous in character memory. The same slots
+    // are reused for enemy names and HP, sometimes one row at a time.
+    const uint16_t top[] = {0x184,0xF1BD,0xF1BE,0xF1BF,0xF1C0,0xF1C1,0xF1C2,0xF1C3,0xF1C4,0x184};
+    const uint16_t bottom[] = {0xF184,0xF184,0xF1A5,0xF1A6,0xF1A7,0xF1A8,0xF1A9,0xF1AA,0xF1AB,0xF1AC};
+    uint16_t oam[512] = {0};
+    memset(v, 0, sizeof v);
+    memcpy(v + 0xE4A8, top, sizeof top);
+    memcpy(v + 0xE4E8, bottom, sizeof bottom);
+    for (int i = 0; i <= 9; i++) {
+        const uint8_t *area = rom + 0x2F8BA0 + (i % 9)*512;
+        memcpy(v + 0x77A0, area, 256);
+        memcpy(v + 0x74A0, area + 256, 256);
+        memcpy(original, v, sizeof v);
+        const uint8_t *out = game_select_cn_tiles(v, oam);
+        expect(out != v && memcmp(out + 0x77A0, area, 256) && memcmp(out + 0x74A0, area + 256, 256), "both rows of area name");
+        expect(!memcmp(original, v, sizeof v), "live HUD unchanged");
+        if (!i) memcpy(expected, out, sizeof v);
+        if (i == 9) expect(!memcmp(expected, out, sizeof v), "area restored after room changes");
+        v[0x74A0] ^= 1;
+        expect(game_select_cn_tiles(v, oam) == v, "leave partial enemy HP update alone");
+    }
 }
 
 int main(int n, char **arg) {
