@@ -107,20 +107,12 @@ void lay_tiles_rows(int tex, Box b, const uint8_t *px, const uint16_t (*pal)[16]
     }
 }
 
-// Repeat the column after the left cap. Taller menu rows keep both rims at their original thickness.
-void stretch_bar(int tex, const Pic *p, int cap, int end, Box to, const uint16_t *pal) {
-    enum { RIM = 4 };
-    const Box b = draw_cut(to);
-    for (int j = b.y - to.y; j < b.y - to.y + b.h; j++) {
-        int v = j;
-        if (to.h != p->h && j >= RIM)
-            v = j >= to.h - RIM ? p->h - (to.h - j) : RIM + (j - RIM) * (p->h - 2 * RIM) / (to.h - 2 * RIM);
-        for (int i = b.x - to.x; i < b.x - to.x + b.w; i++) {
-            int u = i < cap ? i : i >= to.w - end ? p->w - (to.w - i) : cap;
-            uint8_t c = p->px[v * p->w + u];
-            if (c) put(tex, to.x + i, to.y + j, pal[c]);
-        }
-    }
+// Both ends as they are and the column after the left end repeated between them.
+void stretch_bar(int tex, const Pic *p, int cap, int end, int x, int y, int w, const uint16_t *pal) {
+    blit(tex, p, (Box){0, 0, cap, p->h}, x, y, pal);
+    const Box b = draw_cut((Box){x + cap, y, w - end - cap, p->h});
+    for (int i = 0; i < b.w; i++) blit(tex, p, (Box){cap, 0, 1, p->h}, b.x + i, y, pal);
+    blit(tex, p, (Box){p->w - end, 0, end, p->h}, x + w - end, y, pal);
 }
 
 // The same in both directions: sides, top and bottom as they are, the middle repeated.

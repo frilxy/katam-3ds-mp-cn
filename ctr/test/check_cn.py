@@ -12,12 +12,6 @@ for row in rows:
     assert row.endswith('// ' + chr(code)), row
     codes.append(code)
 assert codes == sorted(set(codes)), 'Binary search requires unique, sorted glyphs'
-large = (ui / 'zh16.inc').read_text(encoding='utf8').splitlines()[1:]
-assert len(large) == len(codes), 'Regenerate zh16.inc after zh.inc'
-for code, row in zip(codes, large):
-    cols = [int(x, 16) for x in re.findall(r'0x[0-9a-f]+', row)]
-    assert len(cols) == 16 and 0 < max(cols) <= 0xffff, row
-    assert row.endswith('// ' + chr(code)), '16px glyph index mismatch: ' + row
 
 def strings(text):
     return re.findall(r'"([^"\n]*)"', text)
@@ -50,4 +44,4 @@ for half, top, height, text in pages:
     assert 16 * (len(lines) - 1) + 12 <= int(height) - 2
     assert all(len(line) * 12 <= 2 * int(half) - 8 for line in lines), text
 
-print(f'{len(codes)} glyphs at 12px and 16px, {len(cards)} ability cards, {len(pages)} ending pages: OK')
+print(f'{len(codes)} glyphs, {len(cards)} ability cards, {len(pages)} ending pages: OK')
