@@ -14,7 +14,8 @@ static void line(uint16_t *px, int stride, int centre, int top, const char *s, u
     }
 }
 
-// BG3 0x30A. Keep the shoulder buttons, phone, warning bubble and illustration.
+// USA BG3 0x30A. The ink mask stays distinct right up to the white fade;
+// sample the card's current colours so the Chinese fades with the artwork.
 static bool phone(uint16_t *px, int stride) {
     uint16_t ink = px[46 * stride + 44], red = px[60 * stride + 120];
     if (ink == red || px[90 * stride + 43] != ink || px[42 * stride + 45] != ink) return false;
@@ -111,8 +112,12 @@ void story_cn_draw(const AppPicture *p) {
     };
     int stride = p->stride;
     uint16_t *px = (uint16_t *)(uintptr_t)p->pixels;
-    if (p->width == APP_WIDE_W && p->height == APP_WIDE_H) px += 40 * stride + 80;
-    else if (p->width != 240 || p->height != 160) return;
+    if (p->width == APP_WIDE_W && p->height == APP_WIDE_H) {
+        px += 40 * stride + 80;
+        // ppu_wide_screens.c: kUsing (0x5BE4A687) lowers just this card
+        // by 44 pixels. Keep the centred origin for other layouts and endings.
+        if (phone(px + 44 * stride, stride)) return;
+    } else if (p->width != 240 || p->height != 160) return;
     if (phone(px, stride)) return;
     // Caption cards use the violet sky, the last card uses letterbox bars.
     int sky = 0;

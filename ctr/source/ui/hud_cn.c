@@ -1,6 +1,7 @@
 #include "hud_cn.h"
 #include "../map/map_int.h"
 #include "ability_cn.h"
+#include "game_select_cn.h"
 #include "zh.h"
 #include <string.h>
 
@@ -8,6 +9,75 @@
 // Match the *displayed* tiles, not Kirby's current ability: hurt, waiting,
 // transitions and a rolled-back frame can all show something different.
 enum { ICON = 0x083235E0, NAME = 0x082F38A0, ICON_BYTES = 960, NAME_BYTES = 256 };
+
+// DrawEnemyHealthOrAreaName: the upper row shares the enemy name tiles,
+// the lower row shares the HP bar. Only the nine numbered areas have art.
+static const char *const area_name[] = {
+    "彩虹大道", "月光大厦", "卷心菜洞窟", "芥末山", "胡萝卜城堡",
+    "橄榄海洋", "薄荷宫殿", "萝卜遗迹", "糖果星座",
+};
+enum {
+    AREA = NAME + 0x5300, AREA_BYTES = 2 * NAME_BYTES,
+    MAP_TOP = 28 * 0x800 + 0x4A8, MAP_BOTTOM = MAP_TOP + 64,
+    ART_TOP = 0x4000 + 0x1BD * 32, ART_BOTTOM = 0x4000 + 0x1A5 * 32,
+};
+
+// Cache only the translated artwork, never which room is being displayed.
+// Reuse the lives counter's 8x16 digits to leave 64 pixels for five glyphs.
+static uint8_t plate[AREA_BYTES];
+static uint16_t cells[2][10];
+
+static bool make_plate(int area) {
+    const char *s = area_name[area];
+    const uint16_t *glyph[5];
+    int n = (int)strlen(s) / 3;
+    if (n < 1 || n > 5) return false;
+    for (int i = 0; i < n; i++) {
+        glyph[i] = zh_columns(s + 3 * i, 3);
+        if (!glyph[i]) return false;
+    }
+    int tiles = (n * 12 + 4 + 7) / 8, left = (tiles * 8 - n * 12) / 2;
+    for (int row = 0; row < 2; row++) {
+        for (int x = 0; x < 10; x++) cells[row][x] = 0xF184;
+        cells[row][8 - tiles] = (uint16_t)(0xF185 + row * 16 + area + 1);
+        for (int x = 0; x < tiles; x++) cells[row][9 - tiles + x] = (uint16_t)((row ? 0xF1A5 : 0xF1BD) + x);
+    }
+    // Same navy, white and gold palette as the English sign; the PPU handles
+    // fading, windows and the wide-screen relocation of both BG1 rows.
+    memset(plate, 0, sizeof plate);
+    for (int y = 1; y < 15; y++) {
+        int inset = y == 1 || y == 14;
+        for (int x = inset; x < tiles * 8 - inset; x++) {
+            int dx = x - left, colour = 13;
+            if (dx >= 0 && dx < n * 12 && y >= 2 && y < 14 && (glyph[dx / 12][dx % 12] >> (y - 2) & 1))
+                colour = 8;
+            int pos = y / 8 * NAME_BYTES + x / 8 * 32 + y % 8 * 4 + x % 8 / 2;
+            plate[pos] |= (uint8_t)(colour << (x % 2 * 4));
+        }
+    }
+    return true;
+}
+
+const uint8_t *hud_cn_tiles(const uint8_t *vram) {
+    static const uint16_t top[] = {0x184, 0xF1BD, 0xF1BE, 0xF1BF, 0xF1C0, 0xF1C1, 0xF1C2, 0xF1C3, 0xF1C4, 0x184};
+    static const uint16_t bottom[] = {0xF184, 0xF184, 0xF1A5, 0xF1A6, 0xF1A7, 0xF1A8, 0xF1A9, 0xF1AA, 0xF1AB, 0xF1AC};
+    if (memcmp(vram + MAP_BOTTOM, bottom, sizeof bottom) || memcmp(vram + MAP_TOP, top, sizeof top)) return vram;
+    const uint8_t *art = rom_span(AREA, sizeof area_name / sizeof *area_name * AREA_BYTES);
+    if (!art) return vram;
+    static int cached = -1;
+    for (int i = 0; i < (int)(sizeof area_name / sizeof *area_name); i++, art += AREA_BYTES) {
+        if (memcmp(vram + ART_TOP, art, NAME_BYTES) || memcmp(vram + ART_BOTTOM, art + NAME_BYTES, NAME_BYTES)) continue;
+        if (cached != i && !make_plate(i)) return vram;
+        cached = i;
+        uint8_t *copy = game_select_cn_copy(vram);
+        memcpy(copy + MAP_TOP, cells[0], sizeof cells[0]);
+        memcpy(copy + MAP_BOTTOM, cells[1], sizeof cells[1]);
+        memcpy(copy + ART_TOP, plate, NAME_BYTES);
+        memcpy(copy + ART_BOTTOM, plate + NAME_BYTES, NAME_BYTES);
+        return copy;
+    }
+    return vram;
+}
 
 // Object type order. Leave the unused slots, duplicate artwork and ??? alone.
 static const char *const enemy[] = {
