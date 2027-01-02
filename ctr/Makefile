@@ -42,7 +42,7 @@ VERSION   := $(shell cat meta/version.txt)
 else
 UNIQUE_ID := 0xFB5E4
 CODE      := CTR-H-AMMT
-TITLE     := $(if $(CN_TEST),Amazing Mirror 3DS CN (Test),Mirror test build)
+TITLE     := $(if $(CN_TEST),Amazing Mirror 3DS CN,Mirror test build)
 VERSION   := $(or $(TEST_VERSION),0)
 endif
 
